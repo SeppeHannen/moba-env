@@ -286,6 +286,29 @@ Levels run 1 to 18.
 - Always visible to both teams: structures (position and HP), epic objective state and timers, and announcements (champion kills, structure kills, epic objective kills).
 - Not visible unless in vision: enemy champions, enemy minions, enemy wards, jungle camp state.
 
+### 6.13 Balance and pacing targets
+
+Numbers are not picked one at a time.
+They are derived from these targets and then tuned by simulation.
+Because agents decide every few seconds, fights must last several decision windows; time-to-kill is deliberately longer than in the genre's human-played games.
+
+| Metric | Target |
+|---|---|
+| Game length | median 25 to 35 minutes; at least 80% of games end by core destruction |
+| Side balance | Blue wins 40% to 60% over 40 or more games |
+| Laner level at 6 / 16 / 35 minutes | about 6 / 11 / 18 (median within 1) |
+| Gold per minute | laners 300 to 400, jungle 280 to 360, support 200 to 280 |
+| First item costing 2,500 or more | median 9 to 13 minutes |
+| Mirror 1v1 duel at level 6, no items, all abilities used | 6 to 12 seconds to kill |
+| Median time-to-kill for champion kills in games | 6 to 15 seconds |
+| First outer tower destroyed | median 10 to 16 minutes |
+| Team ahead in gold at 15 minutes loses | 15% to 35% of games |
+
+Every tunable number lives in one versioned balance definition that can be overridden at runtime.
+A metrics command runs many bot games and reports each metric above; an automatic tuner searches chosen numbers to hit the targets.
+Targets are first met with scripted bots, then re-checked with language-model matches (milestone 2) and, later, self-play agents, which are more likely to find degenerate strategies.
+Every match result records the balance version it was played on.
+
 ## 7. Agent interface
 
 ### 7.1 Seats and roles

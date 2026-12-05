@@ -10,7 +10,7 @@ A binary crate `moba-cli` renders the map and game states to SVG, runs scripted 
 
 **Tech Stack:** Rust 1.94 (edition 2024), cargo workspace, `clap` (CLI only), GitHub Actions.
 
-**Spec:** `docs/superpowers/specs/2026-12-05-moba-env-design.md` (sections 5, 6, 7, 9, 11, 12 milestone 1).
+**Spec:** `docs/superpowers/specs/2026-12-05-moba-env-design.md` (sections 5, 6 including 6.13 balance targets, 7, 9, 11, 12 milestone 1).
 Read it before your task; numbers in section 6 are the starting values this plan refers to.
 
 ## Global Constraints
@@ -28,6 +28,13 @@ Read it before your task; numbers in section 6 are the starting values this plan
 - Commit messages: conventional prefix (`feat:`, `test:`, `fix:`, `chore:`), no co-author trailers. Push to `origin main` after each task.
 - No em dash characters in code, comments, or docs.
 - Nothing may panic on any `Command` input. Invalid input returns `Err(Reject)`.
+- Balance rule: every tunable number (stats, growth, ability numbers, gold, experience, timers, tower, minion and monster stats, item costs and stats, sight radii, leash ranges) is a field of `Balance` in `balance.rs`, never a `const` in game logic.
+  Numbers this plan gives are the `Default` values of those fields.
+  Each task adds a sub-struct for its module (for example `Balance.economy: EconomyBalance`) with its values.
+  Game code reads them through `game.balance()`; free functions that need them take the sub-struct as their first parameter (for example `xp_to_next(&EconomyBalance, level)`).
+  Tests take expected values from `Balance::default()` unless the plan pins a number.
+  `Balance.version: u32` starts at 1 and is bumped whenever a default changes.
+  Fixed rules of the game (tick rate, map size, the order of towers in a lane, number of item slots) stay `const`.
 - No `NaN` may enter game state. Normalizing a zero vector returns zero.
 
 ## Review Focus
@@ -53,6 +60,7 @@ crates/moba-core/src/
   map/grid.rs                      NavGrid: walls, bushes, line of sight, raycasts
   map/path.rs                      find_path (A* + smoothing)
   map/standard.rs                  the standard map definition
+  balance.rs                       Balance (every tunable number) and its sub-structs
   stats.rs                         Stats, StatMods, DamageType, mitigate, haste
   unit.rs                          Unit, UnitKind, per-kind state structs, Status
   champions/mod.rs                 ChampionKind, ChampionDef, ability dispatch
@@ -72,9 +80,10 @@ crates/moba-core/src/
   events.rs                        Event
   game.rs                          GameConfig, Game, tick pipeline, Outcome
   bots/mod.rs, bots/*.rs           ScriptedBot per role, run_bot_match
+  metrics.rs                       MatchMetrics collected from bot games
   testkit.rs                       #[cfg(test)] helpers
 crates/moba-core/tests/full_game.rs
-crates/moba-cli/src/{main.rs,render.rs}
+crates/moba-cli/src/{main.rs,render.rs,stats.rs,tune.rs}
 ```
 
 ## Tick pipeline (decided here, used by every task)
@@ -306,7 +315,7 @@ Plus in `moba-cli/src/render.rs`: `#[test] fn svg_has_all_structures()` assertin
 ### Task 4: Units, stats, combat core, game loop
 
 **Files:**
-- Create: `stats.rs`, `unit.rs`, `combat.rs`, `events.rs`, `game.rs`, `orders.rs` (types plus `issue` for the three orders below), `controller.rs` (Hold, MoveTo, AttackUnit only), `champions/mod.rs` (roster and base stats only), `testkit.rs`
+- Create: `balance.rs`, `stats.rs`, `unit.rs`, `combat.rs`, `events.rs`, `game.rs`, `orders.rs` (types plus `issue` for the three orders below), `controller.rs` (Hold, MoveTo, AttackUnit only), `champions/mod.rs` (roster and base stats only), `testkit.rs`
 
 **Interfaces:**
 - Consumes: Tasks 1-3.
@@ -328,7 +337,8 @@ Plus in `moba-cli/src/render.rs`: `#[test] fn svg_has_all_structures()` assertin
   - `pub struct Status { pub kind: StatusKind, pub expires_at: Tick, pub source: Option<UnitId> }`; `pub enum StatusKind { Slow(f32), Root, Stun, Shield(f32), Mods(StatMods), Burn { dps: f32 }, Revealed }`. Later tasks add variants.
   - `pub struct AttackState { pub target: Option<UnitId>, pub windup_done_at: Option<Tick>, pub next_attack_at: Tick }`
   - Radii: champion 35, melee/caster minion 25, siege and super minion 35, tower 90, barracks 120, core 150, small monster 30, buff monster 60, epic 120, ward 10.
-- Produces (`champions/mod.rs`): `pub enum ChampionKind { Gravel, Thorn, Vesper, Quill, Mender }` with `for_role(Role)`; `pub struct ChampionDef { pub base: Stats, pub growth: Stats, pub ranged: bool, pub projectile_speed: f32, pub windup_frac: f32 }`; `pub fn def(kind) -> &'static ChampionDef`. Base numbers from spec section 6.7; mana for all but Vesper is the builder's call; growth values are the builder's call.
+- Produces (`champions/mod.rs`): `pub enum ChampionKind { Gravel, Thorn, Vesper, Quill, Mender }` with `for_role(Role)` and `index()`; `pub struct ChampionDef { pub base: Stats, pub growth: Stats, pub ranged: bool, pub projectile_speed: f32, pub windup_frac: f32 }`. Base numbers from spec section 6.7; mana for all but Vesper is the builder's call; growth values are the builder's call.
+- Produces (`balance.rs`): `pub struct Balance { pub version: u32, pub champions: [ChampionDef; 5], pub combat: CombatBalance }` with `Default`, `pub fn champion(&self, kind: ChampionKind) -> &ChampionDef`; `CombatBalance` holds unit radii and the ranged-attack projectile speed for minions. Later tasks add `economy`, `structures`, `minions`, `jungle`, `items`, `vision` sub-structs. `Game::balance(&self) -> &Balance`.
 - Produces (`events.rs`): `pub enum Event { ChampionKilled { victim: Seat, killer: Option<Seat>, assists: Vec<Seat> }, StructureDestroyed { team: Team, kind: StructureKind, by: Option<Seat> }, ObjectiveSpawned(Objective), ObjectiveKilled { objective: Objective, team: Team, by: Option<Seat> }, BarracksRespawned { team: Team, lane: Lane }, GameOver(Outcome) }` with `is_announcement(&self) -> bool` (true for all variants listed here; later tasks may add private ones).
 - Produces (`orders.rs`, types complete now, behaviour completed in Task 13):
   - `pub enum Command { Order(StandingOrder), Act(Action) }`
@@ -339,7 +349,7 @@ Plus in `moba-cli/src/render.rs`: `#[test] fn svg_has_all_structures()` assertin
   - `pub enum Reject { Dead, Disabled, InvalidTarget, NotVisible, OutOfRange, OnCooldown, NotEnoughMana, NotLearned, NoSkillPoint, CannotLevelYet, NotEnoughGold, NotInShop, InventoryFull, NotOwned, NoCharges, NotAvailable, InvalidPoint, NotImplemented }`
   - `items.rs` declares `pub enum ItemId` with one placeholder variant `HealthPotion` and `pub struct ItemSlot { pub id: ItemId, pub count: u8 }`; Task 11 fills the catalog.
 - Produces (`game.rs`):
-  - `pub struct GameConfig { pub seed: u64, pub max_game_secs: u32, pub spawn_waves: bool, pub spawn_jungle: bool, pub spawn_objectives: bool }`; `Default` = seed 0, 2400, all true; `GameConfig::sandbox(seed)` = all spawns false.
+  - `pub struct GameConfig { pub seed: u64, pub max_game_secs: u32, pub spawn_waves: bool, pub spawn_jungle: bool, pub spawn_objectives: bool, pub balance: Arc<Balance> }` (`Clone`); `Default` = seed 0, 2400, all spawns true, `Balance::default()`; `GameConfig::sandbox(seed)` = all spawns false.
   - `pub enum EndReason { CoreDestroyed, TimeCap }`; `pub struct Outcome { pub winner: Option<Team>, pub reason: EndReason, pub tick: Tick }`
   - `pub struct Game { pub tick: Tick, pub config: GameConfig, pub map: Arc<MapData>, pub units: Vec<Unit>, pub projectiles: Vec<Projectile>, pub events: Vec<(Tick, Event)>, pub outcome: Option<Outcome>, pub rng: Rng, next_id: u32, .. }`
   - `impl Game { pub fn new(config) -> Game; pub fn unit(&self, id) -> Option<&Unit>` (binary search)`; pub fn champion_id(&self, seat) -> UnitId; pub fn champion(&self, seat) -> &Unit; pub fn issue(&mut self, seat: Seat, cmd: Command) -> Result<(), Reject>; pub fn tick(&mut self); pub fn advance(&mut self, ticks: u32); pub fn game_secs(&self) -> f32; pub fn state_hash(&self) -> u64 }`
@@ -403,14 +413,14 @@ AttackUnit chases (re-path when the target has moved more than 100 units since t
 
 **Interfaces:**
 - Consumes: Task 4.
-- Produces (`economy.rs`), constants exactly:
+- Produces (`balance.rs`: `EconomyBalance`, default values exactly as listed; `economy.rs`: the functions):
   - `STARTING_GOLD = 500.0`, `PASSIVE_GOLD_PER_SEC = 2.0`, `PASSIVE_GOLD_START_SECS = 60.0`
   - `MINION_GOLD: melee 21, caster 14, siege 60, super 60`; `KILL_GOLD = 300.0`, `ASSIST_POOL = 150.0`, `ASSIST_WINDOW_SECS = 10.0`
   - `TOWER_GOLD_EACH = 150.0`, `BARRACKS_GOLD_EACH = 50.0`
   - `MINION_XP: melee 60, caster 30, siege 90, super 90`; `XP_SHARE_RADIUS = 1400.0`; shared XP: each of `n` champions gets `amount` if `n == 1`, else `amount * 0.65`
-  - `pub fn xp_to_next(level: u8) -> f32` = `180 + 100 * (level - 1)`; max level 18
-  - `pub fn champion_kill_xp(victim_level: u8) -> f32` = `140 + 30 * victim_level`, split equally among killer and assisters within `XP_SHARE_RADIUS`
-  - `pub fn respawn_secs(level: u8, game_secs: f32) -> f32` = `(4 + 2.5 * level) * (1 + 0.01 * max(0, game_minutes - 15))`
+  - `pub fn xp_to_next(b: &EconomyBalance, level: u8) -> f32` = `xp_base + xp_step * (level - 1)` with defaults 180 and 100; max level 18 (a fixed rule)
+  - `pub fn champion_kill_xp(b: &EconomyBalance, victim_level: u8) -> f32` = `140 + 30 * victim_level` by default, split equally among killer and assisters within `XP_SHARE_RADIUS`
+  - `pub fn respawn_secs(b: &EconomyBalance, level: u8, game_secs: f32) -> f32` = `(4 + 2.5 * level) * (1 + 0.01 * max(0, game_minutes - 15))` by default
   - `pub(crate) fn grant_gold(game, seat, amount)`, `pub(crate) fn grant_xp(game, seat, amount)` (levels up repeatedly, +1 skill point per level, emits nothing)
 - Kill credit: the killer is the source champion of the killing blow; if the killing blow came from a non-champion, credit goes to the enemy champion who most recently damaged the victim within `ASSIST_WINDOW_SECS`; if none, no kill gold.
   Assisters are other enemy champions whose `last_damaged_by` entry is within the window.
@@ -423,14 +433,14 @@ AttackUnit chases (re-path when the target has moved more than 100 units since t
 ```rust
 #[test] fn starting_and_passive_gold() { let mut g = sandbox(); assert_eq!(g.champion_state(Seat(0)).gold, 500.0);
     run_secs(&mut g, 60.0); assert_eq!(g.champion_state(Seat(0)).gold, 500.0); run_secs(&mut g, 10.0); assert!((g.champion_state(Seat(0)).gold - 520.0).abs() < 0.01); }
-#[test] fn xp_curve_and_cap() { assert_eq!(xp_to_next(1), 180.0); assert_eq!(xp_to_next(2), 280.0);
+#[test] fn xp_curve_and_cap() { let b = Balance::default(); assert_eq!(xp_to_next(&b.economy, 1), 180.0); assert_eq!(xp_to_next(&b.economy, 2), 280.0);
     let mut g = sandbox(); grant_xp(&mut g, Seat(0), 1_000_000.0); assert_eq!(g.champion_state(Seat(0)).level, 18); assert_eq!(g.champion_state(Seat(0)).skill_points, 18); }
 #[test] fn level_up_raises_stats_keeps_hp_ratio() { /* damage to 50%, grant 180 xp: level 2, max_hp == base + growth, hp/max_hp == 0.5 */ }
 #[test] fn last_hit_gold_to_killer_only() { /* Seat(0) and Seat(1) near an enemy melee minion; Seat(0) lands the kill: +21 gold for Seat(0), Seat(1) unchanged; both get 39 xp */ }
 #[test] fn minion_killed_by_minion_gives_xp_no_gold() { /* nearby champion gets 60 xp, gold unchanged */ }
 #[test] fn kill_and_assist_gold() { /* Seat(1), Seat(2) damage Seat(5); Seat(0) kills: Seat(0) +300, Seat(1) +75, Seat(2) +75 */ }
 #[test] fn mutual_kill_same_tick() { /* Seat(0) and Seat(5) at 1 hp, each lands a hit on the same tick: both dead, two ChampionKilled events, both +300 */ }
-#[test] fn respawn_timing() { assert_eq!(respawn_secs(1, 300.0), 6.5); assert!((respawn_secs(10, 1500.0) - 31.9).abs() < 0.01); }
+#[test] fn respawn_timing() { let b = Balance::default(); assert_eq!(respawn_secs(&b.economy, 1, 300.0), 6.5); assert!((respawn_secs(&b.economy, 10, 1500.0) - 31.9).abs() < 0.01); }
 #[test] fn respawn_in_fountain_full_hp() { /* kill Seat(0) at level 1, advance 6.5 s + 1 tick: alive, in fountain, hp == max_hp */ }
 ```
 
@@ -529,7 +539,7 @@ AttackUnit chases (re-path when the target has moved more than 100 units since t
   - line projectiles: `ProjectileKind::Line { dir: Vec2, remaining: f32, width: f32, hits: LineHits, damage: f32, dtype: DamageType, on_hit: OnHit }` with `pub enum LineHits { FirstEnemy, FirstEnemyChampion }`; a unit is hit when its distance to the segment travelled this tick is `<= width / 2 + radius`
   - zones: `pub struct Zone { pub team: Team, pub center: Vec2, pub radius: f32, pub starts_at: Tick, pub ends_at: Tick, pub pulse_every: Tick, pub next_pulse: Tick, pub effect: ZoneEffect, pub source: UnitId }` stored in `Game::zones`; `ZoneEffect` variants for damage plus optional CC, heal plus damage reduction
   - `apply_status(game, target, StatusKind, secs, source)`, `add_shield(game, target, amount, secs)`
-- Vesper (spec section 6.7) implemented with these primitives. Per-rank numbers are the builder's call; tests use rank 1 values via `def(ChampionKind::Vesper)`.
+- Vesper (spec section 6.7) implemented with these primitives. Per-rank numbers are the builder's call; tests use rank 1 values via `Balance::default().champion(ChampionKind::Vesper)`.
 
 - [ ] **Step 1: Write failing tests**
 
@@ -608,7 +618,7 @@ AttackUnit chases (re-path when the target has moved more than 100 units since t
 - Consumes: Tasks 4-5.
 - Produces:
   - `pub enum ItemId { IronBlade, ApprenticeTome, QuickDagger, PaddedVest, WovenCloak, VitalityGem, ManaCrystal, Boots, Warcleaver, Stormbow, ArchmageStaff, FocusOrb, BastionPlate, NullMantle, SpiritCharm, HealthPotion, SentryWard }`
-  - `pub struct ItemDef { pub name: &'static str, pub cost: f32, pub mods: StatMods, pub max_stack: u8 }`; `pub fn item_def(id) -> &'static ItemDef`; `pub const SHOP: [ItemId; 17]`
+  - `pub struct ItemDef { pub name: &'static str, pub cost: f32, pub mods: StatMods, pub max_stack: u8 }`; `Balance.items: [ItemDef; 17]` with `Balance::item(&self, id) -> &ItemDef`; `pub const SHOP: [ItemId; 17]` (the catalog itself is a fixed rule; costs and stats are balance)
   - `pub struct ItemSlot { pub id: ItemId, pub count: u8 }`
   - Catalog: IronBlade +12 AD 400; ApprenticeTome +25 AP 435; QuickDagger +15% AS 300; PaddedVest +18 armor 300; WovenCloak +20 MR 400; VitalityGem +150 HP 400; ManaCrystal +250 mana 350; Boots +45 move speed 300; Warcleaver +50 AD +15 haste 3,000; Stormbow +25 AD +35% AS 2,800; ArchmageStaff +90 AP +15 haste 3,000; FocusOrb +60 AP +400 mana +20 haste 2,600; BastionPlate +400 HP +45 armor 2,800; NullMantle +350 HP +50 MR 2,800; SpiritCharm +250 HP +20 haste +3 mana regen 2,000; HealthPotion 50 (stack 5, restores 120 HP over 15 s via `UsePotion`); SentryWard 75 (stack 2, consumed by `PlaceWard { kind: Sentry }` in Task 12).
   - Rules: buy only inside own fountain radius or while dead (`NotInShop`); `NotEnoughGold`; `InventoryFull` when no slot and no stack room; Boots at most one (`InvalidTarget`); sell anywhere a buy is allowed for 70% of cost per unit (`NotOwned` if absent).
@@ -720,30 +730,69 @@ AttackUnit chases (re-path when the target has moved more than 100 units since t
 
 ---
 
-### Task 16: Full games, tuning, CLI, README
+### Task 16: Metrics, stats, tuner, and the remaining CLI
 
 **Files:**
-- Create: `crates/moba-core/tests/full_game.rs`, `README.md`
-- Modify: `crates/moba-cli/src/{main.rs,render.rs}`; any balance constants in earlier modules
+- Create: `crates/moba-core/src/metrics.rs`, `crates/moba-cli/src/stats.rs`, `crates/moba-cli/src/tune.rs`
+- Modify: `crates/moba-core/src/bots/mod.rs` (observer hook), `crates/moba-cli/src/{main.rs,render.rs}`
+
+**Interfaces:**
+- Consumes: everything before.
+- Produces (`bots/mod.rs`): `pub fn run_bot_match_with(config: GameConfig, decide_every_ticks: u32, on_tick: &mut dyn FnMut(&Game)) -> Game`; `run_bot_match` calls it with a no-op.
+- Produces (`metrics.rs`):
+  - `pub struct MatchMetrics { pub seed: u64, pub balance_version: u32, pub winner: Option<Team>, pub reason: EndReason, pub duration_secs: f32, pub gpm: [f32; 10], pub level_at: [[u8; 3]; 10], pub first_big_item_secs: [Option<f32>; 10], pub kill_ttk_secs: Vec<f32>, pub first_outer_tower_secs: Option<f32>, pub gold_leader_at_15: Option<Team> }`
+    - `level_at[seat]` holds levels at 6, 16, and 35 minutes (the last level reached if the game ended earlier).
+    - `first_big_item_secs`: first purchase of an item costing at least 2,500.
+    - `kill_ttk_secs`: for each champion kill, seconds from the start of the victim's current engagement (first enemy-champion damage after a gap of more than 3 s without any) to death.
+  - `pub fn collect_metrics(config: GameConfig, decide_every_ticks: u32) -> MatchMetrics`
+  - `pub struct MetricsSummary` with one field per row of spec section 6.13, plus `pub fn summarize(runs: &[MatchMetrics]) -> MetricsSummary` and `pub fn target_misses(s: &MetricsSummary) -> Vec<String>` (one human-readable line per target missed; empty when all met). The target ranges are copied from spec section 6.13 into a `pub const TARGETS` table in this file.
+  - `pub fn duel_ttk_secs(balance: &Balance, champ: ChampionKind, level: u8) -> f32`: two copies of the champion at the given level, no items, facing each other 400 apart on open ground in a sandbox game, both with `AttackUnit` on the other casting every learned ability (skill points spent by the champion's default order); returns seconds until the first death (cap 60).
+- Produces (CLI):
+  - `moba run --seed N [--decide-every 10]`: winner, end reason, duration, per-seat table (K/D/A, minion kills, gold, level).
+  - `moba stats --games N [--seed-start S] [--decide-every 10]`: runs games in parallel with `std::thread::scope` (one game per thread at a time, `available_parallelism` threads), prints the `MetricsSummary` table against the targets, each duel time-to-kill at level 6, and the target misses. Exit code 1 if any target is missed.
+  - `moba tune --games-per-eval N --iters K`: coordinate search over a fixed list of knobs (each knob: name, getter and setter on `Balance`, min, max, step), objective = sum over targets of normalized distance outside the target range, each evaluation runs `N` games in parallel; prints the best knob values found and the summary at the best point. Starting knob list: minion gold (all four), passive gold, experience base and step, item cost multiplier, champion HP growth multiplier, champion AD growth multiplier, tower HP, tower damage to champions, minion HP growth, respawn base and per-level.
+  - `moba render-state --seed N --at SECS --out state.svg`: runs a bot match to that time and draws units, Blue's fog of war, wards, and HP bars over `render_map_svg`.
+  - `moba bench --games 5`: ticks per second and seconds per game.
+
+- [ ] **Step 1: Write failing tests**
+
+```rust
+// metrics.rs
+#[test] fn summarize_computes_medians_and_rates() { /* three hand-built MatchMetrics: check median duration, blue win rate, core-destroyed fraction, comeback rate */ }
+#[test] fn target_misses_names_each_missed_target() { /* summary with game length 50 min: misses contains a line mentioning "game length" */ }
+#[test] fn duel_ttk_is_finite_and_capped() { let b = Balance::default(); let t = duel_ttk_secs(&b, ChampionKind::Gravel, 6); assert!(t > 0.0 && t <= 60.0); }
+#[test] fn collect_metrics_short_game() { /* config with max_game_secs 600: reason TimeCap, duration 600, gpm all > 0, level_at[_][0] >= 1 */ }
+```
+Plus `moba-cli` tests: `tune_objective_zero_inside_targets`, `tune_knob_setters_round_trip` (set then get returns the value for every knob).
+
+- [ ] **Step 2: Run; expect failures.** - [ ] **Step 3: Implement.**
+- [ ] **Step 4: Render a state at 900 s to `target/render/state.png` with `rsvg-convert` and check it visually: units on lanes, fog drawn for Blue, wards visible, HP bars aligned, nothing overlapping wrongly.**
+- [ ] **Step 5: Run the full check command; expect pass.**
+- [ ] **Step 6: Commit `feat: metrics, stats, tuner, run, render-state, bench` and push.**
+
+---
+
+### Task 17: Tune to targets, full-game tests, README
+
+**Files:**
+- Create: `crates/moba-core/tests/full_game.rs`, `README.md`, `docs/balance-log.md`
+- Modify: `balance.rs` defaults, bot logic, and any module where tuning exposes a bug
 
 **Interfaces:**
 - Consumes: everything.
-- Produces:
-  - CLI: `moba run --seed N [--decide-every 10]` prints the winner, end reason, duration, and a per-seat table (K/D/A, minion kills, gold, level); `moba render-state --seed N --at SECS --out state.svg` runs a bot match to that time and renders units, team vision fog for Blue, wards, and HP bars on top of `render_map_svg`; `moba bench --games 5` prints ticks per second and seconds per game.
-  - `README.md`: what the project is, the build, the CLI, and a short rules summary pointing at the spec. One sentence per line.
 
 - [ ] **Step 1: Write the integration tests**
 
 ```rust
 #[test] fn same_seed_same_hashes() { /* two run-throughs to 300 s with bots deciding every 10 ticks: state_hash equal every 100 ticks */ }
 #[test] fn different_seeds_diverge() { /* seeds 1 and 2: hashes differ by 300 s */ }
-#[test] #[ignore] fn bot_games_finish_well() { /* release only: seeds 1..=20 with run_bot_match(_, 10):
-    at least 16 end by CoreDestroyed; every CoreDestroyed game lasts 18 to 38 minutes; Blue wins between 6 and 14 */ }
+#[test] #[ignore] fn bot_games_hit_targets() { /* release only: summarize(collect_metrics for seeds 1..=40); assert!(target_misses(&s).is_empty(), "{:#?}", misses) */ }
+#[test] #[ignore] fn duels_hit_target() { /* release only: duel_ttk_secs for every champion at level 6 within 6..=12 s */ }
 #[test] #[ignore] fn bot_game_is_fast() { /* release only: one full game simulates in under 2 s of wall-clock time */ }
 ```
 
-- [ ] **Step 2: Run `cargo test --release -p moba-core --test full_game -- --include-ignored`; record which checks fail.**
-- [ ] **Step 3: Tune.** Adjust numbers (tower damage, minion and monster stats, gold and experience values, item prices, bot thresholds) and bot logic until all four tests pass. Fix bugs found along the way at their source with a regression test in the owning module. Keep a short tuning log in the commit message.
-- [ ] **Step 4: Implement the CLI subcommands and README; render a mid-game state (`--at 900`) to `target/render/state.png` with `rsvg-convert` and check it visually: units on lanes, fog drawn for Blue, nothing overlapping wrongly.**
+- [ ] **Step 2: Run `cargo run --release -p moba-cli -- stats --games 40`; record the misses.**
+- [ ] **Step 3: Tune.** Derive first-pass values on paper from the targets (gold per minute from wave value and passive income, item costs from gold curve, HP and damage growth from duel time-to-kill), then use `moba tune` for the rest. Fix bot behaviour where a miss comes from bots playing badly rather than from numbers (for example games stalling because bots never push). Fix bugs at their source with a regression test in the owning module. Bump `Balance.version` once at the end. Record each round (what missed, what changed, result) in `docs/balance-log.md`, one sentence per line.
+- [ ] **Step 4: Write `README.md`: what the project is, how to build, the CLI commands, a short rules summary pointing at the spec, and the balance workflow. One sentence per line.**
 - [ ] **Step 5: Run the full check command and `cargo test --release -- --ignored`; expect pass.**
-- [ ] **Step 6: Commit `feat: full-game tests, tuning, CLI, README` and push.**
+- [ ] **Step 6: Commit `feat: tuned balance, full-game tests, README` and push.**
