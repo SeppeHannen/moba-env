@@ -16,19 +16,24 @@ fn octile(a: (usize, usize), b: (usize, usize)) -> f32 {
 
 /// A* over cells (8 neighbours, no corner cutting). Returns cell indices from
 /// `start` to `goal` inclusive, or `None` if unreachable.
-/// Heap entries are ordered by `(f, cell index)`, so ties are broken stably.
+/// Heap entries are ordered by `(f, larger g first, cell index)`: preferring larger g
+/// on equal f prunes octile plateaus, and the index keeps ties stable.
 fn astar(grid: &NavGrid, start: (usize, usize), goal: (usize, usize)) -> Option<Vec<usize>> {
     const N: usize = GRID_W * GRID_W;
     let mut g = vec![f32::INFINITY; N];
     let mut parent = vec![NONE; N];
     let mut closed = vec![false; N];
-    let mut heap: BinaryHeap<Reverse<(u32, u32)>> = BinaryHeap::new();
+    let mut heap: BinaryHeap<Reverse<(u32, Reverse<u32>, u32)>> = BinaryHeap::new();
     let s = NavGrid::index(start.0, start.1);
     let t = NavGrid::index(goal.0, goal.1);
     g[s] = 0.0;
     // f is non-negative, so its bit pattern orders the same as its value.
-    heap.push(Reverse((octile(start, goal).to_bits(), s as u32)));
-    while let Some(Reverse((_, cur))) = heap.pop() {
+    heap.push(Reverse((
+        octile(start, goal).to_bits(),
+        Reverse(0),
+        s as u32,
+    )));
+    while let Some(Reverse((_, _, cur))) = heap.pop() {
         let cur = cur as usize;
         if closed[cur] {
             continue;
@@ -74,7 +79,7 @@ fn astar(grid: &NavGrid, start: (usize, usize), goal: (usize, usize)) -> Option<
                     g[n] = ng;
                     parent[n] = cur as u32;
                     let f = ng + octile((nx as usize, ny as usize), goal);
-                    heap.push(Reverse((f.to_bits(), n as u32)));
+                    heap.push(Reverse((f.to_bits(), Reverse(ng.to_bits()), n as u32)));
                 }
             }
         }
@@ -198,6 +203,27 @@ mod tests {
         let last = *p.last().unwrap();
         assert!(g.is_walkable(last));
         assert!(last.distance(Vec2::new(5050.0, 500.0)) < 100.0);
+    }
+    /// Run with `cargo test --release -p moba-core -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn astar_cross_map_detour_is_fast() {
+        let mut g = NavGrid::new_open();
+        g.add_wall_polygon(&rect(5000.0, 0.0, 5100.0, 11000.0));
+        let mut small = NavGrid::new_open();
+        small.add_wall_polygon(&rect(1000.0, 400.0, 1100.0, 700.0));
+        let time = |grid: &NavGrid, a: Vec2, b: Vec2| {
+            let iters = 200;
+            let start = std::time::Instant::now();
+            for _ in 0..iters {
+                assert!(find_path(grid, a, b).is_some());
+            }
+            start.elapsed().as_secs_f64() * 1e6 / iters as f64
+        };
+        let short = time(&small, Vec2::new(700.0, 550.0), Vec2::new(1400.0, 550.0));
+        let cross = time(&g, Vec2::new(4000.0, 500.0), Vec2::new(6000.0, 500.0));
+        println!("short detour: {short:.1} us, cross-map detour: {cross:.1} us");
+        assert!(cross < 3000.0, "cross-map detour took {cross} us");
     }
     #[test]
     fn path_is_deterministic() {
