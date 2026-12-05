@@ -119,9 +119,32 @@ pub struct StructureState {
     pub last_target: Option<UnitId>,
 }
 
-/// Filled by Task 7.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct MinionState {}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MinionKind {
+    Melee,
+    Caster,
+    Siege,
+    Super,
+}
+
+impl MinionKind {
+    pub const ALL: [MinionKind; 4] = [
+        MinionKind::Melee,
+        MinionKind::Caster,
+        MinionKind::Siege,
+        MinionKind::Super,
+    ];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Task 7 adds the lane, wave, and AI fields.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinionState {
+    pub kind: MinionKind,
+}
 
 /// Filled by Task 10.
 #[derive(Clone, Debug, Default, PartialEq)]

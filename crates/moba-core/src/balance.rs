@@ -12,6 +12,7 @@ pub struct Balance {
     pub champions: [ChampionDef; 5],
     pub combat: CombatBalance,
     pub structures: StructureBalance,
+    pub economy: EconomyBalance,
 }
 
 impl Balance {
@@ -73,6 +74,64 @@ impl StructureBalance {
     }
 }
 
+/// Gold, experience, and respawn numbers. Per-kind arrays are indexed by `MinionKind::index()`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EconomyBalance {
+    pub starting_gold: f32,
+    pub passive_gold_per_sec: f32,
+    pub passive_gold_start_secs: f32,
+    pub minion_gold: [f32; 4],
+    pub kill_gold: f32,
+    /// Split equally among assisting champions.
+    pub assist_pool: f32,
+    pub assist_window_secs: f32,
+    pub tower_gold_each: f32,
+    pub barracks_gold_each: f32,
+    pub minion_xp: [f32; 4],
+    pub xp_share_radius: f32,
+    /// Fraction of the experience each champion gets when it is shared by two or more.
+    pub xp_share_factor: f32,
+    /// Experience to go from level 1 to 2.
+    pub xp_base: f32,
+    /// Added to the requirement for every further level.
+    pub xp_step: f32,
+    pub kill_xp_base: f32,
+    pub kill_xp_per_level: f32,
+    pub respawn_base_secs: f32,
+    pub respawn_per_level_secs: f32,
+    /// Game minutes after which respawn times start to grow.
+    pub respawn_late_start_mins: f32,
+    /// Fractional growth per game minute past `respawn_late_start_mins`.
+    pub respawn_late_per_min: f32,
+}
+
+impl Default for EconomyBalance {
+    fn default() -> EconomyBalance {
+        EconomyBalance {
+            starting_gold: 500.0,
+            passive_gold_per_sec: 2.0,
+            passive_gold_start_secs: 60.0,
+            minion_gold: [21.0, 14.0, 60.0, 60.0],
+            kill_gold: 300.0,
+            assist_pool: 150.0,
+            assist_window_secs: 10.0,
+            tower_gold_each: 150.0,
+            barracks_gold_each: 50.0,
+            minion_xp: [60.0, 30.0, 90.0, 90.0],
+            xp_share_radius: 1400.0,
+            xp_share_factor: 0.65,
+            xp_base: 180.0,
+            xp_step: 100.0,
+            kill_xp_base: 140.0,
+            kill_xp_per_level: 30.0,
+            respawn_base_secs: 4.0,
+            respawn_per_level_secs: 2.5,
+            respawn_late_start_mins: 15.0,
+            respawn_late_per_min: 0.01,
+        }
+    }
+}
+
 impl Default for Balance {
     fn default() -> Balance {
         Balance {
@@ -99,6 +158,7 @@ impl Default for Balance {
                 barracks: hp_only(3000.0),
                 core: hp_only(5000.0),
             },
+            economy: EconomyBalance::default(),
         }
     }
 }

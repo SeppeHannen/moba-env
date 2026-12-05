@@ -19,6 +19,26 @@ pub struct Stats {
     pub ability_haste: f32,
 }
 
+impl Stats {
+    /// Every attribute multiplied by `f`.
+    pub fn scaled(self, f: f32) -> Stats {
+        Stats {
+            max_hp: self.max_hp * f,
+            hp_regen: self.hp_regen * f,
+            max_mana: self.max_mana * f,
+            mana_regen: self.mana_regen * f,
+            ad: self.ad * f,
+            ap: self.ap * f,
+            armor: self.armor * f,
+            mr: self.mr * f,
+            attack_speed: self.attack_speed * f,
+            attack_range: self.attack_range * f,
+            move_speed: self.move_speed * f,
+            ability_haste: self.ability_haste * f,
+        }
+    }
+}
+
 impl Add for Stats {
     type Output = Stats;
     fn add(self, o: Stats) -> Stats {

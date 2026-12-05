@@ -49,6 +49,13 @@ pub struct ChampionDef {
     pub windup_frac: f32,
 }
 
+impl ChampionDef {
+    /// Stats at `level`: base plus growth for every level after the first.
+    pub fn stats_at(&self, level: u8) -> Stats {
+        self.base + self.growth.scaled(f32::from(level.saturating_sub(1)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

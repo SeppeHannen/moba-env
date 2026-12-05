@@ -2,6 +2,7 @@ pub mod balance;
 pub mod champions;
 pub mod combat;
 mod controller;
+pub mod economy;
 pub mod events;
 pub mod game;
 pub mod hash;

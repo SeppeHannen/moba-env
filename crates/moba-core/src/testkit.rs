@@ -5,7 +5,7 @@ use crate::map::{CELL, MAP_SIZE, MapData};
 use crate::math::Vec2;
 use crate::stats::Stats;
 use crate::types::{Seat, Team, UnitId, secs};
-use crate::unit::{MinionState, UnitKind};
+use crate::unit::{MinionKind, MinionState, UnitKind};
 
 /// Radius of walkable, bush-free ground around every `open_point`.
 const OPEN_RADIUS: f32 = 450.0;
@@ -29,6 +29,17 @@ pub fn place(g: &mut Game, seat: Seat, pos: Vec2) {
 
 /// A stationary minion-kind unit with only HP (no armor, no attack) that never acts.
 pub fn spawn_dummy(g: &mut Game, team: Option<Team>, pos: Vec2, hp: f32) -> UnitId {
+    spawn_minion(g, team, MinionKind::Melee, pos, hp)
+}
+
+/// Like `spawn_dummy`, with a chosen minion kind (which decides its rewards).
+pub fn spawn_minion(
+    g: &mut Game,
+    team: Option<Team>,
+    kind: MinionKind,
+    pos: Vec2,
+    hp: f32,
+) -> UnitId {
     let radius = g.balance().combat.minion_radius;
     let base = Stats {
         max_hp: hp,
@@ -36,7 +47,7 @@ pub fn spawn_dummy(g: &mut Game, team: Option<Team>, pos: Vec2, hp: f32) -> Unit
     };
     g.spawn_unit(
         team,
-        UnitKind::Minion(MinionState::default()),
+        UnitKind::Minion(MinionState { kind }),
         pos,
         radius,
         base,

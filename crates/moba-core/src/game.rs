@@ -1,6 +1,7 @@
 use crate::balance::Balance;
 use crate::combat::{self, Projectile};
 use crate::controller;
+use crate::economy;
 use crate::events::Event;
 use crate::hash::StateHasher;
 use crate::map::MapData;
@@ -126,8 +127,10 @@ impl Game {
             );
         }
         for seat in Seat::ALL {
-            let state = ChampionState::new(seat);
-            let base = balance.champion(state.champ).base;
+            let mut state = ChampionState::new(seat);
+            state.gold = balance.economy.starting_gold;
+            state.skill_points = 1;
+            let base = balance.champion(state.champ).stats_at(state.level);
             g.champion_ids[seat.0 as usize] = g.spawn_unit(
                 Some(seat.team()),
                 UnitKind::Champion(Box::new(state)),
@@ -249,8 +252,10 @@ impl Game {
         h.finish()
     }
 
-    /// Waves, camps, objectives, respawns, and passive income; nothing spawns yet.
-    fn spawn_phase(&mut self) {}
+    /// Passive income and champion respawns; waves, camps, and objectives do not spawn yet.
+    fn spawn_phase(&mut self) {
+        economy::spawn_phase(self);
+    }
 
     /// Expires statuses, applies burns and regeneration, and recomputes effective stats.
     fn status_phase(&mut self) {
@@ -313,39 +318,54 @@ impl Game {
         }
     }
 
-    /// Units at zero HP die; champion and structure deaths are recorded as events.
+    /// Units at zero HP die, all at once so that rewards do not depend on id order;
+    /// then gold, experience, and respawn timers are settled and champion and
+    /// structure deaths are recorded as events.
     fn death_phase(&mut self) {
         let blows = std::mem::take(&mut self.killing_blows);
-        for i in 0..self.units.len() {
-            let u = &self.units[i];
+        let mut dead = Vec::new();
+        for u in &mut self.units {
             if !u.alive || u.hp > 0.0 {
                 continue;
             }
-            let source = blows
-                .iter()
-                .find(|(victim, _)| *victim == u.id)
-                .and_then(|(_, s)| *s);
-            let killer = source
-                .and_then(|s| self.unit(s))
-                .filter(|k| k.team != u.team)
-                .and_then(Unit::seat);
-            let u = &mut self.units[i];
             u.alive = false;
             u.hp = 0.0;
             u.path.clear();
             u.path_goal = None;
             u.attack.cancel(self.tick);
+            let source = blows
+                .iter()
+                .find(|(victim, _)| *victim == u.id)
+                .and_then(|(_, s)| *s);
+            dead.push((u.id, source));
+        }
+        for (id, source) in dead {
+            let u = self.unit(id).expect("dead units stay until cleanup");
             let event = match (&u.kind, u.team) {
-                (UnitKind::Champion(c), _) => Some(Event::ChampionKilled {
-                    victim: c.seat,
-                    killer,
-                    assists: Vec::new(),
-                }),
-                (UnitKind::Structure(s), Some(team)) => Some(Event::StructureDestroyed {
-                    team,
-                    kind: s.kind,
-                    by: killer,
-                }),
+                (UnitKind::Champion(c), _) => {
+                    let seat = c.seat;
+                    let (killer, assists) = economy::champion_died(self, id, source);
+                    Some(Event::ChampionKilled {
+                        victim: seat,
+                        killer,
+                        assists,
+                    })
+                }
+                (UnitKind::Structure(s), Some(team)) => {
+                    let by = source
+                        .and_then(|s| self.unit(s))
+                        .filter(|k| k.team != Some(team))
+                        .and_then(Unit::seat);
+                    Some(Event::StructureDestroyed {
+                        team,
+                        kind: s.kind,
+                        by,
+                    })
+                }
+                (UnitKind::Minion(_), _) => {
+                    economy::minion_died(self, id, source);
+                    None
+                }
                 _ => None,
             };
             if let Some(e) = event {
