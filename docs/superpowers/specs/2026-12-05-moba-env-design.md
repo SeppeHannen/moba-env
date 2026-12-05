@@ -147,7 +147,7 @@ The builder may change any number; the shapes and rules are the decisions.
 - Towers: 3,500 HP (core towers 3,000), attack range 775, sight 1,200, homing shots, 0.83 attacks per second.
   Damage to minions is high (melee and caster minions die in 2 to 3 shots).
   Damage to champions starts at about 160 and rises 40% per consecutive shot on the same champion, capped at +120%.
-- Tower targeting: keep the current target while valid; when choosing, prefer an enemy champion that damaged an allied champion inside tower range in the last 2 seconds, then the nearest enemy minion, then the nearest enemy champion.
+- Tower targeting: an enemy champion that damaged an allied champion inside tower range in the last 2 seconds takes priority over any current target; otherwise keep the current target while valid; when choosing anew, prefer the nearest enemy minion, then the nearest enemy champion.
 - Fountain: inside a team's fountain radius, allied champions regain 10% of max HP and mana per second; enemies take lethal damage within about 1 second.
   Items can be bought only inside the fountain radius or while dead.
 
