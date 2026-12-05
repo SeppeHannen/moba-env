@@ -1,4 +1,5 @@
 pub mod hash;
+pub mod map;
 pub mod math;
 pub mod rng;
 pub mod types;
