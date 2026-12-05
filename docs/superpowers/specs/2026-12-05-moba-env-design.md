@@ -48,8 +48,10 @@ These would make the project a failure even if the code works.
 ## 3. Constraints
 
 - Language-model calls take hundreds of milliseconds to seconds, so the simulation pauses while agents decide.
-- Cost per match matters: at one decision every 4 game seconds, a 30-minute game is about 450 decisions per agent and about 4,500 model calls per match.
-  Games should naturally end in roughly 20 to 35 minutes, with a hard cap.
+- Model spend is not a constraint for now (user decision): prompts and observations can be as rich as decisions need.
+  For scale, at one decision every 4 game seconds, a 30-minute game is about 450 decisions per agent and about 4,500 model calls per match.
+  Games should still naturally end in roughly 20 to 35 minutes, with a hard cap, to keep match wall-clock time reasonable.
+- First model families to support: Qwen and Thinking Machines' Inkling, both reachable through OpenAI-compatible endpoints (OpenRouter, Together, Fireworks, Modal, self-hosted vLLM or SGLang).
 - The engine must be fast enough for future self-play RL: target a full 30-minute scripted 5v5 game in under 2 seconds single-threaded on a laptop, release build.
 - Toolchain available: Rust 1.94, Python 3.15, uv, maturin (via uv).
 - The repository is private (`danielk927/moba-env`) for now.
