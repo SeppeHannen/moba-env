@@ -197,8 +197,9 @@ impl Unit {
         self.champion().map(|c| c.seat)
     }
 
-    /// Alive with HP left. A unit at zero HP never moves, starts an attack, or lands
-    /// a windup, even before the death phase marks it dead.
+    /// Alive with HP left. A unit at zero HP never moves or starts an attack, even
+    /// before the death phase marks it dead. Windups land if their attacker could act
+    /// when the combat phase began (see `combat::combat_phase`).
     pub fn can_act(&self) -> bool {
         self.alive && self.hp > 0.0
     }

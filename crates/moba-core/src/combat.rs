@@ -82,9 +82,15 @@ pub(crate) fn begin_attack(game: &mut Game, attacker: UnitId, target: UnitId) ->
 
 /// Combat phase: projectiles in flight advance and hit, then finished windups land
 /// (melee) or launch a projectile (ranged).
+///
+/// Which windups land is decided once, at the start of the phase: every windup
+/// finishing this tick whose attacker can act then. Hits within the phase are
+/// simultaneous, so a unit brought to zero HP this phase still lands its own
+/// windup, and unit id order (Blue before Red) gives no side an edge.
 pub(crate) fn combat_phase(game: &mut Game) {
+    let landing = take_finished_windups(game);
     advance_projectiles(game);
-    resolve_windups(game);
+    land_windups(game, landing);
 }
 
 fn advance_projectiles(game: &mut Game) {
@@ -119,8 +125,21 @@ fn advance_projectiles(game: &mut Game) {
     game.projectiles = kept;
 }
 
-fn resolve_windups(game: &mut Game) {
+/// A finished windup that lands this tick, captured at the start of the combat phase.
+struct Landing {
+    attacker: UnitId,
+    target: UnitId,
+    team: Option<Team>,
+    pos: Vec2,
+    damage: f32,
+    /// `None` for melee attacks.
+    projectile_speed: Option<f32>,
+}
+
+/// Clears every windup that finishes this tick and returns those whose attacker can act.
+fn take_finished_windups(game: &mut Game) -> Vec<Landing> {
     let now = game.tick;
+    let mut landing = Vec::new();
     for i in 0..game.units.len() {
         let u = &game.units[i];
         let (Some(done), Some(target)) = (u.attack.windup_done_at, u.attack.target) else {
@@ -131,31 +150,44 @@ fn resolve_windups(game: &mut Game) {
         if done > now + 1 {
             continue;
         }
-        let (attacker, team, pos, damage) = (u.id, u.team, u.pos, u.stats.ad);
-        let can_act = u.can_act();
-        let projectile_speed = attack_profile(game, u).and_then(|p| p.projectile_speed);
+        if u.can_act() {
+            landing.push(Landing {
+                attacker: u.id,
+                target,
+                team: u.team,
+                pos: u.pos,
+                damage: u.stats.ad,
+                projectile_speed: attack_profile(game, u).and_then(|p| p.projectile_speed),
+            });
+        }
         game.units[i].attack.windup_done_at = None;
-        if !can_act || !game.unit(target).is_some_and(|t| t.alive) {
+    }
+    landing
+}
+
+fn land_windups(game: &mut Game, landing: Vec<Landing>) {
+    for l in landing {
+        if !game.unit(l.target).is_some_and(|t| t.alive) {
             continue;
         }
-        match (projectile_speed, team) {
+        match (l.projectile_speed, l.team) {
             (Some(speed), Some(team)) => game.projectiles.push(Projectile {
-                owner: attacker,
+                owner: l.attacker,
                 team,
-                pos,
+                pos: l.pos,
                 speed,
                 kind: ProjectileKind::Homing {
-                    target,
-                    damage,
+                    target: l.target,
+                    damage: l.damage,
                     dtype: DamageType::Physical,
                     on_hit: OnHit::None,
                 },
             }),
             _ => land_hit(
                 game,
-                attacker,
-                target,
-                damage,
+                l.attacker,
+                l.target,
+                l.damage,
                 DamageType::Physical,
                 &OnHit::None,
             ),
@@ -260,6 +292,7 @@ impl Game {
 mod tests {
     use super::*;
     use crate::champions::ChampionKind;
+    use crate::events::Event;
     use crate::orders::{Command, StandingOrder};
     use crate::stats::{StatMods, Stats};
     use crate::testkit::*;
@@ -431,6 +464,30 @@ mod tests {
         g.tick(); // the windup would land on this tick
         assert_eq!(hp(&g, d), 1000.0);
         assert!(!g.champion(Seat(0)).alive);
+    }
+
+    #[test]
+    fn same_tick_melee_trade_kills_both() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(0), p);
+        place(&mut g, Seat(5), p + Vec2::new(100.0, 0.0));
+        let (blue, red) = (g.champion_id(Seat(0)), g.champion_id(Seat(5)));
+        for id in [blue, red] {
+            g.unit_mut(id).unwrap().hp = 10.0;
+        }
+        attack(&mut g, Seat(0), red);
+        attack(&mut g, Seat(5), blue);
+        g.advance(windup_ticks(&g, ChampionKind::Gravel));
+        assert!(!g.champion(Seat(0)).alive && !g.champion(Seat(5)).alive);
+        for (victim, killer) in [(Seat(0), Seat(5)), (Seat(5), Seat(0))] {
+            assert!(g.events.iter().any(|(_, e)| *e
+                == Event::ChampionKilled {
+                    victim,
+                    killer: Some(killer),
+                    assists: vec![],
+                }));
+        }
     }
 
     #[test]
