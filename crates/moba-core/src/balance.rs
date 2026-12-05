@@ -1,0 +1,290 @@
+//! Every tunable number in the game. Game code reads these through `Game::balance()`.
+
+use crate::champions::{ChampionDef, ChampionKind};
+use crate::map::StructureKind;
+use crate::stats::Stats;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Balance {
+    /// Bumped whenever a default value changes.
+    pub version: u32,
+    /// Indexed by `ChampionKind::index()`.
+    pub champions: [ChampionDef; 5],
+    pub combat: CombatBalance,
+    pub structures: StructureBalance,
+}
+
+impl Balance {
+    pub fn champion(&self, kind: ChampionKind) -> &ChampionDef {
+        &self.champions[kind.index()]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CombatBalance {
+    pub champion_radius: f32,
+    /// Melee and caster minions.
+    pub minion_radius: f32,
+    /// Siege and super minions.
+    pub large_minion_radius: f32,
+    /// Lane towers and core towers.
+    pub tower_radius: f32,
+    pub barracks_radius: f32,
+    pub core_radius: f32,
+    pub small_monster_radius: f32,
+    pub buff_monster_radius: f32,
+    pub epic_monster_radius: f32,
+    pub ward_radius: f32,
+    /// Homing projectile speed of ranged minion attacks.
+    pub minion_projectile_speed: f32,
+    /// Floor on effective move speed.
+    pub min_move_speed: f32,
+    /// Cap on effective attack speed.
+    pub max_attack_speed: f32,
+}
+
+impl CombatBalance {
+    pub fn structure_radius(&self, kind: StructureKind) -> f32 {
+        match kind {
+            StructureKind::Tower { .. } | StructureKind::CoreTower { .. } => self.tower_radius,
+            StructureKind::Barracks { .. } => self.barracks_radius,
+            StructureKind::Core => self.core_radius,
+        }
+    }
+}
+
+/// Base stats of each structure kind.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructureBalance {
+    pub tower: Stats,
+    pub core_tower: Stats,
+    pub barracks: Stats,
+    pub core: Stats,
+}
+
+impl StructureBalance {
+    pub fn stats(&self, kind: StructureKind) -> Stats {
+        match kind {
+            StructureKind::Tower { .. } => self.tower,
+            StructureKind::CoreTower { .. } => self.core_tower,
+            StructureKind::Barracks { .. } => self.barracks,
+            StructureKind::Core => self.core,
+        }
+    }
+}
+
+impl Default for Balance {
+    fn default() -> Balance {
+        Balance {
+            version: 1,
+            champions: default_champions(),
+            combat: CombatBalance {
+                champion_radius: 35.0,
+                minion_radius: 25.0,
+                large_minion_radius: 35.0,
+                tower_radius: 90.0,
+                barracks_radius: 120.0,
+                core_radius: 150.0,
+                small_monster_radius: 30.0,
+                buff_monster_radius: 60.0,
+                epic_monster_radius: 120.0,
+                ward_radius: 10.0,
+                minion_projectile_speed: 2000.0,
+                min_move_speed: 110.0,
+                max_attack_speed: 2.5,
+            },
+            structures: StructureBalance {
+                tower: hp_only(3500.0),
+                core_tower: hp_only(3000.0),
+                barracks: hp_only(3000.0),
+                core: hp_only(5000.0),
+            },
+        }
+    }
+}
+
+fn hp_only(max_hp: f32) -> Stats {
+    Stats {
+        max_hp,
+        ..Stats::default()
+    }
+}
+
+/// Spec section 6.7 base stats. Mana (except Vesper's), regeneration, and
+/// growth are the builder's starting values, to be tuned by simulation.
+fn default_champions() -> [ChampionDef; 5] {
+    let melee = |base: Stats, growth: Stats| ChampionDef {
+        base,
+        growth,
+        ranged: false,
+        projectile_speed: 0.0,
+        windup_frac: 0.25,
+    };
+    let ranged = |base: Stats, growth: Stats| ChampionDef {
+        base,
+        growth,
+        ranged: true,
+        projectile_speed: 2000.0,
+        windup_frac: 0.25,
+    };
+    [
+        // Gravel
+        melee(
+            Stats {
+                max_hp: 650.0,
+                hp_regen: 1.8,
+                max_mana: 300.0,
+                mana_regen: 1.4,
+                ad: 64.0,
+                armor: 34.0,
+                mr: 32.0,
+                attack_speed: 0.65,
+                attack_range: 175.0,
+                move_speed: 345.0,
+                ..Stats::default()
+            },
+            Stats {
+                max_hp: 100.0,
+                hp_regen: 0.1,
+                max_mana: 40.0,
+                mana_regen: 0.08,
+                ad: 3.5,
+                armor: 4.2,
+                mr: 1.3,
+                attack_speed: 0.015,
+                ..Stats::default()
+            },
+        ),
+        // Thorn
+        melee(
+            Stats {
+                max_hp: 620.0,
+                hp_regen: 1.7,
+                max_mana: 280.0,
+                mana_regen: 1.4,
+                ad: 66.0,
+                armor: 32.0,
+                mr: 32.0,
+                attack_speed: 0.68,
+                attack_range: 150.0,
+                move_speed: 350.0,
+                ..Stats::default()
+            },
+            Stats {
+                max_hp: 95.0,
+                hp_regen: 0.1,
+                max_mana: 38.0,
+                mana_regen: 0.08,
+                ad: 3.5,
+                armor: 4.0,
+                mr: 1.3,
+                attack_speed: 0.016,
+                ..Stats::default()
+            },
+        ),
+        // Vesper
+        ranged(
+            Stats {
+                max_hp: 560.0,
+                hp_regen: 1.2,
+                max_mana: 500.0,
+                mana_regen: 1.6,
+                ad: 52.0,
+                armor: 22.0,
+                mr: 30.0,
+                attack_speed: 0.625,
+                attack_range: 525.0,
+                move_speed: 335.0,
+                ..Stats::default()
+            },
+            Stats {
+                max_hp: 85.0,
+                hp_regen: 0.1,
+                max_mana: 30.0,
+                mana_regen: 0.08,
+                ad: 2.8,
+                armor: 3.8,
+                mr: 1.0,
+                attack_speed: 0.01,
+                ..Stats::default()
+            },
+        ),
+        // Quill
+        ranged(
+            Stats {
+                max_hp: 590.0,
+                hp_regen: 1.3,
+                max_mana: 300.0,
+                mana_regen: 1.4,
+                ad: 60.0,
+                armor: 25.0,
+                mr: 30.0,
+                attack_speed: 0.66,
+                attack_range: 600.0,
+                move_speed: 330.0,
+                ..Stats::default()
+            },
+            Stats {
+                max_hp: 88.0,
+                hp_regen: 0.1,
+                max_mana: 35.0,
+                mana_regen: 0.08,
+                ad: 3.0,
+                armor: 3.7,
+                mr: 1.0,
+                attack_speed: 0.02,
+                ..Stats::default()
+            },
+        ),
+        // Mender
+        ranged(
+            Stats {
+                max_hp: 570.0,
+                hp_regen: 1.2,
+                max_mana: 400.0,
+                mana_regen: 2.0,
+                ad: 50.0,
+                armor: 26.0,
+                mr: 30.0,
+                attack_speed: 0.625,
+                attack_range: 550.0,
+                move_speed: 335.0,
+                ..Stats::default()
+            },
+            Stats {
+                max_hp: 80.0,
+                hp_regen: 0.1,
+                max_mana: 40.0,
+                mana_regen: 0.08,
+                ad: 2.5,
+                armor: 3.8,
+                mr: 1.0,
+                attack_speed: 0.01,
+                ..Stats::default()
+            },
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Role;
+
+    #[test]
+    fn champion_defs_indexed_by_kind() {
+        let b = Balance::default();
+        assert_eq!(b.version, 1);
+        let gravel = b.champion(ChampionKind::for_role(Role::Top));
+        assert_eq!((gravel.base.max_hp, gravel.base.ad), (650.0, 64.0));
+        assert!(!gravel.ranged);
+        let vesper = b.champion(ChampionKind::Vesper);
+        assert_eq!(
+            (vesper.base.max_mana, vesper.base.attack_range),
+            (500.0, 525.0)
+        );
+        let mender = b.champion(ChampionKind::Mender);
+        assert_eq!((mender.base.max_hp, mender.base.move_speed), (570.0, 335.0));
+        assert!(mender.ranged);
+    }
+}

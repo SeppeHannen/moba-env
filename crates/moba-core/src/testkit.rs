@@ -1,0 +1,106 @@
+//! Helpers for unit tests.
+
+use crate::game::{Game, GameConfig};
+use crate::map::{CELL, MAP_SIZE, MapData};
+use crate::math::Vec2;
+use crate::stats::Stats;
+use crate::types::{Seat, Team, UnitId, secs};
+use crate::unit::{MinionState, UnitKind};
+
+/// Radius of walkable, bush-free ground around every `open_point`.
+const OPEN_RADIUS: f32 = 450.0;
+/// Minimum distance from an `open_point` to any structure, fountain, pit, or camp.
+const OPEN_GAP: f32 = 1300.0;
+const LATTICE: f32 = 250.0;
+
+/// A standard-map game with no waves, camps, or objectives.
+pub fn sandbox() -> Game {
+    Game::new(GameConfig::sandbox(0))
+}
+
+/// Teleports a champion and drops its current path.
+pub fn place(g: &mut Game, seat: Seat, pos: Vec2) {
+    let id = g.champion_id(seat);
+    let u = g.unit_mut(id).expect("champions are never removed");
+    u.pos = pos;
+    u.path.clear();
+    u.path_goal = None;
+}
+
+/// A stationary minion-kind unit with only HP (no armor, no attack) that never acts.
+pub fn spawn_dummy(g: &mut Game, team: Option<Team>, pos: Vec2, hp: f32) -> UnitId {
+    let radius = g.balance().combat.minion_radius;
+    let base = Stats {
+        max_hp: hp,
+        ..Stats::default()
+    };
+    g.spawn_unit(
+        team,
+        UnitKind::Minion(MinionState::default()),
+        pos,
+        radius,
+        base,
+    )
+}
+
+pub fn run_secs(g: &mut Game, s: f32) {
+    g.advance(secs(s));
+}
+
+/// The `i`-th point, scanning a 250-unit lattice row by row from the bottom-left,
+/// that has 450 units of walkable, bush-free ground around it (so straight-line
+/// moves and sight lines within that radius are unobstructed) and is at least
+/// 1,300 from every structure, fountain, pit, and camp (so towers, the fountain,
+/// and monsters cannot interfere).
+pub fn open_point(i: usize) -> Vec2 {
+    let map = MapData::standard();
+    let steps = (MAP_SIZE / LATTICE) as usize;
+    (1..steps)
+        .flat_map(|y| (1..steps).map(move |x| Vec2::new(x as f32, y as f32) * LATTICE))
+        .filter(|&p| is_open(&map, p))
+        .nth(i)
+        .expect("not enough open points on the standard map")
+}
+
+fn is_open(map: &MapData, p: Vec2) -> bool {
+    let mut landmarks = map
+        .structures
+        .iter()
+        .map(|s| s.pos)
+        .chain(map.fountains)
+        .chain(map.pits)
+        .chain(map.camps.iter().map(|c| c.pos));
+    if landmarks.any(|q| q.distance(p) < OPEN_GAP) {
+        return false;
+    }
+    // Cell centres near the disc, with a margin for cells a sight line touches at corners.
+    let reach = OPEN_RADIUS + 2.0 * CELL;
+    let r = (reach / CELL).ceil() as i32;
+    for dy in -r..r {
+        for dx in -r..r {
+            let c = p + Vec2::new(dx as f32 + 0.5, dy as f32 + 0.5) * CELL;
+            if c.distance(p) <= reach && (!map.grid.is_walkable(c) || map.grid.bush_at(c).is_some())
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_points_are_distinct_and_walkable() {
+        let map = MapData::standard();
+        let (a, b) = (open_point(0), open_point(1));
+        assert_ne!(a, b);
+        for p in [a, b] {
+            assert!(map.grid.is_walkable(p));
+            for q in [Vec2::new(450.0, 0.0), Vec2::new(0.0, -450.0)] {
+                assert!(map.grid.line_of_sight(p, p + q));
+            }
+        }
+    }
+}

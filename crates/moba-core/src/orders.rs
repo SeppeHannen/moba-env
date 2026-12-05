@@ -1,0 +1,237 @@
+use crate::game::Game;
+use crate::items::ItemId;
+use crate::map::{CampId, Objective};
+use crate::math::Vec2;
+use crate::types::{Lane, Seat, Slot, UnitId};
+
+/// What a seat can tell its champion to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    /// Replace the standing order.
+    Order(StandingOrder),
+    /// Do something now.
+    Act(Action),
+}
+
+/// Carried out every tick by the controller until replaced or finished (spec section 7.2).
+#[derive(Clone, Debug, PartialEq)]
+pub enum StandingOrder {
+    Hold,
+    MoveTo(Vec2),
+    AttackUnit { target: UnitId, cast: Vec<Slot> },
+    AttackMove(Vec2),
+    Farm(Lane),
+    Push(Lane),
+    ClearCamp(CampId),
+    TakeObjective(Objective),
+    Follow(Seat),
+    Retreat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CastTarget {
+    None,
+    Unit(UnitId),
+    Point(Vec2),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WardKind {
+    Stealth,
+    Sentry,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PingKind {
+    Danger,
+    OnMyWay,
+    Assist,
+    Objective,
+}
+
+/// Immediate actions, validated and applied inside `Game::issue`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Cast { slot: Slot, target: CastTarget },
+    Flash(Vec2),
+    Smite(UnitId),
+    Heal,
+    Recall,
+    Buy(ItemId),
+    Sell(ItemId),
+    UsePotion,
+    LevelUp(Slot),
+    PlaceWard { pos: Vec2, kind: WardKind },
+    Ping { pos: Vec2, kind: PingKind },
+}
+
+/// Why a command was refused; the champion keeps its previous standing order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reject {
+    Dead,
+    Disabled,
+    InvalidTarget,
+    NotVisible,
+    OutOfRange,
+    OnCooldown,
+    NotEnoughMana,
+    NotLearned,
+    NoSkillPoint,
+    CannotLevelYet,
+    NotEnoughGold,
+    NotInShop,
+    InventoryFull,
+    NotOwned,
+    NoCharges,
+    NotAvailable,
+    InvalidPoint,
+    NotImplemented,
+}
+
+impl Game {
+    /// Validates a command for `seat`. Standing orders take effect on the next tick;
+    /// re-issuing the current standing order changes nothing.
+    pub fn issue(&mut self, seat: Seat, cmd: Command) -> Result<(), Reject> {
+        match cmd {
+            Command::Order(order) => self.set_order(seat, order),
+            Command::Act(_) => Err(Reject::NotImplemented),
+        }
+    }
+
+    /// Replacing the order cancels any attack windup and makes the controller plan a new path.
+    fn set_order(&mut self, seat: Seat, order: StandingOrder) -> Result<(), Reject> {
+        let me = self.champion(seat);
+        if !me.alive {
+            return Err(Reject::Dead);
+        }
+        match &order {
+            StandingOrder::Hold => {}
+            StandingOrder::MoveTo(p) => {
+                if !(p.x.is_finite() && p.y.is_finite()) {
+                    return Err(Reject::InvalidPoint);
+                }
+            }
+            StandingOrder::AttackUnit { target, .. } => {
+                let attackable = self
+                    .unit(*target)
+                    .is_some_and(|t| t.alive && t.team != me.team);
+                if !attackable {
+                    return Err(Reject::InvalidTarget);
+                }
+            }
+            _ => return Err(Reject::NotImplemented),
+        }
+        let id = me.id;
+        let u = self.unit_mut(id).expect("champions are never removed");
+        let c = u
+            .champion_mut()
+            .expect("champion units hold champion state");
+        if c.order == order {
+            return Ok(());
+        }
+        c.order = order;
+        u.attack.cancel();
+        u.path_goal = None;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::champions::ChampionKind;
+    use crate::stats::DamageType;
+    use crate::testkit::*;
+    use crate::types::secs;
+
+    fn attack(target: UnitId) -> Command {
+        Command::Order(StandingOrder::AttackUnit {
+            target,
+            cast: vec![],
+        })
+    }
+
+    #[test]
+    fn attack_unknown_or_dead_target_rejected() {
+        let mut g = sandbox();
+        assert_eq!(
+            g.issue(
+                Seat(0),
+                Command::Order(StandingOrder::AttackUnit {
+                    target: UnitId(999_999),
+                    cast: vec![]
+                })
+            ),
+            Err(Reject::InvalidTarget)
+        );
+        let d = spawn_dummy(&mut g, None, open_point(0), 10.0);
+        g.apply_damage(d, 100.0, DamageType::True, None);
+        g.tick();
+        assert!(!g.unit(d).unwrap().alive);
+        assert_eq!(g.issue(Seat(0), attack(d)), Err(Reject::InvalidTarget));
+        assert_eq!(g.champion_state(Seat(0)).order, StandingOrder::Hold);
+    }
+
+    #[test]
+    fn attack_self_or_ally_rejected() {
+        let mut g = sandbox();
+        let me = g.champion_id(Seat(0));
+        let ally = g.champion_id(Seat(1));
+        let ally_tower = g.units[0].id;
+        assert_eq!(g.units[0].team, Some(Seat(0).team()));
+        for t in [me, ally, ally_tower] {
+            assert_eq!(g.issue(Seat(0), attack(t)), Err(Reject::InvalidTarget));
+        }
+        let enemy = g.champion_id(Seat(5));
+        assert_eq!(g.issue(Seat(0), attack(enemy)), Ok(()));
+    }
+
+    #[test]
+    fn non_finite_move_point_rejected() {
+        let mut g = sandbox();
+        for p in [Vec2::new(f32::NAN, 100.0), Vec2::new(100.0, f32::INFINITY)] {
+            let cmd = Command::Order(StandingOrder::MoveTo(p));
+            assert_eq!(g.issue(Seat(0), cmd), Err(Reject::InvalidPoint));
+        }
+        assert_eq!(g.champion_state(Seat(0)).order, StandingOrder::Hold);
+    }
+
+    #[test]
+    fn later_commands_not_implemented_yet() {
+        let mut g = sandbox();
+        let cmds = [
+            Command::Order(StandingOrder::Retreat),
+            Command::Order(StandingOrder::Follow(Seat(1))),
+            Command::Act(Action::Recall),
+            Command::Act(Action::LevelUp(Slot::Q)),
+        ];
+        for cmd in cmds {
+            assert_eq!(g.issue(Seat(0), cmd), Err(Reject::NotImplemented));
+        }
+    }
+
+    #[test]
+    fn dead_champion_rejects_orders() {
+        let mut g = sandbox();
+        let id = g.champion_id(Seat(0));
+        g.apply_damage(id, 10_000.0, DamageType::True, None);
+        g.tick();
+        let cmd = Command::Order(StandingOrder::MoveTo(open_point(0)));
+        assert_eq!(g.issue(Seat(0), cmd), Err(Reject::Dead));
+    }
+
+    #[test]
+    fn reissuing_current_order_keeps_windup() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(0), p);
+        let d = spawn_dummy(&mut g, None, p + Vec2::new(100.0, 0.0), 1000.0);
+        g.issue(Seat(0), attack(d)).unwrap();
+        let def = g.balance().champion(ChampionKind::Gravel);
+        let (windup, ad) = (secs(def.windup_frac / def.base.attack_speed), def.base.ad);
+        g.advance(windup / 2);
+        g.issue(Seat(0), attack(d)).unwrap();
+        g.advance(windup - windup / 2);
+        assert_eq!(g.unit(d).unwrap().hp, 1000.0 - ad);
+    }
+}

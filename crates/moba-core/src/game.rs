@@ -1,0 +1,500 @@
+use crate::balance::Balance;
+use crate::combat::{self, Projectile};
+use crate::controller;
+use crate::events::Event;
+use crate::hash::StateHasher;
+use crate::map::MapData;
+use crate::math::Vec2;
+use crate::orders::StandingOrder;
+use crate::rng::Rng;
+use crate::stats::{DamageType, StatMods, Stats, effective_stats};
+use crate::types::{DT, Seat, TICKS_PER_SEC, Team, Tick, UnitId};
+use crate::unit::{AttackState, ChampionState, StatusKind, StructureState, Unit, UnitKind};
+use std::sync::Arc;
+
+/// Offsets of each role's spawn point (in `Role::ALL` order) from its team's fountain.
+/// They run along the anti-diagonal direction, which `mirror` leaves unchanged, so
+/// both teams' spawns are mirror images.
+const SPAWN_OFFSETS: [(f32, f32); 5] = [
+    (-140.0, 140.0),
+    (-70.0, 70.0),
+    (0.0, 0.0),
+    (70.0, -70.0),
+    (140.0, -140.0),
+];
+
+#[derive(Clone, Debug)]
+pub struct GameConfig {
+    pub seed: u64,
+    pub max_game_secs: u32,
+    pub spawn_waves: bool,
+    pub spawn_jungle: bool,
+    pub spawn_objectives: bool,
+    pub balance: Arc<Balance>,
+}
+
+impl Default for GameConfig {
+    fn default() -> GameConfig {
+        GameConfig {
+            seed: 0,
+            max_game_secs: 2400,
+            spawn_waves: true,
+            spawn_jungle: true,
+            spawn_objectives: true,
+            balance: Arc::new(Balance::default()),
+        }
+    }
+}
+
+impl GameConfig {
+    /// No minion waves, jungle camps, or epic objectives.
+    pub fn sandbox(seed: u64) -> GameConfig {
+        GameConfig {
+            seed,
+            spawn_waves: false,
+            spawn_jungle: false,
+            spawn_objectives: false,
+            ..GameConfig::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndReason {
+    CoreDestroyed,
+    TimeCap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    /// `None` is a draw.
+    pub winner: Option<Team>,
+    pub reason: EndReason,
+    pub tick: Tick,
+}
+
+#[derive(Clone, Debug)]
+pub struct Game {
+    pub tick: Tick,
+    pub config: GameConfig,
+    pub map: Arc<MapData>,
+    /// Sorted by ascending id.
+    pub units: Vec<Unit>,
+    pub projectiles: Vec<Projectile>,
+    pub events: Vec<(Tick, Event)>,
+    pub outcome: Option<Outcome>,
+    pub rng: Rng,
+    next_id: u32,
+    /// Indexed by seat.
+    champion_ids: [UnitId; 10],
+    /// Lethal hits since the last death phase: (victim, source of the killing blow).
+    killing_blows: Vec<(UnitId, Option<UnitId>)>,
+}
+
+impl Game {
+    /// A new match on the standard map: the 30 structures, then the 10 champions
+    /// in their fountains, in seat order.
+    pub fn new(config: GameConfig) -> Game {
+        let mut g = Game {
+            tick: 0,
+            rng: Rng::new(config.seed),
+            config,
+            map: MapData::standard(),
+            units: Vec::new(),
+            projectiles: Vec::new(),
+            events: Vec::new(),
+            outcome: None,
+            next_id: 0,
+            champion_ids: [UnitId(0); 10],
+            killing_blows: Vec::new(),
+        };
+        let balance = Arc::clone(&g.config.balance);
+        let map = Arc::clone(&g.map);
+        for spec in &map.structures {
+            let state = StructureState {
+                kind: spec.kind,
+                respawn_at: None,
+                ramp: 0,
+                last_target: None,
+            };
+            g.spawn_unit(
+                Some(spec.team),
+                UnitKind::Structure(state),
+                spec.pos,
+                balance.combat.structure_radius(spec.kind),
+                balance.structures.stats(spec.kind),
+            );
+        }
+        for seat in Seat::ALL {
+            let state = ChampionState::new(seat);
+            let base = balance.champion(state.champ).base;
+            g.champion_ids[seat.0 as usize] = g.spawn_unit(
+                Some(seat.team()),
+                UnitKind::Champion(Box::new(state)),
+                spawn_point(&map, seat),
+                balance.combat.champion_radius,
+                base,
+            );
+        }
+        g
+    }
+
+    pub fn balance(&self) -> &Balance {
+        &self.config.balance
+    }
+
+    pub(crate) fn index_of(&self, id: UnitId) -> Option<usize> {
+        self.units.binary_search_by_key(&id, |u| u.id).ok()
+    }
+
+    pub fn unit(&self, id: UnitId) -> Option<&Unit> {
+        self.index_of(id).map(|i| &self.units[i])
+    }
+
+    pub(crate) fn unit_mut(&mut self, id: UnitId) -> Option<&mut Unit> {
+        let i = self.index_of(id)?;
+        Some(&mut self.units[i])
+    }
+
+    /// Adds a unit at full HP and mana with the next id.
+    pub(crate) fn spawn_unit(
+        &mut self,
+        team: Option<Team>,
+        kind: UnitKind,
+        pos: Vec2,
+        radius: f32,
+        base: Stats,
+    ) -> UnitId {
+        let id = UnitId(self.next_id);
+        self.next_id += 1;
+        let stats = effective_stats(&self.balance().combat, &base, &StatMods::default(), 0.0);
+        self.units.push(Unit {
+            id,
+            team,
+            kind,
+            pos,
+            radius,
+            hp: stats.max_hp,
+            mana: stats.max_mana,
+            base,
+            stats,
+            statuses: Vec::new(),
+            attack: AttackState::default(),
+            path: Vec::new(),
+            path_goal: None,
+            repath_at: 0,
+            alive: true,
+            visible_to: [true; 2],
+        });
+        id
+    }
+
+    pub fn champion_id(&self, seat: Seat) -> UnitId {
+        self.champion_ids[seat.0 as usize]
+    }
+
+    pub fn champion(&self, seat: Seat) -> &Unit {
+        self.unit(self.champion_id(seat))
+            .expect("champions are never removed")
+    }
+
+    pub fn champion_state(&self, seat: Seat) -> &ChampionState {
+        self.champion(seat)
+            .champion()
+            .expect("champion units hold champion state")
+    }
+
+    /// Advances the match by one tick.
+    pub fn tick(&mut self) {
+        self.spawn_phase();
+        self.status_phase();
+        self.ai_phase();
+        self.movement_phase();
+        combat::combat_phase(self);
+        self.death_phase();
+        self.vision_phase();
+        self.cleanup_phase();
+    }
+
+    pub fn advance(&mut self, ticks: u32) {
+        for _ in 0..ticks {
+            self.tick();
+        }
+    }
+
+    pub fn game_secs(&self) -> f32 {
+        self.tick as f32 / TICKS_PER_SEC as f32
+    }
+
+    /// Fingerprint of the tick, every unit's id, position, HP, mana, liveness and
+    /// status count, and each champion's gold, experience, level, and order kind.
+    pub fn state_hash(&self) -> u64 {
+        let mut h = StateHasher::new();
+        h.u32(self.tick);
+        for u in &self.units {
+            h.u32(u.id.0);
+            h.f32(u.pos.x);
+            h.f32(u.pos.y);
+            h.f32(u.hp);
+            h.f32(u.mana);
+            h.bool(u.alive);
+            h.u32(u.statuses.len() as u32);
+            if let Some(c) = u.champion() {
+                h.f32(c.gold);
+                h.f32(c.xp);
+                h.u32(u32::from(c.level));
+                h.u32(order_code(&c.order));
+            }
+        }
+        h.finish()
+    }
+
+    /// Waves, camps, objectives, respawns, and passive income; nothing spawns yet.
+    fn spawn_phase(&mut self) {}
+
+    /// Expires statuses, applies burns and regeneration, and recomputes effective stats.
+    fn status_phase(&mut self) {
+        let now = self.tick;
+        for i in 0..self.units.len() {
+            if !self.units[i].alive {
+                continue;
+            }
+            self.units[i].statuses.retain(|s| s.expires_at > now);
+            let u = &self.units[i];
+            let (id, hp_regen, mana_regen) = (u.id, u.stats.hp_regen, u.stats.mana_regen);
+            let burns: Vec<(f32, Option<UnitId>)> = u
+                .statuses
+                .iter()
+                .filter_map(|s| match s.kind {
+                    StatusKind::Burn { dps } => Some((dps, s.source)),
+                    _ => None,
+                })
+                .collect();
+            for (dps, source) in burns {
+                self.apply_damage(id, dps * DT, DamageType::True, source);
+            }
+            self.heal(id, hp_regen * DT);
+            let combat = &self.config.balance.combat;
+            let u = &mut self.units[i];
+            u.mana = (u.mana + mana_regen * DT).min(u.stats.max_mana);
+            u.stats = effective_stats(combat, &u.base, &u.mods(), u.strongest_slow());
+            u.hp = u.hp.min(u.stats.max_hp);
+            u.mana = u.mana.min(u.stats.max_mana);
+            if u.is_stunned() {
+                u.attack.cancel();
+            }
+        }
+    }
+
+    /// Champions carry out their standing orders.
+    fn ai_phase(&mut self) {
+        for seat in Seat::ALL {
+            controller::run_champion(self, self.champion_id(seat));
+        }
+    }
+
+    /// Units that can move follow their paths at their move speed.
+    fn movement_phase(&mut self) {
+        for u in &mut self.units {
+            if !u.alive || u.is_immobile() {
+                continue;
+            }
+            let mut budget = u.stats.move_speed * DT;
+            while let Some(&waypoint) = u.path.first() {
+                let d = u.pos.distance(waypoint);
+                if d > budget {
+                    u.pos = u.pos.move_towards(waypoint, budget);
+                    break;
+                }
+                u.pos = waypoint;
+                budget -= d;
+                u.path.remove(0);
+            }
+        }
+    }
+
+    /// Units at zero HP die; champion and structure deaths are recorded as events.
+    fn death_phase(&mut self) {
+        let blows = std::mem::take(&mut self.killing_blows);
+        for i in 0..self.units.len() {
+            let u = &self.units[i];
+            if !u.alive || u.hp > 0.0 {
+                continue;
+            }
+            let source = blows
+                .iter()
+                .find(|(victim, _)| *victim == u.id)
+                .and_then(|(_, s)| *s);
+            let killer = source
+                .and_then(|s| self.unit(s))
+                .filter(|k| k.team != u.team)
+                .and_then(Unit::seat);
+            let u = &mut self.units[i];
+            u.alive = false;
+            u.hp = 0.0;
+            u.path.clear();
+            u.path_goal = None;
+            u.attack.cancel();
+            let event = match (&u.kind, u.team) {
+                (UnitKind::Champion(c), _) => Some(Event::ChampionKilled {
+                    victim: c.seat,
+                    killer,
+                    assists: Vec::new(),
+                }),
+                (UnitKind::Structure(s), Some(team)) => Some(Event::StructureDestroyed {
+                    team,
+                    kind: s.kind,
+                    by: killer,
+                }),
+                _ => None,
+            };
+            if let Some(e) = event {
+                self.events.push((self.tick, e));
+            }
+        }
+    }
+
+    /// Recomputes `visible_to`; without fog of war every unit stays visible to both teams.
+    fn vision_phase(&mut self) {}
+
+    fn cleanup_phase(&mut self) {
+        self.tick += 1;
+    }
+
+    pub(crate) fn record_killing_blow(&mut self, victim: UnitId, source: Option<UnitId>) {
+        self.killing_blows.push((victim, source));
+    }
+}
+
+/// Where a champion appears in its fountain.
+pub(crate) fn spawn_point(map: &MapData, seat: Seat) -> Vec2 {
+    let (dx, dy) = SPAWN_OFFSETS[seat.role().index()];
+    map.fountains[seat.team().index()] + Vec2::new(dx, dy)
+}
+
+/// Stable number for each standing order kind, used by `state_hash`.
+fn order_code(order: &StandingOrder) -> u32 {
+    match order {
+        StandingOrder::Hold => 0,
+        StandingOrder::MoveTo(_) => 1,
+        StandingOrder::AttackUnit { .. } => 2,
+        StandingOrder::AttackMove(_) => 3,
+        StandingOrder::Farm(_) => 4,
+        StandingOrder::Push(_) => 5,
+        StandingOrder::ClearCamp(_) => 6,
+        StandingOrder::TakeObjective(_) => 7,
+        StandingOrder::Follow(_) => 8,
+        StandingOrder::Retreat => 9,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orders::{Command, StandingOrder};
+    use crate::stats::DamageType;
+    use crate::testkit::*;
+    use crate::types::secs;
+    use crate::unit::{Status, StatusKind};
+
+    #[test]
+    fn new_game_spawns_champions_and_structures() {
+        let g = Game::new(GameConfig::default());
+        for s in Seat::ALL {
+            let c = g.champion(s);
+            assert!(c.pos.distance(g.map.fountains[s.team().index()]) < 600.0);
+        }
+        assert_eq!(
+            g.units
+                .iter()
+                .filter(|u| matches!(u.kind, UnitKind::Structure(_)))
+                .count(),
+            30
+        );
+    }
+
+    #[test]
+    fn ids_are_structures_then_champions_in_seat_order() {
+        let g = Game::new(GameConfig::default());
+        for (i, spec) in g.map.structures.iter().enumerate() {
+            let u = g.unit(UnitId(i as u32)).unwrap();
+            assert_eq!(u.team, Some(spec.team));
+            assert_eq!(u.pos, spec.pos);
+            assert!(matches!(&u.kind, UnitKind::Structure(s) if s.kind == spec.kind));
+            assert!(u.alive && u.hp > 0.0);
+        }
+        for s in Seat::ALL {
+            assert_eq!(g.champion_id(s), UnitId(30 + s.0 as u32));
+            let c = g.champion(s);
+            assert_eq!(c.seat(), Some(s));
+            assert_eq!(c.team, Some(s.team()));
+            assert_eq!(c.hp, c.stats.max_hp);
+            assert!(g.map.grid.is_walkable(c.pos));
+        }
+        assert!(g.units.windows(2).all(|w| w[0].id < w[1].id));
+    }
+
+    #[test]
+    fn champion_death_emits_event_and_marks_dead() {
+        let mut g = sandbox();
+        let (killer, victim) = (g.champion_id(Seat(0)), g.champion_id(Seat(5)));
+        g.apply_damage(victim, 10_000.0, DamageType::True, Some(killer));
+        g.tick();
+        assert!(!g.champion(Seat(5)).alive);
+        assert!(g.events.iter().any(|(_, e)| matches!(
+            e,
+            Event::ChampionKilled {
+                victim: Seat(5),
+                killer: Some(Seat(0)),
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn statuses_expire_and_burns_deal_true_damage() {
+        let mut g = sandbox();
+        let d = spawn_dummy(&mut g, None, open_point(0), 1000.0);
+        g.unit_mut(d).unwrap().statuses.push(Status {
+            kind: StatusKind::Burn { dps: 100.0 },
+            expires_at: secs(1.0),
+            source: None,
+        });
+        run_secs(&mut g, 2.0);
+        assert_eq!(g.game_secs(), 2.0);
+        let u = g.unit(d).unwrap();
+        assert_eq!(u.hp, 900.0);
+        assert!(u.statuses.is_empty());
+    }
+
+    #[test]
+    fn regeneration_is_capped_at_max() {
+        let mut g = sandbox();
+        let id = g.champion_id(Seat(0));
+        let (max_hp, regen) = (
+            g.champion(Seat(0)).stats.max_hp,
+            g.champion(Seat(0)).stats.hp_regen,
+        );
+        g.unit_mut(id).unwrap().hp = max_hp - 100.0;
+        run_secs(&mut g, 1.0);
+        assert!((g.champion(Seat(0)).hp - (max_hp - 100.0 + regen)).abs() < 0.01);
+        run_secs(&mut g, 100.0);
+        assert_eq!(g.champion(Seat(0)).hp, max_hp);
+    }
+
+    #[test]
+    fn identical_games_hash_identically() {
+        let (mut a, mut b) = (sandbox(), sandbox());
+        for g in [&mut a, &mut b] {
+            g.issue(
+                Seat(0),
+                Command::Order(StandingOrder::MoveTo(Vec2::new(4000.0, 4000.0))),
+            )
+            .unwrap();
+            g.advance(200);
+        }
+        assert_eq!(a.state_hash(), b.state_hash());
+        a.advance(1);
+        assert_ne!(a.state_hash(), b.state_hash());
+    }
+}

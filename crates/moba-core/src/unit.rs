@@ -1,0 +1,229 @@
+use crate::champions::ChampionKind;
+use crate::items::ItemSlot;
+use crate::map::StructureKind;
+use crate::math::Vec2;
+use crate::orders::StandingOrder;
+use crate::stats::{StatMods, Stats};
+use crate::types::{Seat, Team, Tick, UnitId};
+
+/// Anything with a position and hit points: champions, minions, structures, monsters, wards.
+#[derive(Clone, Debug)]
+pub struct Unit {
+    pub id: UnitId,
+    /// `None` for neutral units (jungle monsters).
+    pub team: Option<Team>,
+    pub kind: UnitKind,
+    pub pos: Vec2,
+    pub radius: f32,
+    pub hp: f32,
+    pub mana: f32,
+    /// Stats before modifiers (for champions: at the current level).
+    pub base: Stats,
+    /// Effective stats, recomputed every tick from `base` and `statuses`.
+    pub stats: Stats,
+    pub statuses: Vec<Status>,
+    pub attack: AttackState,
+    /// Remaining waypoints, nearest first.
+    pub path: Vec<Vec2>,
+    /// The destination `path` was planned for; `None` makes the controller plan a new path.
+    pub path_goal: Option<Vec2>,
+    /// Earliest tick at which a new path may be planned (path-finding is throttled per unit).
+    pub repath_at: Tick,
+    pub alive: bool,
+    /// Indexed by `Team::index()`.
+    pub visible_to: [bool; 2],
+}
+
+#[derive(Clone, Debug)]
+pub enum UnitKind {
+    Champion(Box<ChampionState>),
+    Minion(MinionState),
+    Structure(StructureState),
+    Monster(MonsterState),
+    Ward(WardState),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChampionState {
+    pub seat: Seat,
+    pub champ: ChampionKind,
+    pub level: u8,
+    pub xp: f32,
+    pub gold: f32,
+    pub skill_points: u8,
+    /// Ability ranks, indexed by `Slot::index()`.
+    pub ranks: [u8; 4],
+    /// Tick each ability is next ready, indexed by `Slot::index()`.
+    pub ready_at: [Tick; 4],
+    pub flash_ready_at: Tick,
+    /// Tick the role summoner spell (Smite or Heal) is next ready.
+    pub spell_ready_at: Tick,
+    pub items: [Option<ItemSlot>; 6],
+    pub ward_charges: u8,
+    pub ward_recharge_at: Tick,
+    pub order: StandingOrder,
+    pub respawn_at: Option<Tick>,
+    pub recall_done_at: Option<Tick>,
+    /// Indexed by seat: the last tick an enemy champion in that seat damaged this champion.
+    pub last_damaged_by: [Option<Tick>; 10],
+    /// The last tick, and victim, at which this champion damaged an enemy champion.
+    pub last_champion_damage: Option<(Tick, UnitId)>,
+    pub log: ChampionLog,
+}
+
+impl ChampionState {
+    /// A level 1 champion holding still; later tasks set starting gold, skill points and wards.
+    pub fn new(seat: Seat) -> ChampionState {
+        ChampionState {
+            seat,
+            champ: ChampionKind::for_role(seat.role()),
+            level: 1,
+            xp: 0.0,
+            gold: 0.0,
+            skill_points: 0,
+            ranks: [0; 4],
+            ready_at: [0; 4],
+            flash_ready_at: 0,
+            spell_ready_at: 0,
+            items: [None; 6],
+            ward_charges: 0,
+            ward_recharge_at: 0,
+            order: StandingOrder::Hold,
+            respawn_at: None,
+            recall_done_at: None,
+            last_damaged_by: [None; 10],
+            last_champion_damage: None,
+            log: ChampionLog::default(),
+        }
+    }
+}
+
+/// Per-champion match statistics.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChampionLog {
+    pub kills: u16,
+    pub deaths: u16,
+    pub assists: u16,
+    pub minion_kills: u16,
+    pub monster_kills: u16,
+    pub damage_to_champions: f32,
+    pub gold_earned: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructureState {
+    pub kind: StructureKind,
+    pub respawn_at: Option<Tick>,
+    /// Consecutive tower shots on the same champion.
+    pub ramp: u8,
+    pub last_target: Option<UnitId>,
+}
+
+/// Filled by Task 7.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MinionState {}
+
+/// Filled by Task 10.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MonsterState {}
+
+/// Filled by Task 12.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WardState {}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Status {
+    pub kind: StatusKind,
+    /// The status is removed at the start of this tick.
+    pub expires_at: Tick,
+    pub source: Option<UnitId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StatusKind {
+    /// Move speed reduction as a fraction; only the strongest slow applies.
+    Slow(f32),
+    /// Cannot move.
+    Root,
+    /// Cannot move, attack, or cast.
+    Stun,
+    /// Remaining shield; absorbs damage before HP.
+    Shield(f32),
+    Mods(StatMods),
+    /// True damage per second, dealt by the status's source.
+    Burn {
+        dps: f32,
+    },
+    Revealed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AttackState {
+    /// Target of the current windup.
+    pub target: Option<UnitId>,
+    /// End of the current windup: the attack lands at the end of tick `windup_done_at - 1`.
+    pub windup_done_at: Option<Tick>,
+    /// Earliest tick the next attack may start.
+    pub next_attack_at: Tick,
+}
+
+impl AttackState {
+    /// Drops the current windup and target; the attack cooldown keeps running.
+    pub fn cancel(&mut self) {
+        self.target = None;
+        self.windup_done_at = None;
+    }
+}
+
+impl Unit {
+    pub fn champion(&self) -> Option<&ChampionState> {
+        match &self.kind {
+            UnitKind::Champion(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn champion_mut(&mut self) -> Option<&mut ChampionState> {
+        match &mut self.kind {
+            UnitKind::Champion(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn seat(&self) -> Option<Seat> {
+        self.champion().map(|c| c.seat)
+    }
+
+    pub fn is_stunned(&self) -> bool {
+        self.statuses.iter().any(|s| s.kind == StatusKind::Stun)
+    }
+
+    /// Rooted or stunned.
+    pub fn is_immobile(&self) -> bool {
+        self.statuses
+            .iter()
+            .any(|s| matches!(s.kind, StatusKind::Root | StatusKind::Stun))
+    }
+
+    /// Sum of all `Mods` statuses.
+    pub fn mods(&self) -> StatMods {
+        self.statuses
+            .iter()
+            .fold(StatMods::default(), |acc, s| match s.kind {
+                StatusKind::Mods(m) => acc + m,
+                _ => acc,
+            })
+    }
+
+    pub fn strongest_slow(&self) -> f32 {
+        self.statuses.iter().fold(0.0, |acc: f32, s| match s.kind {
+            StatusKind::Slow(f) => acc.max(f),
+            _ => acc,
+        })
+    }
+
+    /// Edge-to-edge range check.
+    pub fn in_range(&self, other: &Unit, range: f32) -> bool {
+        self.pos.distance(other.pos) <= range + self.radius + other.radius
+    }
+}

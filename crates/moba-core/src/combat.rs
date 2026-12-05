@@ -1,0 +1,447 @@
+use crate::game::Game;
+use crate::math::Vec2;
+use crate::stats::{DamageType, mitigate};
+use crate::types::{DT, Team, UnitId, secs};
+use crate::unit::{StatusKind, Unit, UnitKind};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Projectile {
+    pub owner: UnitId,
+    pub team: Team,
+    pub pos: Vec2,
+    pub speed: f32,
+    pub kind: ProjectileKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProjectileKind {
+    /// Follows its target and hits it on arrival; fizzles if the target dies first.
+    Homing {
+        target: UnitId,
+        damage: f32,
+        dtype: DamageType,
+        on_hit: OnHit,
+    },
+}
+
+/// Extra effects applied when an attack or projectile hits.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OnHit {
+    None,
+}
+
+/// How a unit delivers its basic attack.
+struct AttackProfile {
+    windup_frac: f32,
+    /// `None` for melee attacks, which land at the end of the windup.
+    projectile_speed: Option<f32>,
+}
+
+/// `None` for units that do not attack.
+fn attack_profile(game: &Game, u: &Unit) -> Option<AttackProfile> {
+    match &u.kind {
+        UnitKind::Champion(c) => {
+            let def = game.balance().champion(c.champ);
+            Some(AttackProfile {
+                windup_frac: def.windup_frac,
+                projectile_speed: def.ranged.then_some(def.projectile_speed),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Starts a basic-attack windup if `attacker` can attack, is ready, and has `target` in range.
+/// The windup lasts `windup_frac / attack_speed` seconds and the next attack may start
+/// `1 / attack_speed` seconds after this one.
+pub(crate) fn begin_attack(game: &mut Game, attacker: UnitId, target: UnitId) -> bool {
+    let (Some(a), Some(t)) = (game.unit(attacker), game.unit(target)) else {
+        return false;
+    };
+    let Some(profile) = attack_profile(game, a) else {
+        return false;
+    };
+    let now = game.tick;
+    let speed = a.stats.attack_speed;
+    let ready = a.alive
+        && t.alive
+        && attacker != target
+        && !a.is_stunned()
+        && speed > 0.0
+        && a.attack.windup_done_at.is_none()
+        && now >= a.attack.next_attack_at;
+    if !ready || !a.in_range(t, a.stats.attack_range) {
+        return false;
+    }
+    let a = game.unit_mut(attacker).expect("attacker exists");
+    a.attack.target = Some(target);
+    a.attack.windup_done_at = Some(now.saturating_add(secs(profile.windup_frac / speed)));
+    a.attack.next_attack_at = now.saturating_add(secs(1.0 / speed));
+    true
+}
+
+/// Combat phase: projectiles in flight advance and hit, then finished windups land
+/// (melee) or launch a projectile (ranged).
+pub(crate) fn combat_phase(game: &mut Game) {
+    advance_projectiles(game);
+    resolve_windups(game);
+}
+
+fn advance_projectiles(game: &mut Game) {
+    let mut kept = Vec::with_capacity(game.projectiles.len());
+    for mut p in std::mem::take(&mut game.projectiles) {
+        match &p.kind {
+            ProjectileKind::Homing {
+                target,
+                damage,
+                dtype,
+                on_hit,
+            } => {
+                let Some((pos, radius)) = game
+                    .unit(*target)
+                    .filter(|t| t.alive)
+                    .map(|t| (t.pos, t.radius))
+                else {
+                    continue;
+                };
+                let step = p.speed * DT;
+                if p.pos.distance(pos) <= step + radius {
+                    land_hit(game, p.owner, *target, *damage, *dtype, on_hit);
+                } else {
+                    p.pos = p.pos.move_towards(pos, step);
+                    kept.push(p);
+                }
+            }
+        }
+    }
+    // Keep anything launched by on-hit effects.
+    kept.append(&mut game.projectiles);
+    game.projectiles = kept;
+}
+
+fn resolve_windups(game: &mut Game) {
+    let now = game.tick;
+    for i in 0..game.units.len() {
+        let u = &game.units[i];
+        let (Some(done), Some(target)) = (u.attack.windup_done_at, u.attack.target) else {
+            continue;
+        };
+        // A windup of `w` ticks started on tick `s` covers ticks `s..s + w` and
+        // lands at the end of its last tick.
+        if done > now + 1 {
+            continue;
+        }
+        let (attacker, team, pos, damage) = (u.id, u.team, u.pos, u.stats.ad);
+        let projectile_speed = attack_profile(game, u).and_then(|p| p.projectile_speed);
+        game.units[i].attack.windup_done_at = None;
+        if !game.unit(target).is_some_and(|t| t.alive) {
+            continue;
+        }
+        match (projectile_speed, team) {
+            (Some(speed), Some(team)) => game.projectiles.push(Projectile {
+                owner: attacker,
+                team,
+                pos,
+                speed,
+                kind: ProjectileKind::Homing {
+                    target,
+                    damage,
+                    dtype: DamageType::Physical,
+                    on_hit: OnHit::None,
+                },
+            }),
+            _ => land_hit(
+                game,
+                attacker,
+                target,
+                damage,
+                DamageType::Physical,
+                &OnHit::None,
+            ),
+        }
+    }
+}
+
+/// A basic attack or projectile reaching its target.
+fn land_hit(
+    game: &mut Game,
+    owner: UnitId,
+    target: UnitId,
+    damage: f32,
+    dtype: DamageType,
+    on_hit: &OnHit,
+) {
+    game.apply_damage(target, damage, dtype, Some(owner));
+    match on_hit {
+        OnHit::None => {}
+    }
+}
+
+impl Game {
+    /// Deals damage and returns the HP lost. The amount is scaled by the source's
+    /// `damage_dealt_pct` and the target's `damage_taken_pct`, then mitigated by armor
+    /// or magic resist, then absorbed by shields (oldest first) before reaching HP.
+    /// Damage between enemy champions updates assist and aggro tracking and the
+    /// source's damage log. Units already at zero HP take no further damage.
+    pub(crate) fn apply_damage(
+        &mut self,
+        target: UnitId,
+        amount: f32,
+        kind: DamageType,
+        source: Option<UnitId>,
+    ) -> f32 {
+        let Some(ti) = self.index_of(target) else {
+            return 0.0;
+        };
+        let t = &self.units[ti];
+        if !t.alive || t.hp <= 0.0 {
+            return 0.0;
+        }
+        let src = source.and_then(|s| self.unit(s));
+        let dealt_pct = src.map_or(0.0, |s| s.mods().damage_dealt_pct);
+        let taken_pct = t.mods().damage_taken_pct;
+        let scaled = amount.max(0.0) * (1.0 + dealt_pct).max(0.0) * (1.0 + taken_pct).max(0.0);
+        let damage = mitigate(scaled, kind, t.stats.armor, t.stats.mr);
+        // The source champion's seat when an enemy champion is hit.
+        let champion_hit = src
+            .filter(|s| t.champion().is_some() && s.team != t.team)
+            .and_then(Unit::seat);
+
+        let now = self.tick;
+        let t = &mut self.units[ti];
+        let (mut left, mut absorbed) = (damage, 0.0);
+        for s in &mut t.statuses {
+            if let StatusKind::Shield(shield) = &mut s.kind {
+                let a = shield.min(left);
+                *shield -= a;
+                left -= a;
+                absorbed += a;
+            }
+        }
+        t.statuses
+            .retain(|s| !matches!(s.kind, StatusKind::Shield(v) if v <= 0.0));
+        let before = t.hp;
+        t.hp = (t.hp - left).max(0.0);
+        let lost = before - t.hp;
+        let dealt = absorbed + lost;
+        if let Some(seat) = champion_hit
+            && dealt > 0.0
+        {
+            if let Some(c) = t.champion_mut() {
+                c.last_damaged_by[seat.0 as usize] = Some(now);
+            }
+            if let Some(c) = source
+                .and_then(|s| self.unit_mut(s))
+                .and_then(Unit::champion_mut)
+            {
+                c.last_champion_damage = Some((now, target));
+                c.log.damage_to_champions += dealt;
+            }
+        }
+        if self.units[ti].hp <= 0.0 {
+            self.record_killing_blow(target, source);
+        }
+        lost
+    }
+
+    /// Restores HP up to max. Units at zero HP cannot be healed.
+    pub(crate) fn heal(&mut self, target: UnitId, amount: f32) {
+        if let Some(u) = self.unit_mut(target)
+            && u.alive
+            && u.hp > 0.0
+        {
+            u.hp = (u.hp + amount.max(0.0)).min(u.stats.max_hp);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::champions::ChampionKind;
+    use crate::orders::{Command, StandingOrder};
+    use crate::stats::{StatMods, Stats};
+    use crate::testkit::*;
+    use crate::types::{Seat, secs};
+    use crate::unit::{Status, StatusKind};
+
+    fn windup_ticks(g: &Game, kind: ChampionKind) -> u32 {
+        let def = g.balance().champion(kind);
+        secs(def.windup_frac / def.base.attack_speed)
+    }
+
+    fn attack(g: &mut Game, seat: Seat, target: UnitId) {
+        let order = StandingOrder::AttackUnit {
+            target,
+            cast: vec![],
+        };
+        g.issue(seat, Command::Order(order)).unwrap();
+    }
+
+    /// Gravel (Seat 0) attacking a neutral dummy 100 units away, inside his range.
+    fn gravel_vs_dummy(hp: f32) -> (Game, UnitId) {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(0), p);
+        let d = spawn_dummy(&mut g, None, p + Vec2::new(100.0, 0.0), hp);
+        attack(&mut g, Seat(0), d);
+        (g, d)
+    }
+
+    fn hp(g: &Game, id: UnitId) -> f32 {
+        g.unit(id).unwrap().hp
+    }
+
+    fn add_status(g: &mut Game, id: UnitId, kind: StatusKind) {
+        let expires_at = g.tick + secs(10.0);
+        g.unit_mut(id).unwrap().statuses.push(Status {
+            kind,
+            expires_at,
+            source: None,
+        });
+    }
+
+    #[test]
+    fn shield_absorbs_before_hp() {
+        let mut g = sandbox();
+        let d = spawn_dummy(&mut g, None, open_point(0), 1000.0);
+        add_status(&mut g, d, StatusKind::Shield(50.0));
+        let lost = g.apply_damage(d, 80.0, DamageType::True, None);
+        assert_eq!(lost, 30.0);
+        assert_eq!(hp(&g, d), 970.0);
+        let statuses = &g.unit(d).unwrap().statuses;
+        assert!(
+            !statuses
+                .iter()
+                .any(|s| matches!(s.kind, StatusKind::Shield(_)))
+        );
+    }
+
+    #[test]
+    fn damage_pct_mods_and_armor_scale_damage() {
+        let mut g = sandbox();
+        let src = g.champion_id(Seat(0));
+        let d = spawn_dummy(&mut g, None, open_point(0), 1000.0);
+        let dealt = StatMods {
+            damage_dealt_pct: 0.5,
+            ..StatMods::default()
+        };
+        let taken = StatMods {
+            damage_taken_pct: -0.2,
+            flat: Stats {
+                armor: 100.0,
+                ..Stats::default()
+            },
+            ..StatMods::default()
+        };
+        add_status(&mut g, src, StatusKind::Mods(dealt));
+        add_status(&mut g, d, StatusKind::Mods(taken));
+        g.tick(); // recompute effective armor
+        let lost = g.apply_damage(d, 100.0, DamageType::Physical, Some(src));
+        assert!((lost - 100.0 * 1.5 * 0.8 * 0.5).abs() < 1e-3, "{lost}");
+    }
+
+    #[test]
+    fn champion_damage_updates_tracking_and_log() {
+        let mut g = sandbox();
+        let (a, v) = (g.champion_id(Seat(0)), g.champion_id(Seat(5)));
+        g.advance(3);
+        let lost = g.apply_damage(v, 100.0, DamageType::True, Some(a));
+        assert_eq!(lost, 100.0);
+        assert_eq!(g.champion_state(Seat(5)).last_damaged_by[0], Some(3));
+        assert_eq!(g.champion_state(Seat(0)).last_champion_damage, Some((3, v)));
+        assert_eq!(g.champion_state(Seat(0)).log.damage_to_champions, 100.0);
+    }
+
+    #[test]
+    fn melee_attack_lands_after_windup_only() {
+        let (mut g, d) = gravel_vs_dummy(1000.0);
+        let windup = windup_ticks(&g, ChampionKind::Gravel);
+        g.advance(windup - 1);
+        assert_eq!(hp(&g, d), 1000.0);
+        g.advance(1);
+        assert_eq!(hp(&g, d), 1000.0 - 64.0);
+    }
+
+    #[test]
+    fn ranged_attack_uses_projectile() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(3), p - Vec2::new(250.0, 0.0));
+        let d = spawn_dummy(&mut g, None, p + Vec2::new(250.0, 0.0), 1000.0);
+        attack(&mut g, Seat(3), d);
+        g.advance(windup_ticks(&g, ChampionKind::Quill));
+        assert_eq!(g.projectiles.len(), 1);
+        assert_eq!(hp(&g, d), 1000.0);
+        run_secs(&mut g, 0.5);
+        assert!(g.projectiles.is_empty());
+        assert_eq!(hp(&g, d), 1000.0 - 60.0);
+    }
+
+    #[test]
+    fn new_order_during_windup_cancels_attack() {
+        let (mut g, d) = gravel_vs_dummy(1000.0);
+        let windup = windup_ticks(&g, ChampionKind::Gravel);
+        g.advance(windup / 2);
+        assert!(g.champion(Seat(0)).attack.windup_done_at.is_some());
+        let away = g.champion(Seat(0)).pos - Vec2::new(100.0, 0.0);
+        g.issue(Seat(0), Command::Order(StandingOrder::MoveTo(away)))
+            .unwrap();
+        g.advance(windup);
+        assert_eq!(hp(&g, d), 1000.0);
+        assert!(g.champion(Seat(0)).attack.windup_done_at.is_none());
+    }
+
+    #[test]
+    fn stun_during_windup_cancels_attack() {
+        let (mut g, d) = gravel_vs_dummy(1000.0);
+        let windup = windup_ticks(&g, ChampionKind::Gravel);
+        g.advance(windup / 2);
+        let me = g.champion_id(Seat(0));
+        add_status(&mut g, me, StatusKind::Stun);
+        g.advance(windup);
+        assert_eq!(hp(&g, d), 1000.0);
+        assert!(g.champion(Seat(0)).attack.windup_done_at.is_none());
+    }
+
+    #[test]
+    fn attack_rate_matches_attack_speed() {
+        let (mut g, d) = gravel_vs_dummy(100_000.0);
+        run_secs(&mut g, 10.0);
+        let hits = (100_000.0 - hp(&g, d)) / 64.0;
+        assert!(hits == 6.0 || hits == 7.0, "{hits}");
+    }
+
+    #[test]
+    fn attack_at_zero_distance_no_nan() {
+        for seat in [Seat(0), Seat(3)] {
+            let mut g = sandbox();
+            let p = open_point(0);
+            place(&mut g, seat, p);
+            let d = spawn_dummy(&mut g, None, p, 1000.0);
+            attack(&mut g, seat, d);
+            run_secs(&mut g, 2.0);
+            let c = g.champion(seat);
+            assert!(c.pos.x.is_finite() && c.pos.y.is_finite() && c.hp.is_finite());
+            assert!(hp(&g, d).is_finite() && hp(&g, d) < 1000.0, "{seat:?}");
+            for pr in &g.projectiles {
+                assert!(pr.pos.x.is_finite() && pr.pos.y.is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn projectile_fizzles_when_target_dies() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(3), p - Vec2::new(250.0, 0.0));
+        let d = spawn_dummy(&mut g, None, p + Vec2::new(250.0, 0.0), 1000.0);
+        attack(&mut g, Seat(3), d);
+        g.advance(windup_ticks(&g, ChampionKind::Quill));
+        assert_eq!(g.projectiles.len(), 1);
+        g.apply_damage(d, 5000.0, DamageType::True, None);
+        g.advance(2);
+        assert!(g.projectiles.is_empty());
+        assert_eq!(g.champion_state(Seat(3)).order, StandingOrder::Hold);
+    }
+}
