@@ -560,10 +560,10 @@ mod tests {
         }
         assert_eq!(reached, walkable);
     }
-    /// Run with `cargo test --release -p moba-core standard_map_path_costs -- --ignored --nocapture`.
+    /// Wall-clock benchmark, kept out of CI. Run locally with `cargo test --release -p moba-core -- --ignored bench_ --nocapture`.
     #[test]
     #[ignore]
-    fn standard_map_path_costs() {
+    fn bench_standard_map_path_costs() {
         let m = m();
         let time = |a: Vec2, b: Vec2| {
             let iters = 50;

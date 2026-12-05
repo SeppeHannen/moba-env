@@ -204,10 +204,10 @@ mod tests {
         assert!(g.is_walkable(last));
         assert!(last.distance(Vec2::new(5050.0, 500.0)) < 100.0);
     }
-    /// Run with `cargo test --release -p moba-core -- --ignored --nocapture`.
+    /// Wall-clock benchmark, kept out of CI. Run locally with `cargo test --release -p moba-core -- --ignored bench_ --nocapture`.
     #[test]
     #[ignore]
-    fn astar_cross_map_detour_is_fast() {
+    fn bench_astar_cross_map_detour() {
         let mut g = NavGrid::new_open();
         g.add_wall_polygon(&rect(5000.0, 0.0, 5100.0, 11000.0));
         let mut small = NavGrid::new_open();
