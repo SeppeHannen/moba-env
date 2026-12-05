@@ -281,7 +281,7 @@ impl Game {
             u.hp = u.hp.min(u.stats.max_hp);
             u.mana = u.mana.min(u.stats.max_mana);
             if u.is_stunned() {
-                u.attack.cancel();
+                u.attack.cancel(now);
             }
         }
     }
@@ -296,7 +296,7 @@ impl Game {
     /// Units that can move follow their paths at their move speed.
     fn movement_phase(&mut self) {
         for u in &mut self.units {
-            if !u.alive || u.is_immobile() {
+            if !u.can_act() || u.is_immobile() {
                 continue;
             }
             let mut budget = u.stats.move_speed * DT;
@@ -334,7 +334,7 @@ impl Game {
             u.hp = 0.0;
             u.path.clear();
             u.path_goal = None;
-            u.attack.cancel();
+            u.attack.cancel(self.tick);
             let event = match (&u.kind, u.team) {
                 (UnitKind::Champion(c), _) => Some(Event::ChampionKilled {
                     victim: c.seat,
@@ -422,6 +422,7 @@ mod tests {
             assert_eq!(u.pos, spec.pos);
             assert!(matches!(&u.kind, UnitKind::Structure(s) if s.kind == spec.kind));
             assert!(u.alive && u.hp > 0.0);
+            assert_eq!(u.stats.move_speed, 0.0);
         }
         for s in Seat::ALL {
             assert_eq!(g.champion_id(s), UnitId(30 + s.0 as u32));

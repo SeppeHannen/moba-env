@@ -86,12 +86,16 @@ pub fn hasted_cooldown(base_secs: f32, haste: f32) -> f32 {
 }
 
 /// Effective stats from base stats, summed modifiers, and the strongest slow
-/// (a fraction in `[0, 1]`). Move speed has a floor and attack speed a cap.
+/// (a fraction in `[0, 1]`). Move speed has a floor for units that can move at all
+/// (base plus flat above zero) and is zero otherwise; attack speed has a cap.
 pub fn effective_stats(b: &CombatBalance, base: &Stats, mods: &StatMods, slow: f32) -> Stats {
     let mut s = *base + mods.flat;
     let slow = slow.clamp(0.0, 1.0);
-    s.move_speed =
-        (s.move_speed * (1.0 + mods.move_speed_pct) * (1.0 - slow)).max(b.min_move_speed);
+    s.move_speed = if s.move_speed > 0.0 {
+        (s.move_speed * (1.0 + mods.move_speed_pct) * (1.0 - slow)).max(b.min_move_speed)
+    } else {
+        0.0
+    };
     s.attack_speed =
         (s.attack_speed * (1.0 + mods.attack_speed_pct)).clamp(0.0, b.max_attack_speed);
     s
@@ -147,6 +151,21 @@ mod tests {
         assert_eq!(
             effective_stats(&b, &base, &fast, 0.0).attack_speed,
             b.max_attack_speed
+        );
+    }
+
+    #[test]
+    fn units_without_move_speed_stay_at_zero() {
+        let b = Balance::default().combat;
+        let slowed = effective_stats(&b, &Stats::default(), &StatMods::default(), 0.5);
+        assert_eq!(slowed.move_speed, 0.0);
+        let hasted = StatMods {
+            move_speed_pct: 0.5,
+            ..StatMods::default()
+        };
+        assert_eq!(
+            effective_stats(&b, &Stats::default(), &hasted, 0.0).move_speed,
+            0.0
         );
     }
 }

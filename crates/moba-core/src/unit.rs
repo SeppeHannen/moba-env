@@ -159,7 +159,7 @@ pub enum StatusKind {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AttackState {
-    /// Target of the current windup.
+    /// Current attack target; kept after an attack lands, cleared on cancel.
     pub target: Option<UnitId>,
     /// End of the current windup: the attack lands at the end of tick `windup_done_at - 1`.
     pub windup_done_at: Option<Tick>,
@@ -168,10 +168,13 @@ pub struct AttackState {
 }
 
 impl AttackState {
-    /// Drops the current windup and target; the attack cooldown keeps running.
-    pub fn cancel(&mut self) {
+    /// Drops the target and any windup. A windup cancelled before it lands also
+    /// resets the attack timer, so a new attack may start at `now`.
+    pub fn cancel(&mut self, now: Tick) {
+        if self.windup_done_at.take().is_some() {
+            self.next_attack_at = now;
+        }
         self.target = None;
-        self.windup_done_at = None;
     }
 }
 
@@ -192,6 +195,12 @@ impl Unit {
 
     pub fn seat(&self) -> Option<Seat> {
         self.champion().map(|c| c.seat)
+    }
+
+    /// Alive with HP left. A unit at zero HP never moves, starts an attack, or lands
+    /// a windup, even before the death phase marks it dead.
+    pub fn can_act(&self) -> bool {
+        self.alive && self.hp > 0.0
     }
 
     pub fn is_stunned(&self) -> bool {

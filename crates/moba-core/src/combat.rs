@@ -63,7 +63,7 @@ pub(crate) fn begin_attack(game: &mut Game, attacker: UnitId, target: UnitId) ->
     };
     let now = game.tick;
     let speed = a.stats.attack_speed;
-    let ready = a.alive
+    let ready = a.can_act()
         && t.alive
         && attacker != target
         && !a.is_stunned()
@@ -132,9 +132,10 @@ fn resolve_windups(game: &mut Game) {
             continue;
         }
         let (attacker, team, pos, damage) = (u.id, u.team, u.pos, u.stats.ad);
+        let can_act = u.can_act();
         let projectile_speed = attack_profile(game, u).and_then(|p| p.projectile_speed);
         game.units[i].attack.windup_done_at = None;
-        if !game.unit(target).is_some_and(|t| t.alive) {
+        if !can_act || !game.unit(target).is_some_and(|t| t.alive) {
             continue;
         }
         match (projectile_speed, team) {
@@ -402,6 +403,34 @@ mod tests {
         g.advance(windup);
         assert_eq!(hp(&g, d), 1000.0);
         assert!(g.champion(Seat(0)).attack.windup_done_at.is_none());
+    }
+
+    #[test]
+    fn retarget_mid_windup_starts_new_windup_next_tick() {
+        let (mut g, first) = gravel_vs_dummy(1000.0);
+        let p = g.champion(Seat(0)).pos;
+        let second = spawn_dummy(&mut g, None, p + Vec2::new(0.0, 100.0), 1000.0);
+        let windup = windup_ticks(&g, ChampionKind::Gravel);
+        g.advance(windup / 2);
+        attack(&mut g, Seat(0), second);
+        let start = g.tick;
+        g.tick();
+        let a = g.champion(Seat(0)).attack;
+        assert_eq!(a.target, Some(second));
+        assert_eq!(a.windup_done_at, Some(start + windup));
+        g.advance(windup - 1);
+        assert_eq!((hp(&g, first), hp(&g, second)), (1000.0, 1000.0 - 64.0));
+    }
+
+    #[test]
+    fn attacker_at_zero_hp_lands_nothing() {
+        let (mut g, d) = gravel_vs_dummy(1000.0);
+        g.advance(windup_ticks(&g, ChampionKind::Gravel) - 1);
+        let me = g.champion_id(Seat(0));
+        g.apply_damage(me, 10_000.0, DamageType::True, None);
+        g.tick(); // the windup would land on this tick
+        assert_eq!(hp(&g, d), 1000.0);
+        assert!(!g.champion(Seat(0)).alive);
     }
 
     #[test]

@@ -7,18 +7,20 @@ use crate::math::Vec2;
 use crate::orders::StandingOrder;
 use crate::types::{Tick, UnitId};
 
-/// Path-finding is expensive, so a unit plans at most one path per this many ticks.
+/// Path-finding is expensive, so automatic re-paths (a chase target moving) happen at
+/// most once per this many ticks per unit. A new order plans its path at once.
 pub(crate) const REPATH_TICKS: Tick = 10;
 /// A chaser re-plans once its target is this far from where the last path was aimed.
 const CHASE_REPATH_DIST: f32 = 100.0;
 
-/// Runs one tick of a champion's standing order. Dead and stunned champions do nothing.
+/// Runs one tick of a champion's standing order. Champions that cannot act
+/// (dead or at zero HP) and stunned champions do nothing.
 pub(crate) fn run_champion(game: &mut Game, id: UnitId) {
     let Some(i) = game.index_of(id) else {
         return;
     };
     let u = &game.units[i];
-    if !u.alive || u.is_stunned() {
+    if !u.can_act() || u.is_stunned() {
         return;
     }
     let Some(c) = u.champion() else {
@@ -44,22 +46,21 @@ fn stop(game: &mut Game, i: usize) {
 /// Ends the current order: the champion stops and holds.
 fn finish(game: &mut Game, i: usize) {
     stop(game, i);
+    let now = game.tick;
     let u = &mut game.units[i];
-    u.attack.cancel();
+    u.attack.cancel(now);
     if let Some(c) = u.champion_mut() {
         c.order = StandingOrder::Hold;
     }
 }
 
-/// Plans a path to `dest` once per order (a new order clears `path_goal`); holds on
-/// arrival or when no route exists. Until the throttle allows planning, any earlier
-/// path is still followed.
+/// Plans a path to `dest` on the first tick of the order (a new order clears
+/// `path_goal`); holds on arrival or when no route exists.
 fn move_to(game: &mut Game, i: usize, dest: Vec2) {
     let u = &game.units[i];
     match u.path_goal {
         Some(_) if u.path.is_empty() => finish(game, i),
         Some(_) => {}
-        None if game.tick < u.repath_at => {}
         None => {
             if !plan_path(game, i, dest) {
                 finish(game, i);
@@ -68,9 +69,10 @@ fn move_to(game: &mut Game, i: usize, dest: Vec2) {
     }
 }
 
-/// Attacks the target when in range, otherwise chases it, re-planning when the target
-/// has moved more than `CHASE_REPATH_DIST` from where the last path was aimed. Ends
-/// when the target dies or disappears.
+/// Attacks the target when in range, otherwise chases it. With a clear line to the
+/// target the chaser heads straight for it; otherwise it follows a planned path,
+/// re-planned (throttled) when the target has moved more than `CHASE_REPATH_DIST`
+/// from where that path was aimed. Ends when the target dies or disappears.
 fn attack_unit(game: &mut Game, i: usize, target: UnitId) {
     let Some(t) = game.unit(target).filter(|t| t.alive) else {
         finish(game, i);
@@ -85,6 +87,13 @@ fn attack_unit(game: &mut Game, i: usize, target: UnitId) {
         let id = u.id;
         stop(game, i);
         begin_attack(game, id, target);
+        return;
+    }
+    if game.map.grid.line_of_sight(u.pos, target_pos) {
+        let u = &mut game.units[i];
+        u.path.clear();
+        u.path.push(target_pos);
+        u.path_goal = None;
         return;
     }
     let stale = u
@@ -179,24 +188,85 @@ mod tests {
         assert!((moved - 345.0 * 0.5).abs() < 1.0, "{moved}");
     }
 
+    /// West of the central wall block in Blue's west jungle; `hidden(dy)` points east
+    /// of the block are walkable and out of its line of sight. Paths to points with
+    /// `dy >= 0` go around the block's north side, to `dy <= -300` around its south side.
+    fn west_of_block() -> Vec2 {
+        Vec2::new(2150.0, 5800.0)
+    }
+
+    fn hidden(dy: f32) -> Vec2 {
+        let p = Vec2::new(3450.0, 5800.0 + dy);
+        let map = crate::map::MapData::standard();
+        assert!(map.grid.is_walkable(p) && !map.grid.line_of_sight(west_of_block(), p));
+        p
+    }
+
+    fn attack(target: UnitId) -> StandingOrder {
+        StandingOrder::AttackUnit {
+            target,
+            cast: vec![],
+        }
+    }
+
     #[test]
-    fn chase_repaths_only_when_target_moved_far_and_throttled() {
+    fn new_move_order_plans_at_once() {
         let mut g = sandbox();
         let p = open_point(0);
-        place(&mut g, Seat(0), p - Vec2::new(400.0, 0.0));
-        let d0 = p + Vec2::new(400.0, 0.0);
+        place(&mut g, Seat(0), p);
+        order(
+            &mut g,
+            Seat(0),
+            StandingOrder::MoveTo(p + Vec2::new(0.0, 400.0)),
+        );
+        g.advance(3);
+        let before = g.champion(Seat(0)).pos;
+        order(
+            &mut g,
+            Seat(0),
+            StandingOrder::MoveTo(p - Vec2::new(0.0, 400.0)),
+        );
+        g.tick();
+        assert!(g.champion(Seat(0)).pos.y < before.y);
+    }
+
+    #[test]
+    fn new_attack_target_plans_at_once() {
+        let mut g = sandbox();
+        place(&mut g, Seat(0), west_of_block());
+        let north = spawn_dummy(&mut g, None, hidden(0.0), 1000.0);
+        let south_pos = hidden(-300.0);
+        let south = spawn_dummy(&mut g, None, south_pos, 1000.0);
+        order(&mut g, Seat(0), attack(north));
+        g.advance(3);
+        let before = g.champion(Seat(0)).pos;
+        assert!(
+            before.y > west_of_block().y,
+            "heading around the north side"
+        );
+        assert!(!g.map.grid.line_of_sight(before, south_pos));
+        order(&mut g, Seat(0), attack(south));
+        g.tick();
+        let c = g.champion(Seat(0));
+        assert_eq!(c.path_goal, Some(south_pos));
+        assert!(c.pos.y < before.y, "turned toward the south side");
+    }
+
+    #[test]
+    fn chase_behind_walls_repaths_only_when_target_moved_far_and_throttled() {
+        let mut g = sandbox();
+        place(&mut g, Seat(0), west_of_block());
+        // Rooted, so the chaser plans paths but never moves and the wall stays between them.
+        with_status(&mut g, Seat(0), StatusKind::Root);
+        let d0 = hidden(0.0);
         let d = spawn_dummy(&mut g, None, d0, 1000.0);
-        let target = StandingOrder::AttackUnit {
-            target: d,
-            cast: vec![],
-        };
-        order(&mut g, Seat(0), target);
+        order(&mut g, Seat(0), attack(d));
         g.tick();
         let c = g.champion(Seat(0));
         assert_eq!((c.path_goal, c.repath_at), (Some(d0), REPATH_TICKS));
 
         // Moved 150, but the last path is under 10 ticks old.
-        let d1 = d0 + Vec2::new(0.0, 150.0);
+        let d1 = hidden(150.0);
         g.unit_mut(d).unwrap().pos = d1;
         g.advance(REPATH_TICKS - 1);
         assert_eq!(g.champion(Seat(0)).path_goal, Some(d0));
@@ -204,9 +274,30 @@ mod tests {
         assert_eq!(g.champion(Seat(0)).path_goal, Some(d1));
 
         // Moved 50 since the last path: keep it.
-        g.unit_mut(d).unwrap().pos = d1 + Vec2::new(0.0, 50.0);
+        g.unit_mut(d).unwrap().pos = hidden(200.0);
         g.advance(REPATH_TICKS);
         assert_eq!(g.champion(Seat(0)).path_goal, Some(d1));
+    }
+
+    #[test]
+    fn chase_with_clear_line_ignores_repath_throttle() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(0), p);
+        let d = spawn_dummy(&mut g, None, p + Vec2::new(100.0, 0.0), 1000.0);
+        order(&mut g, Seat(0), attack(d));
+        let def = g.balance().champion(crate::champions::ChampionKind::Gravel);
+        g.advance(secs(def.windup_frac / def.base.attack_speed));
+        assert!(g.unit(d).unwrap().hp < 1000.0);
+        // As if the chaser had planned a path 2 ticks ago.
+        let me = g.champion_id(Seat(0));
+        let throttled_until = g.tick + REPATH_TICKS - 2;
+        g.unit_mut(me).unwrap().repath_at = throttled_until;
+        g.unit_mut(d).unwrap().pos = p + Vec2::new(400.0, 0.0);
+        g.tick();
+        let c = g.champion(Seat(0));
+        assert!(c.pos.x > p.x, "chaser moved toward the target");
+        assert_eq!(c.repath_at, throttled_until, "no path was planned");
     }
 
     #[test]

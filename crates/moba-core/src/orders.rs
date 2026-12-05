@@ -90,15 +90,20 @@ pub enum Reject {
 
 impl Game {
     /// Validates a command for `seat`. Standing orders take effect on the next tick;
-    /// re-issuing the current standing order changes nothing.
+    /// re-issuing the current standing order changes nothing. A seat outside
+    /// `Seat::ALL` is rejected as `InvalidTarget`.
     pub fn issue(&mut self, seat: Seat, cmd: Command) -> Result<(), Reject> {
+        if !Seat::ALL.contains(&seat) {
+            return Err(Reject::InvalidTarget);
+        }
         match cmd {
             Command::Order(order) => self.set_order(seat, order),
             Command::Act(_) => Err(Reject::NotImplemented),
         }
     }
 
-    /// Replacing the order cancels any attack windup and makes the controller plan a new path.
+    /// Replacing the order cancels any attack windup and makes the controller plan a new
+    /// path on the next tick, regardless of the automatic re-path throttle.
     fn set_order(&mut self, seat: Seat, order: StandingOrder) -> Result<(), Reject> {
         let me = self.champion(seat);
         if !me.alive {
@@ -121,7 +126,7 @@ impl Game {
             }
             _ => return Err(Reject::NotImplemented),
         }
-        let id = me.id;
+        let (id, now) = (me.id, self.tick);
         let u = self.unit_mut(id).expect("champions are never removed");
         let c = u
             .champion_mut()
@@ -130,8 +135,9 @@ impl Game {
             return Ok(());
         }
         c.order = order;
-        u.attack.cancel();
+        u.attack.cancel(now);
         u.path_goal = None;
+        u.repath_at = now;
         Ok(())
     }
 }
@@ -207,6 +213,19 @@ mod tests {
         ];
         for cmd in cmds {
             assert_eq!(g.issue(Seat(0), cmd), Err(Reject::NotImplemented));
+        }
+    }
+
+    #[test]
+    fn invalid_seat_rejected_without_panic() {
+        let mut g = sandbox();
+        for seat in [Seat(10), Seat(u8::MAX)] {
+            let cmd = Command::Order(StandingOrder::Hold);
+            assert_eq!(g.issue(seat, cmd), Err(Reject::InvalidTarget));
+            assert_eq!(
+                g.issue(seat, Command::Act(Action::Recall)),
+                Err(Reject::InvalidTarget)
+            );
         }
     }
 
