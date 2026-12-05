@@ -1,10 +1,13 @@
 pub mod grid;
 pub mod path;
+mod standard;
 
 pub use grid::{BushId, NavGrid};
 pub use path::find_path;
 
 use crate::math::Vec2;
+use crate::types::{Lane, Team};
+use std::sync::{Arc, OnceLock};
 
 pub const MAP_SIZE: f32 = 12000.0;
 pub const CELL: f32 = 50.0;
@@ -13,6 +16,124 @@ pub const GRID_W: usize = 240;
 /// Reflects a point across the map's anti-diagonal (Blue to Red).
 pub fn mirror(p: Vec2) -> Vec2 {
     Vec2::new(MAP_SIZE - p.y, MAP_SIZE - p.x)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TowerTier {
+    Outer,
+    Inner,
+    Base,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StructureKind {
+    Tower {
+        lane: Lane,
+        tier: TowerTier,
+    },
+    /// `index` is 1 or 2, matching the landmark name `"<team> core tower <index>"`.
+    CoreTower {
+        index: u8,
+    },
+    Barracks {
+        lane: Lane,
+    },
+    Core,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StructureSpec {
+    pub team: Team,
+    pub kind: StructureKind,
+    pub pos: Vec2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CampKind {
+    Haste,
+    Fury,
+    Bats,
+    Golem,
+    Boars,
+    Lizards,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CampId(pub u8);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CampSpec {
+    pub id: CampId,
+    /// The team whose jungle the camp is in.
+    pub side: Team,
+    pub kind: CampKind,
+    pub pos: Vec2,
+    /// One entry per monster, relative to `pos`.
+    pub monster_offsets: Vec<Vec2>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Objective {
+    Ember,
+    Titan,
+}
+
+/// A named point; language-model observations and orders use these names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Landmark {
+    pub name: String,
+    pub pos: Vec2,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BushSpec {
+    pub id: BushId,
+    pub polygon: Vec<Vec2>,
+}
+
+/// Static map content: terrain, lanes, structure and camp placements, landmarks.
+#[derive(Clone, Debug)]
+pub struct MapData {
+    pub grid: NavGrid,
+    /// Wall polygons as rasterized into `grid`.
+    pub walls: Vec<Vec<Vec2>>,
+    pub bushes: Vec<BushSpec>,
+    /// `lanes[team][lane]` runs from that team's base to the enemy base.
+    pub lanes: [[Vec<Vec2>; 3]; 2],
+    pub fountains: [Vec2; 2],
+    pub fountain_radius: f32,
+    pub structures: Vec<StructureSpec>,
+    pub camps: Vec<CampSpec>,
+    /// Indexed by `Objective as usize`.
+    pub pits: [Vec2; 2],
+    pub landmarks: Vec<Landmark>,
+}
+
+impl MapData {
+    /// The standard map, built once and shared.
+    pub fn standard() -> Arc<MapData> {
+        static MAP: OnceLock<Arc<MapData>> = OnceLock::new();
+        MAP.get_or_init(|| Arc::new(standard::build())).clone()
+    }
+
+    pub fn landmark(&self, name: &str) -> Option<&Landmark> {
+        self.landmarks.iter().find(|l| l.name == name)
+    }
+
+    /// The landmark closest to `p`; the earliest in `landmarks` wins ties.
+    pub fn nearest_landmark(&self, p: Vec2) -> &Landmark {
+        let mut best = &self.landmarks[0];
+        for l in &self.landmarks[1..] {
+            if l.pos.distance_sq(p) < best.pos.distance_sq(p) {
+                best = l;
+            }
+        }
+        best
+    }
+
+    pub fn pit(&self, o: Objective) -> Vec2 {
+        self.pits[o as usize]
+    }
 }
 
 #[cfg(test)]
