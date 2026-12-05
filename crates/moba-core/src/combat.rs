@@ -228,7 +228,7 @@ impl Game {
             return 0.0;
         };
         let t = &self.units[ti];
-        if !t.alive {
+        if !t.alive || !crate::structures::can_be_damaged(self, t) {
             return 0.0;
         }
         let src = source.and_then(|s| self.unit(s));

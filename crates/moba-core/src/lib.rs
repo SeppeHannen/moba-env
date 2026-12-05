@@ -12,6 +12,7 @@ pub mod math;
 pub mod orders;
 pub mod rng;
 pub mod stats;
+pub mod structures;
 #[cfg(test)]
 mod testkit;
 pub mod types;
@@ -19,7 +20,7 @@ pub mod unit;
 
 pub use balance::Balance;
 pub use events::Event;
-pub use game::{EndReason, Game, GameConfig, Outcome};
+pub use game::{EndReason, Game, GameConfig, Outcome, TeamStats};
 pub use hash::StateHasher;
 pub use math::Vec2;
 pub use orders::{Action, Command, Reject, StandingOrder};

@@ -9,6 +9,7 @@ use crate::math::Vec2;
 use crate::orders::StandingOrder;
 use crate::rng::Rng;
 use crate::stats::{DamageType, StatMods, Stats, effective_stats};
+use crate::structures;
 use crate::types::{DT, Seat, TICKS_PER_SEC, Team, Tick, UnitId};
 use crate::unit::{AttackState, ChampionState, StatusKind, StructureState, Unit, UnitKind};
 use std::sync::Arc;
@@ -71,7 +72,18 @@ pub struct Outcome {
     /// `None` is a draw.
     pub winner: Option<Team>,
     pub reason: EndReason,
+    /// `Game::tick` once the deciding tick has completed.
     pub tick: Tick,
+}
+
+/// Per-team totals; the time-cap tiebreak reads `structures_destroyed` and `gold_earned`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TeamStats {
+    pub gold_earned: f32,
+    /// Enemy structures this team has destroyed.
+    pub structures_destroyed: u32,
+    pub kills: u32,
+    pub ember_stacks: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -84,6 +96,8 @@ pub struct Game {
     pub projectiles: Vec<Projectile>,
     pub events: Vec<(Tick, Event)>,
     pub outcome: Option<Outcome>,
+    /// Indexed by `Team::index()`.
+    pub teams: [TeamStats; 2],
     pub rng: Rng,
     next_id: u32,
     /// Indexed by seat.
@@ -105,6 +119,7 @@ impl Game {
             projectiles: Vec::new(),
             events: Vec::new(),
             outcome: None,
+            teams: [TeamStats::default(), TeamStats::default()],
             next_id: 0,
             champion_ids: [UnitId(0); 10],
             killing_blows: Vec::new(),
@@ -208,7 +223,11 @@ impl Game {
     }
 
     /// Advances the match by one tick.
+    /// Does nothing once the match has an outcome.
     pub fn tick(&mut self) {
+        if self.outcome.is_some() {
+            return;
+        }
         self.spawn_phase();
         self.status_phase();
         self.ai_phase();
@@ -252,9 +271,10 @@ impl Game {
         h.finish()
     }
 
-    /// Passive income and champion respawns; waves, camps, and objectives do not spawn yet.
+    /// Passive income, champion respawns, and barracks respawns; waves, camps, and objectives do not spawn yet.
     fn spawn_phase(&mut self) {
         economy::spawn_phase(self);
+        structures::spawn_phase(self);
     }
 
     /// Expires statuses, applies burns and regeneration, and recomputes effective stats.
@@ -289,13 +309,15 @@ impl Game {
                 u.attack.cancel(now);
             }
         }
+        structures::fountain_phase(self);
     }
 
-    /// Champions carry out their standing orders.
+    /// Champions carry out their standing orders; towers pick targets and shoot.
     fn ai_phase(&mut self) {
         for seat in Seat::ALL {
             controller::run_champion(self, self.champion_id(seat));
         }
+        structures::tower_phase(self);
     }
 
     /// Units that can move follow their paths at their move speed.
@@ -364,15 +386,13 @@ impl Game {
                     })
                 }
                 (UnitKind::Structure(s), Some(team)) => {
+                    let kind = s.kind;
                     let by = source
                         .and_then(|s| self.unit(s))
                         .filter(|k| k.team != Some(team))
                         .and_then(Unit::seat);
-                    Some(Event::StructureDestroyed {
-                        team,
-                        kind: s.kind,
-                        by,
-                    })
+                    structures::structure_died(self, id, team, kind);
+                    Some(Event::StructureDestroyed { team, kind, by })
                 }
                 (UnitKind::Minion(_), _) => {
                     economy::minion_died(self, id, source);
@@ -384,6 +404,7 @@ impl Game {
                 self.events.push((self.tick, e));
             }
         }
+        structures::check_outcome(self);
     }
 
     /// Recomputes `visible_to`; without fog of war every unit stays visible to both teams.
@@ -503,6 +524,7 @@ mod tests {
     #[test]
     fn regeneration_is_capped_at_max() {
         let mut g = sandbox();
+        place(&mut g, Seat(0), open_point(0)); // outside the fountain
         let id = g.champion_id(Seat(0));
         let (max_hp, regen) = (
             g.champion(Seat(0)).stats.max_hp,

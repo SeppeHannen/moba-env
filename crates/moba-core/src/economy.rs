@@ -32,6 +32,7 @@ pub(crate) fn grant_gold(game: &mut Game, seat: Seat, amount: f32) {
     if let Some(c) = game.unit_mut(id).and_then(Unit::champion_mut) {
         c.gold += amount;
         c.log.gold_earned += amount;
+        game.teams[seat.team().index()].gold_earned += amount;
     }
 }
 
@@ -192,6 +193,7 @@ pub(crate) fn champion_died(
         {
             c.log.kills += 1;
         }
+        game.teams[killer.team().index()].kills += 1;
         for &a in &assisters {
             if let Some(c) = game
                 .unit_mut(game.champion_id(a))

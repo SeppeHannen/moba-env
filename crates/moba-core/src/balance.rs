@@ -54,13 +54,32 @@ impl CombatBalance {
     }
 }
 
-/// Base stats of each structure kind.
+/// Structure stats and the rules of towers, barracks, and the fountain.
+/// Tower and core tower stats carry attack range and attack speed; per-kind arrays
+/// are indexed by `MinionKind::index()`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StructureBalance {
     pub tower: Stats,
     pub core_tower: Stats,
     pub barracks: Stats,
     pub core: Stats,
+    pub tower_projectile_speed: f32,
+    pub tower_sight: f32,
+    /// Tower damage to a minion as a fraction of that minion's max HP.
+    pub tower_minion_damage_frac: [f32; 4],
+    /// Tower damage to a champion at ramp 0.
+    pub tower_champion_damage: f32,
+    /// Added fraction of `tower_champion_damage` for each ramp step.
+    pub tower_ramp_step: f32,
+    /// Ramp steps are capped here.
+    pub tower_ramp_max: u8,
+    /// A champion that hit an allied champion this recently draws tower fire.
+    pub tower_aggro_secs: f32,
+    pub barracks_respawn_secs: f32,
+    /// Fraction of max HP and mana allied champions regain per second in their fountain.
+    pub fountain_regen_frac: f32,
+    /// True damage per second to enemies in a fountain.
+    pub fountain_dps: f32,
 }
 
 impl StructureBalance {
@@ -153,13 +172,34 @@ impl Default for Balance {
                 max_attack_speed: 2.5,
             },
             structures: StructureBalance {
-                tower: hp_only(3500.0),
-                core_tower: hp_only(3000.0),
+                tower: tower_stats(3500.0),
+                core_tower: tower_stats(3000.0),
                 barracks: hp_only(3000.0),
                 core: hp_only(5000.0),
+                tower_projectile_speed: 1200.0,
+                tower_sight: 1200.0,
+                tower_minion_damage_frac: [0.45, 0.45, 0.14, 0.07],
+                tower_champion_damage: 160.0,
+                tower_ramp_step: 0.4,
+                tower_ramp_max: 3,
+                tower_aggro_secs: 2.0,
+                barracks_respawn_secs: 240.0,
+                fountain_regen_frac: 0.10,
+                fountain_dps: 1000.0,
             },
             economy: EconomyBalance::default(),
         }
+    }
+}
+
+fn tower_stats(max_hp: f32) -> Stats {
+    Stats {
+        max_hp,
+        armor: 40.0,
+        mr: 40.0,
+        attack_speed: 0.83,
+        attack_range: 775.0,
+        ..Stats::default()
     }
 }
 
