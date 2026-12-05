@@ -4,7 +4,7 @@ use crate::game::{Game, GameConfig};
 use crate::map::{CELL, MAP_SIZE, MapData};
 use crate::math::Vec2;
 use crate::stats::Stats;
-use crate::types::{Seat, Team, UnitId, secs};
+use crate::types::{Lane, Seat, Team, UnitId, secs};
 use crate::unit::{MinionKind, MinionState, UnitKind};
 
 /// Radius of walkable, bush-free ground around every `open_point`.
@@ -47,7 +47,7 @@ pub fn spawn_minion(
     };
     g.spawn_unit(
         team,
-        UnitKind::Minion(MinionState { kind }),
+        UnitKind::Minion(MinionState::new(kind, Lane::Mid)),
         pos,
         radius,
         base,

@@ -710,7 +710,7 @@ mod tests {
         );
         let gold = g.champion_state(Seat(5)).gold;
         run_secs(&mut g, 5.0);
-        assert!(!alive(&g, minion));
+        assert!(g.unit(minion).is_none());
         assert_eq!(g.champion_state(Seat(5)).gold, gold);
     }
 
@@ -825,9 +825,10 @@ mod tests {
         );
         for _ in 0..secs(5.0) {
             g.tick();
-            assert_eq!(hp(&g, on_red), hp(&g, on_blue));
+            // The shots kill both on the same tick, removing both.
+            assert_eq!(g.unit(on_red).map(|u| u.hp), g.unit(on_blue).map(|u| u.hp));
         }
-        assert!(hp(&g, on_red) < 10_000.0);
+        assert!(g.unit(on_red).is_none_or(|u| u.hp < 10_000.0));
     }
 
     #[test]

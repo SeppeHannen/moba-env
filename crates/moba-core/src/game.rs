@@ -6,6 +6,7 @@ use crate::events::Event;
 use crate::hash::StateHasher;
 use crate::map::MapData;
 use crate::math::Vec2;
+use crate::minions;
 use crate::orders::StandingOrder;
 use crate::rng::Rng;
 use crate::stats::{DamageType, StatMods, Stats, effective_stats};
@@ -271,8 +272,9 @@ impl Game {
         h.finish()
     }
 
-    /// Passive income, champion respawns, and barracks respawns; waves, camps, and objectives do not spawn yet.
+    /// Minion waves, passive income, champion respawns, and barracks respawns; camps and objectives do not spawn yet.
     fn spawn_phase(&mut self) {
+        minions::spawn_phase(self);
         economy::spawn_phase(self);
         structures::spawn_phase(self);
     }
@@ -312,11 +314,12 @@ impl Game {
         structures::fountain_phase(self);
     }
 
-    /// Champions carry out their standing orders; towers pick targets and shoot.
+    /// Champions carry out their standing orders; minions and towers pick targets and act.
     fn ai_phase(&mut self) {
         for seat in Seat::ALL {
             controller::run_champion(self, self.champion_id(seat));
         }
+        minions::minion_phase(self);
         structures::tower_phase(self);
     }
 
@@ -395,7 +398,8 @@ impl Game {
                     Some(Event::StructureDestroyed { team, kind, by })
                 }
                 (UnitKind::Minion(_), _) => {
-                    economy::minion_died(self, id, source);
+                    let credited = minions::credit_kill(self, id, &sources);
+                    economy::minion_died(self, id, credited);
                     None
                 }
                 _ => None,
@@ -411,6 +415,7 @@ impl Game {
     fn vision_phase(&mut self) {}
 
     fn cleanup_phase(&mut self) {
+        minions::cleanup_phase(self);
         self.tick += 1;
     }
 

@@ -13,6 +13,7 @@ pub struct Balance {
     pub combat: CombatBalance,
     pub structures: StructureBalance,
     pub economy: EconomyBalance,
+    pub minions: MinionBalance,
 }
 
 impl Balance {
@@ -151,6 +152,83 @@ impl Default for EconomyBalance {
     }
 }
 
+/// Minion waves, stats, growth, and targeting. Per-kind arrays are indexed by
+/// `MinionKind::index()`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinionBalance {
+    pub first_wave_secs: f32,
+    pub wave_interval_secs: f32,
+    pub melee_per_wave: u32,
+    pub casters_per_wave: u32,
+    /// Before `siege_late_start_secs`, wave `n` adds a siege minion when `n % every == every - 1`.
+    pub siege_early_every: u32,
+    /// The same rule from `siege_late_start_secs` on.
+    pub siege_late_every: u32,
+    pub siege_late_start_secs: f32,
+    /// Stats of a minion spawned at game time zero.
+    pub stats: [Stats; 4],
+    /// Whether a kind's basic attack is a homing projectile.
+    pub projectile: [bool; 4],
+    /// Basic-attack windup as a fraction of the attack period.
+    pub windup_frac: f32,
+    /// Every this many seconds of game time, spawned minions gain the growth below.
+    pub growth_interval_secs: f32,
+    /// Fractional max HP gained per growth interval.
+    pub hp_growth: f32,
+    /// Fractional attack damage gained per growth interval.
+    pub ad_growth: f32,
+    /// Enemies this close (edge to edge) can be targeted.
+    pub acquisition_range: f32,
+    /// A chase ends when the minion is this far from where the chase began.
+    pub leash_range: f32,
+    /// An enemy champion that hit an allied champion within this distance of the minion draws its fire.
+    pub assist_range: f32,
+    /// How recently that hit must have landed.
+    pub aggro_window_secs: f32,
+    /// A lane waypoint counts as reached within this distance.
+    pub waypoint_reach: f32,
+}
+
+impl Default for MinionBalance {
+    fn default() -> MinionBalance {
+        let unit = |max_hp, ad, attack_range, attack_speed, armor, mr| Stats {
+            max_hp,
+            ad,
+            attack_range,
+            attack_speed,
+            armor,
+            mr,
+            move_speed: 325.0,
+            ..Stats::default()
+        };
+        MinionBalance {
+            first_wave_secs: 45.0,
+            wave_interval_secs: 30.0,
+            melee_per_wave: 3,
+            casters_per_wave: 2,
+            siege_early_every: 3,
+            siege_late_every: 2,
+            siege_late_start_secs: 1200.0,
+            stats: [
+                unit(480.0, 12.0, 110.0, 1.25, 0.0, 0.0),
+                unit(300.0, 24.0, 550.0, 0.67, 0.0, 0.0),
+                unit(900.0, 40.0, 300.0, 0.67, 30.0, 0.0),
+                unit(1500.0, 120.0, 170.0, 0.85, 30.0, 30.0),
+            ],
+            projectile: [false, true, false, false],
+            windup_frac: 0.25,
+            growth_interval_secs: 90.0,
+            hp_growth: 0.03,
+            ad_growth: 0.02,
+            acquisition_range: 500.0,
+            leash_range: 800.0,
+            assist_range: 600.0,
+            aggro_window_secs: 2.0,
+            waypoint_reach: 50.0,
+        }
+    }
+}
+
 impl Default for Balance {
     fn default() -> Balance {
         Balance {
@@ -188,6 +266,7 @@ impl Default for Balance {
                 fountain_dps: 1000.0,
             },
             economy: EconomyBalance::default(),
+            minions: MinionBalance::default(),
         }
     }
 }

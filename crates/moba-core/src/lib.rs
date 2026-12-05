@@ -9,6 +9,7 @@ pub mod hash;
 pub mod items;
 pub mod map;
 pub mod math;
+pub mod minions;
 pub mod orders;
 pub mod rng;
 pub mod stats;

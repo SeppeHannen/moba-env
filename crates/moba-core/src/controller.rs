@@ -37,7 +37,7 @@ pub(crate) fn run_champion(game: &mut Game, id: UnitId) {
     }
 }
 
-fn stop(game: &mut Game, i: usize) {
+pub(crate) fn stop(game: &mut Game, i: usize) {
     let u = &mut game.units[i];
     u.path.clear();
     u.path_goal = None;
@@ -74,8 +74,17 @@ fn move_to(game: &mut Game, i: usize, dest: Vec2) {
 /// re-planned (throttled) when the target has moved more than `CHASE_REPATH_DIST`
 /// from where that path was aimed. Ends when the target dies or disappears.
 fn attack_unit(game: &mut Game, i: usize, target: UnitId) {
-    let Some(t) = game.unit(target).filter(|t| t.alive) else {
+    if game.unit(target).is_none_or(|t| !t.alive) {
         finish(game, i);
+        return;
+    }
+    engage(game, i, target);
+}
+
+/// One tick of fighting a living `target`: wait out a windup, attack when in range,
+/// otherwise chase as described for `attack_unit`.
+pub(crate) fn engage(game: &mut Game, i: usize, target: UnitId) {
+    let Some(t) = game.unit(target) else {
         return;
     };
     let u = &game.units[i];
@@ -105,7 +114,7 @@ fn attack_unit(game: &mut Game, i: usize, target: UnitId) {
 }
 
 /// Plans a new path to the walkable point nearest `dest`; false if there is no route.
-fn plan_path(game: &mut Game, i: usize, dest: Vec2) -> bool {
+pub(crate) fn plan_path(game: &mut Game, i: usize, dest: Vec2) -> bool {
     let grid = &game.map.grid;
     let u = &mut game.units[i];
     let path = find_path(grid, u.pos, grid.nearest_walkable(dest));
@@ -312,7 +321,7 @@ mod tests {
         };
         order(&mut g, Seat(0), target);
         run_secs(&mut g, 1.0);
-        assert!(!g.unit(d).unwrap().alive);
+        assert!(g.unit(d).is_none(), "dead minions are removed");
         assert_eq!(g.champion_state(Seat(0)).order, StandingOrder::Hold);
     }
 }

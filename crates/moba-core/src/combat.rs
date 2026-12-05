@@ -47,6 +47,14 @@ fn attack_profile(game: &Game, u: &Unit) -> Option<AttackProfile> {
                 projectile_speed: def.ranged.then_some(def.projectile_speed),
             })
         }
+        UnitKind::Minion(m) => {
+            let b = &game.balance().minions;
+            Some(AttackProfile {
+                windup_frac: b.windup_frac,
+                projectile_speed: b.projectile[m.kind.index()]
+                    .then_some(game.balance().combat.minion_projectile_speed),
+            })
+        }
         _ => None,
     }
 }

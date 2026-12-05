@@ -173,7 +173,7 @@ mod tests {
         let d = spawn_dummy(&mut g, None, open_point(0), 10.0);
         g.apply_damage(d, 100.0, DamageType::True, None);
         g.tick();
-        assert!(!g.unit(d).unwrap().alive);
+        assert!(g.unit(d).is_none(), "dead minions are removed");
         assert_eq!(g.issue(Seat(0), attack(d)), Err(Reject::InvalidTarget));
         assert_eq!(g.champion_state(Seat(0)).order, StandingOrder::Hold);
     }

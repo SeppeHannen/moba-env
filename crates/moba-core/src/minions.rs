@@ -1,0 +1,682 @@
+//! Minion waves: the spawn schedule and composition, stats and growth, lane walking,
+//! targeting with a chase leash, kill credit, and removal of dead minions.
+
+use crate::balance::MinionBalance;
+use crate::controller;
+use crate::game::Game;
+use crate::map::StructureKind;
+use crate::math::Vec2;
+use crate::stats::Stats;
+use crate::types::{Lane, Seat, TICKS_PER_SEC, Team, UnitId, secs};
+use crate::unit::{MinionKind, MinionState, Unit, UnitKind};
+use std::sync::Arc;
+
+/// The regular part of a wave; super minions depend on the enemy barracks, not the schedule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaveComposition {
+    pub melee: u32,
+    pub casters: u32,
+    pub siege: u32,
+}
+
+/// What wave `wave` (0-based), spawning `game_secs` into the match, is made of.
+pub fn wave_composition(b: &MinionBalance, wave: u32, game_secs: f32) -> WaveComposition {
+    let every = if game_secs < b.siege_late_start_secs {
+        b.siege_early_every
+    } else {
+        b.siege_late_every
+    };
+    let siege = every > 0 && wave % every == every - 1;
+    WaveComposition {
+        melee: b.melee_per_wave,
+        casters: b.casters_per_wave,
+        siege: u32::from(siege),
+    }
+}
+
+/// Stats of a minion of `kind` spawned `game_secs` into the match.
+pub fn minion_stats(b: &MinionBalance, kind: MinionKind, game_secs: f32) -> Stats {
+    let steps = (game_secs / b.growth_interval_secs).floor().max(0.0);
+    let base = b.stats[kind.index()];
+    Stats {
+        max_hp: base.max_hp * (1.0 + b.hp_growth * steps),
+        ad: base.ad * (1.0 + b.ad_growth * steps),
+        ..base
+    }
+}
+
+/// Adds a minion of `team` at `pos`, as if it had just reached the first waypoint of `lane`.
+pub(crate) fn spawn_lane_minion(
+    game: &mut Game,
+    team: Team,
+    lane: Lane,
+    kind: MinionKind,
+    pos: Vec2,
+) -> UnitId {
+    let balance = Arc::clone(&game.config.balance);
+    let radius = match kind {
+        MinionKind::Melee | MinionKind::Caster => balance.combat.minion_radius,
+        MinionKind::Siege | MinionKind::Super => balance.combat.large_minion_radius,
+    };
+    let base = minion_stats(&balance.minions, kind, game.game_secs());
+    game.spawn_unit(
+        Some(team),
+        UnitKind::Minion(MinionState::new(kind, lane)),
+        pos,
+        radius,
+        base,
+    )
+}
+
+/// Spawns the wave due this tick, in every lane for both teams: melee, then casters,
+/// then siege, then a super minion if the enemy's barracks in that lane is down.
+pub(crate) fn spawn_phase(game: &mut Game) {
+    if !game.config.spawn_waves {
+        return;
+    }
+    let balance = Arc::clone(&game.config.balance);
+    let b = &balance.minions;
+    let first = secs(b.first_wave_secs);
+    let interval = secs(b.wave_interval_secs).max(1);
+    // A wave is due on the tick that completes its time.
+    let now = game.tick + 1;
+    if now < first || !(now - first).is_multiple_of(interval) {
+        return;
+    }
+    let wave = (now - first) / interval;
+    let comp = wave_composition(b, wave, now as f32 / TICKS_PER_SEC as f32);
+    for lane in Lane::ALL {
+        for team in Team::ALL {
+            let enemy_barracks = crate::structures::structure_id(
+                game,
+                team.other(),
+                StructureKind::Barracks { lane },
+            );
+            let barracks_down = enemy_barracks
+                .and_then(|id| game.unit(id))
+                .is_some_and(|u| !u.alive);
+            let spawn = game.map.lanes[team.index()][lane.index()][0];
+            let kinds = [
+                (MinionKind::Melee, comp.melee),
+                (MinionKind::Caster, comp.casters),
+                (MinionKind::Siege, comp.siege),
+                (MinionKind::Super, u32::from(barracks_down)),
+            ];
+            for (kind, count) in kinds {
+                for _ in 0..count {
+                    spawn_lane_minion(game, team, lane, kind, spawn);
+                }
+            }
+        }
+    }
+}
+
+/// Removes dead minions.
+pub(crate) fn cleanup_phase(game: &mut Game) {
+    game.units
+        .retain(|u| u.alive || !matches!(u.kind, UnitKind::Minion(_)));
+}
+
+/// The champion credited with killing `victim`, from the sources of every lethal hit
+/// this tick. Champions of the other team compete (hits from anything else do not);
+/// when several did, the seeded `Rng` picks one so that neither side is favored.
+pub(crate) fn credit_kill(
+    game: &mut Game,
+    victim: UnitId,
+    sources: &[Option<UnitId>],
+) -> Option<UnitId> {
+    let team = game.unit(victim).and_then(|u| u.team);
+    let mut champions: Vec<(Seat, UnitId)> = sources
+        .iter()
+        .flatten()
+        .filter_map(|&id| {
+            let u = game.unit(id)?;
+            (u.team != team).then_some(u.seat()?).map(|seat| (seat, id))
+        })
+        .collect();
+    champions.sort();
+    champions.dedup();
+    match champions.len() {
+        0 => sources.first().copied().flatten(),
+        1 => Some(champions[0].1),
+        n => Some(champions[game.rng.range_u32(0, n as u32) as usize].1),
+    }
+}
+
+/// How urgently a minion wants a target; lower is better. Spec section 6.4 order.
+type Priority = u8;
+const AGGRESSOR: Priority = 0;
+const MINION: Priority = 1;
+const CHAMPION: Priority = 2;
+const STRUCTURE: Priority = 3;
+
+/// Whether `e` is a legal target for the minion `m` and how much `m` wants it, ignoring distance.
+fn priority(game: &Game, m: &Unit, e: &Unit) -> Option<Priority> {
+    if e.team != m.team.map(Team::other) || !e.can_act() {
+        return None;
+    }
+    match &e.kind {
+        UnitKind::Minion(_) => Some(MINION),
+        UnitKind::Structure(_) => crate::structures::is_vulnerable(game, e.id).then_some(STRUCTURE),
+        UnitKind::Champion(c) => {
+            let b = &game.balance().minions;
+            let window = secs(b.aggro_window_secs);
+            let aggressor = c.last_champion_damage.is_some_and(|(tick, victim)| {
+                game.tick.saturating_sub(tick) <= window
+                    && game.unit(victim).is_some_and(|v| {
+                        v.can_act()
+                            && v.team == m.team
+                            && v.champion().is_some()
+                            && v.pos.distance(m.pos) <= b.assist_range
+                    })
+            });
+            Some(if aggressor { AGGRESSOR } else { CHAMPION })
+        }
+        _ => None,
+    }
+}
+
+/// The best target within acquisition range: by priority, then nearest, then lower id.
+fn acquire(game: &Game, m: &Unit) -> Option<(Priority, UnitId)> {
+    let range = game.balance().minions.acquisition_range;
+    game.units
+        .iter()
+        .filter(|e| m.in_range(e, range))
+        .filter_map(|e| Some((priority(game, m, e)?, m.pos.distance_sq(e.pos), e.id)))
+        .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)))
+        .map(|(p, _, id)| (p, id))
+}
+
+/// Index of the lane waypoint nearest to `pos` among those from `from` on.
+fn nearest_waypoint_ahead(lane: &[Vec2], from: usize, pos: Vec2) -> usize {
+    (from..lane.len())
+        .min_by(|&a, &b| {
+            pos.distance_sq(lane[a])
+                .total_cmp(&pos.distance_sq(lane[b]))
+        })
+        .unwrap_or(lane.len().saturating_sub(1))
+}
+
+/// Every minion picks a target, fights it, or walks its lane. Targets are chosen from
+/// the state at the start of the phase: nothing this phase changes (positions, HP,
+/// and champion records only change later), so neither team acts first.
+pub(crate) fn minion_phase(game: &mut Game) {
+    for i in 0..game.units.len() {
+        let u = &game.units[i];
+        if u.team.is_some() && u.can_act() && matches!(u.kind, UnitKind::Minion(_)) {
+            run_minion(game, i);
+        }
+    }
+}
+
+fn run_minion(game: &mut Game, i: usize) {
+    let balance = Arc::clone(&game.config.balance);
+    let map = Arc::clone(&game.map);
+    let b = &balance.minions;
+    let u = &game.units[i];
+    let (Some(team), UnitKind::Minion(state)) = (u.team, &u.kind) else {
+        return;
+    };
+    let mut state = state.clone();
+    let lane = &map.lanes[team.index()][state.lane.index()];
+
+    // A minion that gave up a chase walks back to the lane without acquiring targets.
+    let mut returning = state.aggro_target.is_none() && state.leash_origin.is_some();
+    if let (Some(_), Some(origin)) = (state.aggro_target, state.leash_origin)
+        && u.pos.distance(origin) > b.leash_range
+    {
+        returning = true;
+        state.aggro_target = None;
+        state.waypoint = nearest_waypoint_ahead(lane, state.waypoint, u.pos);
+    }
+
+    if !returning {
+        let held = state
+            .aggro_target
+            .and_then(|id| game.unit(id))
+            .and_then(|e| priority(game, u, e).map(|p| (p, e.id)));
+        let target = match (held, acquire(game, u)) {
+            (Some((held_p, _)), Some((p, id))) if p < held_p => Some(id),
+            (Some((_, id)), _) => Some(id),
+            (None, fresh) => fresh.map(|(_, id)| id),
+        };
+        match (target, state.leash_origin) {
+            (Some(_), None) => state.leash_origin = Some(u.pos),
+            (None, Some(_)) => {
+                // The chase is over; head for the nearest waypoint ahead.
+                state.leash_origin = None;
+                state.waypoint = nearest_waypoint_ahead(lane, state.waypoint, u.pos);
+            }
+            _ => {}
+        }
+        state.aggro_target = target;
+    }
+
+    match state.aggro_target {
+        Some(t) => controller::engage(game, i, t),
+        None => walk_lane(game, i, &mut state, lane, b.waypoint_reach),
+    }
+    if let UnitKind::Minion(s) = &mut game.units[i].kind {
+        *s = state;
+    }
+}
+
+/// Walks toward the next lane waypoint (straight when the way is clear, otherwise along
+/// one planned path), advancing the waypoint on arrival. Arriving ends a return from a
+/// chase. Holds at the end of the lane.
+fn walk_lane(game: &mut Game, i: usize, state: &mut MinionState, lane: &[Vec2], reach: f32) {
+    let u = &game.units[i];
+    if u.attack.windup_done_at.is_some() {
+        return;
+    }
+    let last = lane.len() - 1;
+    let mut w = state.waypoint.min(last);
+    while u.pos.distance(lane[w]) <= reach {
+        state.leash_origin = None;
+        if w == last {
+            state.waypoint = w;
+            controller::stop(game, i);
+            return;
+        }
+        w += 1;
+    }
+    state.waypoint = w;
+    let dest = lane[w];
+    if game.map.grid.line_of_sight(u.pos, dest) {
+        let u = &mut game.units[i];
+        u.path.clear();
+        u.path.push(dest);
+        u.path_goal = None;
+    } else if (u.path_goal != Some(dest) || u.path.is_empty()) && game.tick >= u.repath_at {
+        controller::plan_path(game, i, dest);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::balance::Balance;
+    use crate::game::GameConfig;
+    use crate::orders::{Command, Reject, StandingOrder};
+    use crate::stats::DamageType;
+    use crate::testkit::*;
+    use crate::types::Seat;
+
+    fn waves_only() -> Game {
+        Game::new(GameConfig {
+            spawn_jungle: false,
+            spawn_objectives: false,
+            ..GameConfig::default()
+        })
+    }
+
+    fn minion_count(g: &Game) -> usize {
+        g.units
+            .iter()
+            .filter(|u| matches!(u.kind, UnitKind::Minion(_)))
+            .count()
+    }
+
+    fn of_kind(g: &Game, team: Team, lane: Lane, kind: MinionKind) -> usize {
+        g.units
+            .iter()
+            .filter(|u| {
+                u.team == Some(team)
+                    && matches!(&u.kind, UnitKind::Minion(m) if m.kind == kind && m.lane == lane)
+            })
+            .count()
+    }
+
+    fn kill_structure(g: &mut Game, team: Team, kind: StructureKind) {
+        let id = crate::structures::structure_id(g, team, kind).unwrap();
+        let u = g.unit_mut(id).unwrap();
+        u.alive = false;
+        u.hp = 0.0;
+    }
+
+    #[test]
+    fn first_wave_at_45s() {
+        let mut g = waves_only();
+        g.advance(secs(45.0) - 1);
+        assert_eq!(minion_count(&g), 0);
+        g.advance(1);
+        assert_eq!(minion_count(&g), 30);
+        for team in Team::ALL {
+            for lane in Lane::ALL {
+                assert_eq!(of_kind(&g, team, lane, MinionKind::Melee), 3);
+                assert_eq!(of_kind(&g, team, lane, MinionKind::Caster), 2);
+                let spawn = g.map.lanes[team.index()][lane.index()][0];
+                // They have already taken their first step along the lane.
+                assert!(
+                    g.units
+                        .iter()
+                        .any(|u| u.team == Some(team) && u.pos.distance(spawn) < 20.0)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn waves_repeat_every_30s() {
+        let mut g = waves_only();
+        let fresh = |g: &Game| {
+            g.units
+                .iter()
+                .filter(|u| matches!(u.kind, UnitKind::Minion(_)))
+                .filter(|u| {
+                    let m = |t: Team| {
+                        (0..3).any(|l| g.map.lanes[t.index()][l][0].distance(u.pos) < 20.0)
+                    };
+                    m(Team::Blue) || m(Team::Red)
+                })
+                .count()
+        };
+        g.advance(secs(75.0) - 1);
+        assert_eq!(fresh(&g), 0);
+        g.advance(1);
+        assert_eq!(fresh(&g), 30);
+    }
+
+    #[test]
+    fn third_wave_has_siege() {
+        let mut g = waves_only();
+        g.advance(secs(105.0) - 1);
+        let before: Vec<UnitId> = g.units.iter().map(|u| u.id).collect();
+        g.advance(1);
+        for team in Team::ALL {
+            for lane in Lane::ALL {
+                let wave = g
+                    .units
+                    .iter()
+                    .filter(|u| !before.contains(&u.id) && u.team == Some(team))
+                    .filter(|u| matches!(&u.kind, UnitKind::Minion(m) if m.lane == lane))
+                    .count();
+                assert_eq!(wave, 6);
+            }
+        }
+        assert_eq!(of_kind(&g, Team::Blue, Lane::Mid, MinionKind::Siege), 1);
+    }
+
+    #[test]
+    fn siege_every_second_wave_after_20min() {
+        let b = Balance::default().minions;
+        let siege = |n, secs| wave_composition(&b, n, secs).siege;
+        for n in 0..6 {
+            assert_eq!(siege(n, 100.0), u32::from(n % 3 == 2), "wave {n} early");
+            assert_eq!(siege(n, 1200.0), u32::from(n % 2 == 1), "wave {n} late");
+        }
+        assert_eq!(siege(2, 1199.9), 1);
+        assert_eq!(siege(2, 1200.0), 0);
+        let c = wave_composition(&b, 0, 45.0);
+        assert_eq!((c.melee, c.casters), (3, 2));
+    }
+
+    #[test]
+    fn super_minion_when_enemy_barracks_down() {
+        let mut g = waves_only();
+        kill_structure(
+            &mut g,
+            Team::Red,
+            StructureKind::Barracks { lane: Lane::Top },
+        );
+        g.advance(secs(45.0));
+        assert_eq!(of_kind(&g, Team::Blue, Lane::Top, MinionKind::Super), 1);
+        assert_eq!(of_kind(&g, Team::Red, Lane::Top, MinionKind::Super), 0);
+        assert_eq!(of_kind(&g, Team::Blue, Lane::Mid, MinionKind::Super), 0);
+        // Super minions are spawned after the wave's other minions.
+        let supers: Vec<&Unit> = g
+            .units
+            .iter()
+            .filter(|u| matches!(&u.kind, UnitKind::Minion(m) if m.kind == MinionKind::Super))
+            .collect();
+        let last_blue_top = g
+            .units
+            .iter()
+            .rfind(|u| matches!(&u.kind, UnitKind::Minion(m) if u.team == Some(Team::Blue) && m.lane == Lane::Top))
+            .unwrap();
+        assert_eq!(supers[0].id, last_blue_top.id);
+    }
+
+    #[test]
+    fn stats_grow_with_game_time() {
+        let b = Balance::default().minions;
+        let melee = |t| minion_stats(&b, MinionKind::Melee, t);
+        assert_eq!(melee(0.0).max_hp, 480.0);
+        assert_eq!(melee(89.9).max_hp, 480.0);
+        assert!((melee(90.0).max_hp - 480.0 * 1.03).abs() < 0.01);
+        assert!((melee(900.0).ad - 12.0 * 1.2).abs() < 0.01);
+        let sup = minion_stats(&b, MinionKind::Super, 0.0);
+        assert_eq!((sup.armor, sup.mr, sup.ad), (30.0, 30.0, 120.0));
+        assert_eq!(minion_stats(&b, MinionKind::Caster, 0.0).move_speed, 325.0);
+    }
+
+    #[test]
+    fn waves_meet_in_mid() {
+        let mut g = waves_only();
+        let mut last_seen: Vec<(UnitId, Vec2)> = Vec::new();
+        let mut first_deaths: Vec<Vec2> = Vec::new();
+        for _ in 0..secs(100.0) {
+            g.tick();
+            for &(id, pos) in &last_seen {
+                if g.unit(id).is_none() {
+                    first_deaths.push(pos);
+                }
+            }
+            if !first_deaths.is_empty() {
+                break;
+            }
+            last_seen = g
+                .units
+                .iter()
+                .filter(|u| matches!(u.kind, UnitKind::Minion(_)))
+                .map(|u| (u.id, u.pos))
+                .collect();
+        }
+        assert!(!first_deaths.is_empty(), "no minion died by 1:40");
+        let centre = Vec2::new(6000.0, 6000.0);
+        for p in first_deaths {
+            assert!(p.distance(centre) < 2000.0, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn walking_minions_never_plan_paths() {
+        let mut g = waves_only();
+        g.advance(secs(60.0));
+        assert!(minion_count(&g) > 0);
+        assert!(g.units.iter().all(|u| u.repath_at == 0));
+    }
+
+    #[test]
+    fn unopposed_wave_reaches_enemy_tower() {
+        let mut g = waves_only();
+        let tower = crate::structures::structure_id(
+            &g,
+            Team::Red,
+            StructureKind::Tower {
+                lane: Lane::Mid,
+                tier: crate::map::TowerTier::Outer,
+            },
+        )
+        .unwrap();
+        let max = g.unit(tower).unwrap().stats.max_hp;
+        for _ in 0..secs(150.0) {
+            g.tick();
+            g.units
+                .retain(|u| !(u.team == Some(Team::Red) && matches!(u.kind, UnitKind::Minion(_))));
+        }
+        assert!(g.unit(tower).unwrap().hp < max);
+    }
+
+    /// A blue caster with a red dummy minion nearest and both champions in reach.
+    #[test]
+    fn minion_prioritizes_champion_aggro() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(0), p + Vec2::new(-100.0, 0.0));
+        place(&mut g, Seat(5), p + Vec2::new(300.0, 0.0));
+        let caster = spawn_lane_minion(&mut g, Team::Blue, Lane::Mid, MinionKind::Caster, p);
+        let dummy = spawn_dummy(&mut g, Some(Team::Red), p + Vec2::new(0.0, 150.0), 1e6);
+        let target = |g: &Game| match &g.unit(caster).unwrap().kind {
+            UnitKind::Minion(m) => m.aggro_target,
+            _ => unreachable!(),
+        };
+        g.advance(2);
+        assert_eq!(target(&g), Some(dummy));
+        let (blue, red) = (g.champion_id(Seat(0)), g.champion_id(Seat(5)));
+        g.apply_damage(blue, 1.0, DamageType::Physical, Some(red));
+        g.advance(secs(0.5));
+        assert_eq!(target(&g), Some(red));
+    }
+
+    #[test]
+    fn minions_ignore_distant_enemies_and_neutrals() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        let m = spawn_lane_minion(&mut g, Team::Blue, Lane::Mid, MinionKind::Melee, p);
+        spawn_dummy(&mut g, Some(Team::Red), p + Vec2::new(800.0, 0.0), 1e6);
+        spawn_dummy(&mut g, None, p + Vec2::new(100.0, 0.0), 1e6);
+        g.advance(2);
+        let UnitKind::Minion(s) = &g.unit(m).unwrap().kind else {
+            unreachable!()
+        };
+        assert_eq!(s.aggro_target, None);
+    }
+
+    #[test]
+    fn minion_gives_up_chase_at_leash_and_returns() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        let m = spawn_lane_minion(&mut g, Team::Blue, Lane::Mid, MinionKind::Melee, p);
+        place(&mut g, Seat(5), p + Vec2::new(300.0, 0.0));
+        g.issue(
+            Seat(5),
+            Command::Order(StandingOrder::MoveTo(p + Vec2::new(5000.0, 0.0))),
+        )
+        .unwrap();
+        let (mut gave_up, mut gave_up_at) = (false, 0.0f32);
+        for _ in 0..secs(8.0) {
+            g.tick();
+            let u = g.unit(m).unwrap();
+            let UnitKind::Minion(s) = &u.kind else {
+                unreachable!()
+            };
+            if !gave_up && s.aggro_target.is_none() && s.leash_origin.is_some() {
+                gave_up = true;
+                gave_up_at = u.pos.distance(p);
+            }
+            if gave_up {
+                // The champion stays in acquisition range for a while but is ignored.
+                assert_eq!(s.aggro_target, None);
+            }
+        }
+        let b = &Balance::default().minions;
+        assert!(gave_up);
+        assert!(gave_up_at <= b.leash_range + 325.0 * crate::types::DT);
+        assert!(gave_up_at > b.leash_range - 100.0);
+    }
+
+    #[test]
+    fn dead_minions_are_removed() {
+        let mut g = sandbox();
+        let d = spawn_dummy(&mut g, Some(Team::Red), open_point(0), 10.0);
+        g.apply_damage(d, 100.0, DamageType::True, None);
+        g.tick();
+        assert!(g.unit(d).is_none());
+        let order = StandingOrder::AttackUnit {
+            target: d,
+            cast: vec![],
+        };
+        assert_eq!(
+            g.issue(Seat(0), Command::Order(order)),
+            Err(Reject::InvalidTarget)
+        );
+    }
+
+    /// Shots a tower needs to kill a freshly spawned minion that stands still.
+    fn tower_shots_to_kill(kind: MinionKind, at_secs: f32) -> u32 {
+        let mut g = sandbox();
+        g.tick = secs(at_secs);
+        let tower = crate::structures::structure_id(
+            &g,
+            Team::Red,
+            StructureKind::Tower {
+                lane: Lane::Mid,
+                tier: crate::map::TowerTier::Outer,
+            },
+        )
+        .unwrap();
+        let pos = g.unit(tower).unwrap().pos + Vec2::new(-300.0, -300.0);
+        let m = spawn_lane_minion(&mut g, Team::Blue, Lane::Mid, kind, pos);
+        let u = g.unit_mut(m).unwrap();
+        u.base.move_speed = 0.0;
+        u.base.attack_speed = 0.0;
+        let (mut shots, mut hp) = (0, g.unit(m).unwrap().hp);
+        for _ in 0..secs(30.0) {
+            g.tick();
+            let Some(u) = g.unit(m) else { return shots + 1 };
+            if u.hp < hp {
+                shots += 1;
+                hp = u.hp;
+            }
+        }
+        panic!("minion survived");
+    }
+
+    #[test]
+    fn towers_kill_melee_and_casters_in_two_to_three_shots() {
+        for kind in [MinionKind::Melee, MinionKind::Caster] {
+            for t in [0.0, 600.0, 2000.0] {
+                let n = tower_shots_to_kill(kind, t);
+                assert!((2..=3).contains(&n), "{kind:?} at {t}: {n} shots");
+            }
+        }
+        assert!(tower_shots_to_kill(MinionKind::Siege, 0.0) > 3);
+    }
+
+    /// Two champions of one team land lethal hits on a minion of the other team in
+    /// the same tick; returns how often the lower seat is credited.
+    fn lower_seat_credits(victim_team: Team, trials: u64) -> u64 {
+        let (a, b) = match victim_team {
+            Team::Red => (Seat(0), Seat(1)),
+            Team::Blue => (Seat(5), Seat(6)),
+        };
+        let mut lower = 0;
+        for seed in 0..trials {
+            let mut g = Game::new(GameConfig::sandbox(seed));
+            let v = spawn_dummy(&mut g, Some(victim_team), open_point(0), 10.0);
+            let (ia, ib) = (g.champion_id(a), g.champion_id(b));
+            g.apply_damage(v, 50.0, DamageType::True, Some(ia));
+            g.apply_damage(v, 50.0, DamageType::True, Some(ib));
+            g.tick();
+            let kills = |s| g.champion_state(s).log.minion_kills;
+            assert_eq!(kills(a) + kills(b), 1);
+            lower += u64::from(kills(a) == 1);
+        }
+        lower
+    }
+
+    #[test]
+    fn simultaneous_kills_are_credited_fairly_on_both_sides() {
+        let trials = 400;
+        for team in Team::ALL {
+            let lower = lower_seat_credits(team, trials);
+            assert!(
+                (140..=260).contains(&lower),
+                "{team:?} victim: lower seat credited {lower} of {trials}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_champions_compete_for_minion_credit() {
+        let mut g = sandbox();
+        let v = spawn_dummy(&mut g, Some(Team::Red), open_point(0), 10.0);
+        let helper = spawn_dummy(&mut g, Some(Team::Blue), open_point(1), 10.0);
+        let champ = g.champion_id(Seat(0));
+        g.apply_damage(v, 50.0, DamageType::True, Some(champ));
+        g.apply_damage(v, 50.0, DamageType::True, Some(helper));
+        g.tick();
+        assert_eq!(g.champion_state(Seat(0)).log.minion_kills, 1);
+    }
+}

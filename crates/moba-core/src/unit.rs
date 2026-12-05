@@ -4,7 +4,7 @@ use crate::map::StructureKind;
 use crate::math::Vec2;
 use crate::orders::StandingOrder;
 use crate::stats::{StatMods, Stats};
-use crate::types::{Seat, Team, Tick, UnitId};
+use crate::types::{Lane, Seat, Team, Tick, UnitId};
 
 /// Anything with a position and hit points: champions, minions, structures, monsters, wards.
 #[derive(Clone, Debug)]
@@ -144,10 +144,29 @@ impl MinionKind {
     }
 }
 
-/// Task 7 adds the lane, wave, and AI fields.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MinionState {
     pub kind: MinionKind,
+    pub lane: Lane,
+    /// Index into the team's lane waypoints of the next one to walk to.
+    pub waypoint: usize,
+    pub aggro_target: Option<UnitId>,
+    /// Where the current chase began. With no target it marks a minion that gave up
+    /// a chase and is walking back to the lane without acquiring targets.
+    pub leash_origin: Option<Vec2>,
+}
+
+impl MinionState {
+    /// A minion that has just reached the first waypoint of `lane`.
+    pub fn new(kind: MinionKind, lane: Lane) -> MinionState {
+        MinionState {
+            kind,
+            lane,
+            waypoint: 1,
+            aggro_target: None,
+            leash_origin: None,
+        }
+    }
 }
 
 /// Filled by Task 10.
