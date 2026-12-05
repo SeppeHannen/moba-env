@@ -66,6 +66,9 @@ pub struct ChampionState {
     pub recall_done_at: Option<Tick>,
     /// Indexed by seat: the last tick an enemy champion in that seat damaged this champion.
     pub last_damaged_by: [Option<Tick>; 10],
+    /// Recent hits taken from enemy champions: (tick, attacker seat, damage after
+    /// mitigation). Decides who gets the kill when several land in the same tick.
+    pub damage_log: Vec<(Tick, Seat, f32)>,
     /// The last tick, and victim, at which this champion damaged an enemy champion.
     pub last_champion_damage: Option<(Tick, UnitId)>,
     pub log: ChampionLog,
@@ -92,6 +95,7 @@ impl ChampionState {
             respawn_at: None,
             recall_done_at: None,
             last_damaged_by: [None; 10],
+            damage_log: Vec::new(),
             last_champion_damage: None,
             log: ChampionLog::default(),
         }

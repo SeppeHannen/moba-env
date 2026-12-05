@@ -2,7 +2,7 @@
 
 use crate::balance::EconomyBalance;
 use crate::game::{Game, spawn_point};
-use crate::stats::{StatMods, effective_stats};
+use crate::stats::effective_stats;
 use crate::types::{Seat, Tick, UnitId, secs};
 use crate::unit::{AttackState, MinionKind, Unit, UnitKind};
 
@@ -57,12 +57,22 @@ pub(crate) fn grant_xp(game: &mut Game, seat: Seat, amount: f32) {
     if level == start_level {
         return;
     }
-    let hp_ratio = u.hp / u.stats.max_hp;
-    let mana_ratio = u.mana / u.stats.max_mana;
+    let (old_hp, old_mana) = (u.hp, u.mana);
+    let (old_max_hp, old_max_mana) = (u.stats.max_hp, u.stats.max_mana);
     u.base = balance.champion(champ).stats_at(level);
     u.stats = effective_stats(&balance.combat, &u.base, &u.mods(), u.strongest_slow());
-    u.hp = hp_ratio * u.stats.max_hp;
-    u.mana = mana_ratio * u.stats.max_mana;
+    u.hp = keep_ratio(old_hp, old_max_hp, u.stats.max_hp);
+    u.mana = keep_ratio(old_mana, old_max_mana, u.stats.max_mana);
+}
+
+/// `value` out of `old_max`, rescaled to `new_max`. With no old maximum there is no
+/// ratio to keep, so the value stays (capped at the new maximum).
+fn keep_ratio(value: f32, old_max: f32, new_max: f32) -> f32 {
+    if old_max > 0.0 {
+        value / old_max * new_max
+    } else {
+        value.min(new_max)
+    }
 }
 
 /// Experience from `amount` shared among `n` champions: all of it for one, a fraction
@@ -79,12 +89,34 @@ fn within_window(game: &Game, hit: Tick) -> bool {
     game.tick.saturating_sub(hit) <= secs(game.balance().economy.assist_window_secs)
 }
 
+/// What settling a champion's death reads, captured before any death in the same
+/// phase is settled (settling grants experience, which can change levels).
+pub(crate) struct VictimSnapshot {
+    level: u8,
+    damaged_by: [Option<Tick>; 10],
+    damage_log: Vec<(Tick, Seat, f32)>,
+}
+
+pub(crate) fn snapshot(game: &Game, victim: UnitId) -> Option<VictimSnapshot> {
+    let c = game.unit(victim)?.champion()?;
+    Some(VictimSnapshot {
+        level: c.level,
+        damaged_by: c.last_damaged_by,
+        damage_log: c.damage_log.clone(),
+    })
+}
+
 /// Settles the death of a champion: kill and assist gold, experience, logs, and the
-/// respawn timer. Returns the credited killer and the assisters for the event.
+/// respawn timer. `blows` are the sources of every hit that landed on it at zero HP.
+/// Among enemy champions among them, the one with the most damage to the victim in the
+/// assist window gets the kill (ties: lower seat), so same-tick hits do not favor
+/// whoever is processed first. Otherwise the latest enemy champion damager is credited.
+/// Returns the credited killer and the assisters for the event.
 pub(crate) fn champion_died(
     game: &mut Game,
     victim: UnitId,
-    source: Option<UnitId>,
+    blows: &[Option<UnitId>],
+    snap: &VictimSnapshot,
 ) -> (Option<Seat>, Vec<Seat>) {
     let balance = std::sync::Arc::clone(&game.config.balance);
     let b = &balance.economy;
@@ -92,21 +124,36 @@ pub(crate) fn champion_died(
     let game_secs = game.game_secs();
     let v = game.unit(victim).expect("victim exists");
     let (victim_pos, victim_team) = (v.pos, v.team);
-    let vc = v.champion().expect("victim is a champion");
-    let (level, damaged_by) = (vc.level, vc.last_damaged_by);
+    let level = snap.level;
 
     let recent: Vec<(Seat, Tick)> = Seat::ALL
         .into_iter()
         .filter_map(|s| {
-            damaged_by[s.0 as usize]
+            snap.damaged_by[s.0 as usize]
                 .filter(|&t| within_window(game, t))
                 .map(|t| (s, t))
         })
         .collect();
-    let direct = source
-        .and_then(|s| game.unit(s))
+    let total_damage = |s: Seat| -> f32 {
+        snap.damage_log
+            .iter()
+            .filter(|&&(t, seat, _)| seat == s && within_window(game, t))
+            .map(|&(_, _, d)| d)
+            .sum()
+    };
+    let lethal: Vec<Seat> = blows
+        .iter()
+        .filter_map(|s| s.and_then(|s| game.unit(s)))
         .filter(|k| k.team != victim_team)
-        .and_then(Unit::seat);
+        .filter_map(Unit::seat)
+        .collect();
+    let direct = lethal
+        .iter()
+        .copied()
+        .fold(None, |best: Option<Seat>, s| match best {
+            Some(b) if (total_damage(b), -(b.0 as i32)) >= (total_damage(s), -(s.0 as i32)) => best,
+            _ => Some(s),
+        });
     // The latest hit wins; on a tie the lowest seat does.
     let latest = recent
         .iter()
@@ -164,6 +211,7 @@ pub(crate) fn champion_died(
     c.respawn_at = Some(respawn_at);
     c.recall_done_at = None;
     c.last_damaged_by = [None; 10];
+    c.damage_log.clear();
     (killer, assisters)
 }
 
@@ -237,8 +285,9 @@ fn respawn(game: &mut Game, seat: Seat) {
     let u = game.unit_mut(id).expect("champions are never removed");
     u.alive = true;
     u.pos = pos;
+    // Statuses end with the death; whatever else feeds `mods()` persists.
     u.statuses.clear();
-    u.stats = effective_stats(&balance.combat, &u.base, &StatMods::default(), 0.0);
+    u.stats = effective_stats(&balance.combat, &u.base, &u.mods(), u.strongest_slow());
     u.hp = u.stats.max_hp;
     u.mana = u.stats.max_mana;
     u.path.clear();
@@ -261,7 +310,8 @@ mod tests {
     use crate::orders::{Command, StandingOrder};
     use crate::stats::DamageType;
     use crate::testkit::*;
-    use crate::types::Team;
+    use crate::types::{TICKS_PER_SEC, Team};
+    use crate::unit::Unit;
 
     fn kill_with(g: &mut Game, killer: Seat, victim: UnitId) {
         let k = g.champion_id(killer);
@@ -510,7 +560,10 @@ mod tests {
             g.issue(Seat(s), Command::Order(order)).unwrap();
         }
         run_secs(&mut g, 3.0);
-        assert!(!g.champion(Seat(0)).alive || g.champion_state(Seat(0)).respawn_at.is_some());
+        for s in [0, 5] {
+            assert!(!g.champion(Seat(s)).alive);
+            assert!(g.champion_state(Seat(s)).respawn_at.is_some());
+        }
         let kills: Vec<_> = g
             .events
             .iter()
@@ -520,6 +573,110 @@ mod tests {
         assert_eq!(kills[0].0, kills[1].0);
         assert_eq!(gold(&g, 0), 800.0);
         assert_eq!(gold(&g, 5), 800.0);
+    }
+
+    /// Seats `a` and `b` (opposite teams) at 1 HP and 179 / 0 xp trade killing blows.
+    fn mutual_kill_with_xp(a: u8, b: u8, a_xp: f32) -> Game {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(a), p);
+        place(&mut g, Seat(b), p + Vec2::new(100.0, 0.0));
+        g.unit_mut(g.champion_id(Seat(a)))
+            .and_then(Unit::champion_mut)
+            .unwrap()
+            .xp = a_xp;
+        for (s, t) in [(a, b), (b, a)] {
+            let id = g.champion_id(Seat(s));
+            g.unit_mut(id).unwrap().hp = 1.0;
+            let target = g.champion_id(Seat(t));
+            let order = StandingOrder::AttackUnit {
+                target,
+                cast: vec![],
+            };
+            g.issue(Seat(s), Command::Order(order)).unwrap();
+        }
+        run_secs(&mut g, 3.0);
+        g
+    }
+
+    #[test]
+    fn mutual_kill_levels_do_not_depend_on_settlement_order() {
+        let b = Balance::default().economy;
+        let kill_xp = champion_kill_xp(&b, 1);
+        // The 1-xp-short champion is the lower seat in one game and the higher in the other.
+        for (short, other) in [(0, 5), (5, 0)] {
+            let g = mutual_kill_with_xp(short, other, 179.0);
+            let death_tick = g
+                .events
+                .iter()
+                .find(|(_, e)| matches!(e, Event::ChampionKilled { .. }))
+                .unwrap()
+                .0;
+            for s in [short, other] {
+                let c = g.champion_state(Seat(s));
+                assert_eq!(
+                    c.respawn_at,
+                    Some(
+                        death_tick
+                            + secs(respawn_secs(
+                                &b,
+                                1,
+                                death_tick as f32 / TICKS_PER_SEC as f32
+                            ))
+                    )
+                );
+                assert_eq!(c.log.deaths, 1);
+            }
+            assert_eq!(g.champion_state(Seat(other)).xp, kill_xp);
+            assert_eq!(g.champion_state(Seat(other)).level, 1);
+            assert_eq!(g.champion_state(Seat(short)).level, 2);
+            assert_eq!(g.champion_state(Seat(short)).xp, 179.0 + kill_xp - 180.0);
+        }
+    }
+
+    #[test]
+    fn same_tick_lethal_hits_go_to_the_biggest_hitter() {
+        // (victim, hitters in call order with damage, expected killer, expected assister)
+        let cases = [
+            (5, [(0, 100.0), (1, 100.0)], 0, 1),
+            (5, [(1, 100.0), (0, 100.0)], 0, 1),
+            (5, [(1, 150.0), (0, 100.0)], 1, 0),
+            (5, [(0, 100.0), (1, 150.0)], 1, 0),
+            (0, [(5, 100.0), (6, 100.0)], 5, 6),
+            (0, [(6, 100.0), (5, 100.0)], 5, 6),
+            (0, [(6, 150.0), (5, 100.0)], 6, 5),
+            (0, [(5, 100.0), (6, 150.0)], 6, 5),
+        ];
+        for (victim, hitters, killer, assister) in cases {
+            let mut g = sandbox();
+            let v = g.champion_id(Seat(victim));
+            g.unit_mut(v).unwrap().hp = 100.0;
+            for (s, dmg) in hitters {
+                let id = g.champion_id(Seat(s));
+                g.apply_damage(v, dmg, DamageType::True, Some(id));
+            }
+            g.tick();
+            let log = |s: u8| g.champion_state(Seat(s)).log.clone();
+            assert_eq!(log(killer).kills, 1, "{victim} {hitters:?}");
+            assert_eq!(log(assister).assists, 1, "{victim} {hitters:?}");
+            assert_eq!(gold(&g, killer), 800.0);
+            assert_eq!(gold(&g, assister), 650.0);
+        }
+    }
+
+    #[test]
+    fn leveling_without_mana_makes_no_nan() {
+        let mut g = sandbox();
+        let id = g.champion_id(Seat(0));
+        let u = g.unit_mut(id).unwrap();
+        u.base.max_mana = 0.0;
+        u.stats.max_mana = 0.0;
+        u.mana = 0.0;
+        grant_xp(&mut g, Seat(0), 180.0);
+        let u = g.champion(Seat(0));
+        assert_eq!(g.champion_state(Seat(0)).level, 2);
+        assert!(u.hp.is_finite() && u.mana.is_finite());
+        assert_eq!(u.mana, 0.0);
     }
 
     #[test]

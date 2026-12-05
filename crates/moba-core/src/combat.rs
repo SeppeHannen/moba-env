@@ -215,7 +215,8 @@ impl Game {
     /// `damage_dealt_pct` and the target's `damage_taken_pct`, then mitigated by armor
     /// or magic resist, then absorbed by shields (oldest first) before reaching HP.
     /// Damage between enemy champions updates assist and aggro tracking and the
-    /// source's damage log. Units already at zero HP take no further damage.
+    /// source's damage log. A unit at zero HP that the death phase has not yet
+    /// processed loses no more HP, but champion hits on it still register for credit.
     pub(crate) fn apply_damage(
         &mut self,
         target: UnitId,
@@ -227,7 +228,7 @@ impl Game {
             return 0.0;
         };
         let t = &self.units[ti];
-        if !t.alive || t.hp <= 0.0 {
+        if !t.alive {
             return 0.0;
         }
         let src = source.and_then(|s| self.unit(s));
@@ -257,11 +258,14 @@ impl Game {
         t.hp = (t.hp - left).max(0.0);
         let lost = before - t.hp;
         let dealt = absorbed + lost;
+        let window = secs(self.config.balance.economy.assist_window_secs);
         if let Some(seat) = champion_hit
-            && dealt > 0.0
+            && damage > 0.0
         {
             if let Some(c) = t.champion_mut() {
                 c.last_damaged_by[seat.0 as usize] = Some(now);
+                c.damage_log.retain(|&(tick, _, _)| now - tick <= window);
+                c.damage_log.push((now, seat, damage));
             }
             if let Some(c) = source
                 .and_then(|s| self.unit_mut(s))
@@ -272,6 +276,7 @@ impl Game {
             }
         }
         if self.units[ti].hp <= 0.0 {
+            // Recorded for every hit that lands at zero HP, so same-tick hits all count.
             self.record_killing_blow(target, source);
         }
         lost

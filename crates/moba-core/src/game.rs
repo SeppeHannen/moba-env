@@ -333,18 +333,30 @@ impl Game {
             u.path.clear();
             u.path_goal = None;
             u.attack.cancel(self.tick);
-            let source = blows
+            let sources: Vec<Option<UnitId>> = blows
                 .iter()
-                .find(|(victim, _)| *victim == u.id)
-                .and_then(|(_, s)| *s);
-            dead.push((u.id, source));
+                .filter(|(victim, _)| *victim == u.id)
+                .map(|(_, s)| *s)
+                .collect();
+            dead.push((u.id, sources));
         }
-        for (id, source) in dead {
+        // Settling grants experience, so what it reads is captured up front.
+        let snapshots: Vec<_> = dead
+            .iter()
+            .map(|(id, _)| economy::snapshot(self, *id))
+            .collect();
+        for ((id, sources), snap) in dead.into_iter().zip(snapshots) {
+            let source = sources.first().copied().flatten();
             let u = self.unit(id).expect("dead units stay until cleanup");
             let event = match (&u.kind, u.team) {
                 (UnitKind::Champion(c), _) => {
                     let seat = c.seat;
-                    let (killer, assists) = economy::champion_died(self, id, source);
+                    let (killer, assists) = economy::champion_died(
+                        self,
+                        id,
+                        &sources,
+                        snap.as_ref().expect("champion snapshot"),
+                    );
                     Some(Event::ChampionKilled {
                         victim: seat,
                         killer,
