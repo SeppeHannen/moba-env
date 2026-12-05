@@ -1,0 +1,12 @@
+[package]
+name = "moba-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "moba"
+path = "src/main.rs"
+
+[dependencies]
+moba-core = { path = "../moba-core" }
+clap = { version = "4", features = ["derive"] }
