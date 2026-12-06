@@ -120,15 +120,12 @@ impl MapData {
         self.landmarks.iter().find(|l| l.name == name)
     }
 
-    /// The landmark closest to `p`; the earliest in `landmarks` wins ties.
-    pub fn nearest_landmark(&self, p: Vec2) -> &Landmark {
-        let mut best = &self.landmarks[0];
-        for l in &self.landmarks[1..] {
-            if l.pos.distance_sq(p) < best.pos.distance_sq(p) {
-                best = l;
-            }
-        }
-        best
+    /// The landmark closest to `p`; the earliest in `landmarks` wins ties. `None`
+    /// only for a map without landmarks.
+    pub fn nearest_landmark(&self, p: Vec2) -> Option<&Landmark> {
+        self.landmarks
+            .iter()
+            .min_by(|a, b| a.pos.distance_sq(p).total_cmp(&b.pos.distance_sq(p)))
     }
 
     pub fn pit(&self, o: Objective) -> Vec2 {
@@ -143,5 +140,11 @@ mod tests {
     fn mirror_is_involution() {
         let p = Vec2::new(1234.0, 567.0);
         assert_eq!(mirror(mirror(p)), p);
+    }
+    #[test]
+    fn nearest_landmark_without_landmarks_is_none() {
+        let mut m = (*MapData::standard()).clone();
+        m.landmarks.clear();
+        assert_eq!(m.nearest_landmark(Vec2::new(6000.0, 6000.0)), None);
     }
 }

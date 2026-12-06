@@ -13,6 +13,7 @@ pub mod jungle;
 pub mod map;
 pub mod math;
 pub mod minions;
+pub mod observe;
 pub mod orders;
 pub mod rng;
 pub mod stats;

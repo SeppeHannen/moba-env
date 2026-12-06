@@ -1,0 +1,867 @@
+//! Per-seat observations (spec section 7.3): what one seat's agent sees when it decides.
+//!
+//! An observation holds only what the seat's team sees (spec section 6.12) and public
+//! state: every structure, the epic objectives' state and timers, the score, and
+//! announcements. Allies' standing orders stay private. Times are in seconds, and
+//! collections are in seat, unit id, or recording order.
+
+use crate::champions::ChampionKind;
+use crate::events::Event;
+use crate::game::{Game, Ping};
+use crate::items::ItemSlot;
+use crate::jungle;
+use crate::map::{Objective, StructureKind};
+use crate::math::Vec2;
+use crate::orders::{StandingOrder, WardKind};
+use crate::stats::Stats;
+use crate::structures;
+use crate::types::{Lane, Seat, Slot, TICKS_PER_SEC, Team, Tick, UnitId};
+use crate::unit::{ChampionState, MinionKind, MonsterKind, StatusKind, Unit, UnitKind};
+
+/// What one seat sees at tick `tick`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeatObservation {
+    pub seat: Seat,
+    pub tick: Tick,
+    pub game_secs: f32,
+    pub me: SelfView,
+    /// The seat's teammates, in seat order.
+    pub allies: Vec<AllyView>,
+    /// The enemy champions the team sees, in seat order.
+    pub enemies: Vec<EnemyChampionView>,
+    /// The team's own minions and wards, and the enemy minions and wards and neutral
+    /// monsters it sees, in id order.
+    pub units: Vec<UnitView>,
+    /// Every structure, standing or not, in id order.
+    pub structures: Vec<StructureView>,
+    /// Ember, then Titan.
+    pub objectives: Vec<ObjectiveView>,
+    pub score: ScoreView,
+    /// Announcements recorded at or after the `since` tick, in order.
+    pub announcements: Vec<(Tick, Event)>,
+    /// The team's pings placed at or after the `since` tick, in order.
+    pub pings: Vec<Ping>,
+}
+
+/// The seat's own champion, in full.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelfView {
+    pub id: UnitId,
+    pub champion: ChampionKind,
+    pub pos: Vec2,
+    pub hp: f32,
+    pub mana: f32,
+    /// Effective stats, with items and statuses.
+    pub stats: Stats,
+    pub level: u8,
+    pub xp: f32,
+    pub skill_points: u8,
+    /// Ability ranks, indexed by `Slot::index()`.
+    pub ranks: [u8; 4],
+    /// Seconds until each ability is ready (zero when it is), indexed by `Slot::index()`.
+    pub cooldowns_secs: [f32; 4],
+    pub flash_cd_secs: f32,
+    /// The role summoner spell: Smite or Heal.
+    pub spell_cd_secs: f32,
+    pub items: [Option<ItemSlot>; 6],
+    pub gold: f32,
+    pub ward_charges: u8,
+    pub order: StandingOrder,
+    /// Buffs and debuffs; none while dead.
+    pub statuses: Vec<StatusView>,
+    /// While recalling: seconds until the champion is back in its fountain.
+    pub recall_secs_left: Option<f32>,
+    /// While dead: seconds until the champion is back.
+    pub respawn_secs: Option<f32>,
+    pub nearest_landmark: String,
+}
+
+/// A teammate's champion. Its standing order stays private.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AllyView {
+    pub seat: Seat,
+    pub id: UnitId,
+    pub champion: ChampionKind,
+    pub pos: Vec2,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub mana: f32,
+    pub level: u8,
+    pub items: [Option<ItemSlot>; 6],
+    /// Seconds until R is ready; `None` until R is learned.
+    pub r_cd_secs: Option<f32>,
+    pub flash_cd_secs: f32,
+    pub spell_cd_secs: f32,
+    /// While dead: seconds until the champion is back.
+    pub respawn_secs: Option<f32>,
+    pub nearest_landmark: String,
+}
+
+/// An enemy champion the team sees.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnemyChampionView {
+    pub seat: Seat,
+    pub id: UnitId,
+    pub champion: ChampionKind,
+    pub pos: Vec2,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub mana: f32,
+    pub level: u8,
+    pub items: [Option<ItemSlot>; 6],
+    /// All its buffs and debuffs.
+    pub statuses: Vec<StatusView>,
+    pub nearest_landmark: String,
+}
+
+/// A buff or debuff. Who applied it is left out: that may be a unit the team cannot see.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatusView {
+    pub kind: StatusKind,
+    pub secs_left: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnitView {
+    pub id: UnitId,
+    /// `None` for neutral monsters.
+    pub team: Option<Team>,
+    pub kind: UnitViewKind,
+    pub pos: Vec2,
+    pub hp: f32,
+    pub max_hp: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitViewKind {
+    Minion(MinionKind, Lane),
+    Monster(MonsterKind),
+    Ward(WardKind),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StructureView {
+    pub id: UnitId,
+    pub team: Team,
+    pub kind: StructureKind,
+    pub pos: Vec2,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub alive: bool,
+    /// Standing and open to damage under the order of destruction (spec section 6.3).
+    pub vulnerable: bool,
+    /// A destroyed barracks: seconds until it is back.
+    pub respawn_secs: Option<f32>,
+}
+
+/// An epic objective; its state and timer are public.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectiveView {
+    pub objective: Objective,
+    pub alive: bool,
+    /// While it is down: seconds until it spawns, when it will.
+    pub respawn_secs: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScoreView {
+    /// Indexed by `Team::index()`.
+    pub teams: [TeamScore; 2],
+    /// Seconds left on the seat's team's Titan blessing, while a living member holds it.
+    pub titan_blessing_secs: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TeamScore {
+    pub kills: u32,
+    /// Enemy structures this team has destroyed.
+    pub structures_destroyed: u32,
+    pub ember_stacks: u8,
+}
+
+impl Game {
+    /// What `seat` sees now. Announcements and pings are those recorded at or after
+    /// tick `since`: pass the tick of the seat's previous observation.
+    pub fn observe(&self, seat: Seat, since: Tick) -> SeatObservation {
+        let team = seat.team();
+        let sees = |u: &Unit| u.visible_to[team.index()];
+        SeatObservation {
+            seat,
+            tick: self.tick,
+            game_secs: self.game_secs(),
+            me: self_view(self, seat),
+            allies: Seat::ALL
+                .into_iter()
+                .filter(|&s| s.team() == team && s != seat)
+                .map(|s| ally_view(self, s))
+                .collect(),
+            enemies: Seat::ALL
+                .into_iter()
+                .filter(|&s| s.team() != team && sees(self.champion(s)))
+                .map(|s| enemy_view(self, s))
+                .collect(),
+            units: self
+                .units
+                .iter()
+                .filter(|u| sees(u))
+                .filter_map(unit_view)
+                .collect(),
+            structures: self
+                .units
+                .iter()
+                .filter_map(|u| structure_view(self, u))
+                .collect(),
+            objectives: [Objective::Ember, Objective::Titan]
+                .map(|o| objective_view(self, o))
+                .to_vec(),
+            score: score_view(self, team),
+            announcements: self
+                .events
+                .iter()
+                .filter(|(t, e)| *t >= since && e.is_announcement())
+                .cloned()
+                .collect(),
+            pings: self
+                .pings
+                .iter()
+                .filter(|p| p.tick >= since && p.seat.team() == team)
+                .copied()
+                .collect(),
+        }
+    }
+}
+
+/// Seconds from tick `now` until tick `at`; zero once `at` has come.
+fn secs_left(now: Tick, at: Tick) -> f32 {
+    at.saturating_sub(now) as f32 / TICKS_PER_SEC as f32
+}
+
+/// A champion respawns during tick `respawn_at`, so it is back once that tick has run.
+fn secs_to_respawn(now: Tick, c: &ChampionState) -> Option<f32> {
+    c.respawn_at.map(|t| secs_left(now, t + 1))
+}
+
+fn statuses(u: &Unit, now: Tick) -> Vec<StatusView> {
+    u.statuses
+        .iter()
+        .map(|s| StatusView {
+            kind: s.kind,
+            secs_left: secs_left(now, s.expires_at),
+        })
+        .collect()
+}
+
+fn landmark_name(game: &Game, p: Vec2) -> String {
+    game.map
+        .nearest_landmark(p)
+        .map_or_else(String::new, |l| l.name.clone())
+}
+
+fn self_view(game: &Game, seat: Seat) -> SelfView {
+    let now = game.tick;
+    let u = game.champion(seat);
+    let c = game.champion_state(seat);
+    SelfView {
+        id: u.id,
+        champion: c.champ,
+        pos: u.pos,
+        hp: u.hp,
+        mana: u.mana,
+        stats: u.stats,
+        level: c.level,
+        xp: c.xp,
+        skill_points: c.skill_points,
+        ranks: c.ranks,
+        cooldowns_secs: c.ready_at.map(|t| secs_left(now, t)),
+        flash_cd_secs: secs_left(now, c.flash_ready_at),
+        spell_cd_secs: secs_left(now, c.spell_ready_at),
+        items: c.items,
+        gold: c.gold,
+        ward_charges: c.ward_charges,
+        order: c.order.clone(),
+        // A dead champion's statuses no longer run down; respawning clears them.
+        statuses: if u.alive {
+            statuses(u, now)
+        } else {
+            Vec::new()
+        },
+        recall_secs_left: c.recall_done_at.map(|t| secs_left(now, t)),
+        respawn_secs: secs_to_respawn(now, c),
+        nearest_landmark: landmark_name(game, u.pos),
+    }
+}
+
+fn ally_view(game: &Game, seat: Seat) -> AllyView {
+    let now = game.tick;
+    let u = game.champion(seat);
+    let c = game.champion_state(seat);
+    let r = Slot::R.index();
+    AllyView {
+        seat,
+        id: u.id,
+        champion: c.champ,
+        pos: u.pos,
+        hp: u.hp,
+        max_hp: u.stats.max_hp,
+        mana: u.mana,
+        level: c.level,
+        items: c.items,
+        r_cd_secs: (c.ranks[r] > 0).then(|| secs_left(now, c.ready_at[r])),
+        flash_cd_secs: secs_left(now, c.flash_ready_at),
+        spell_cd_secs: secs_left(now, c.spell_ready_at),
+        respawn_secs: secs_to_respawn(now, c),
+        nearest_landmark: landmark_name(game, u.pos),
+    }
+}
+
+fn enemy_view(game: &Game, seat: Seat) -> EnemyChampionView {
+    let u = game.champion(seat);
+    let c = game.champion_state(seat);
+    EnemyChampionView {
+        seat,
+        id: u.id,
+        champion: c.champ,
+        pos: u.pos,
+        hp: u.hp,
+        max_hp: u.stats.max_hp,
+        mana: u.mana,
+        level: c.level,
+        items: c.items,
+        statuses: statuses(u, game.tick),
+        nearest_landmark: landmark_name(game, u.pos),
+    }
+}
+
+/// Minions, monsters, and wards; champions and structures have views of their own.
+fn unit_view(u: &Unit) -> Option<UnitView> {
+    let kind = match &u.kind {
+        UnitKind::Minion(m) => UnitViewKind::Minion(m.kind, m.lane),
+        UnitKind::Monster(m) => UnitViewKind::Monster(m.kind),
+        UnitKind::Ward(w) => UnitViewKind::Ward(w.kind),
+        UnitKind::Champion(_) | UnitKind::Structure(_) => return None,
+    };
+    Some(UnitView {
+        id: u.id,
+        team: u.team,
+        kind,
+        pos: u.pos,
+        hp: u.hp,
+        max_hp: u.stats.max_hp,
+    })
+}
+
+fn structure_view(game: &Game, u: &Unit) -> Option<StructureView> {
+    let (UnitKind::Structure(s), Some(team)) = (&u.kind, u.team) else {
+        return None;
+    };
+    Some(StructureView {
+        id: u.id,
+        team,
+        kind: s.kind,
+        pos: u.pos,
+        hp: u.hp,
+        max_hp: u.stats.max_hp,
+        alive: u.alive,
+        vulnerable: structures::is_vulnerable(game, u.id),
+        // A barracks respawns during tick `respawn_at`, like a champion.
+        respawn_secs: s.respawn_at.map(|t| secs_left(game.tick, t + 1)),
+    })
+}
+
+fn objective_view(game: &Game, o: Objective) -> ObjectiveView {
+    let spawn_at = game.jungle.objective_spawn_at[o as usize];
+    ObjectiveView {
+        objective: o,
+        alive: jungle::objective_unit(game, o).is_some(),
+        respawn_secs: spawn_at.map(|t| secs_left(game.tick, t)),
+    }
+}
+
+/// Both teams' tallies, and the Titan blessing of `team` only.
+fn score_view(game: &Game, team: Team) -> ScoreView {
+    let teams = Team::ALL.map(|t| {
+        let s = &game.teams[t.index()];
+        TeamScore {
+            kills: s.kills,
+            structures_destroyed: s.structures_destroyed,
+            ember_stacks: s.ember_stacks,
+        }
+    });
+    let blessing_ends = Seat::ALL
+        .into_iter()
+        .filter(|s| s.team() == team)
+        .map(|s| game.champion(s))
+        .filter(|u| u.alive)
+        .flat_map(|u| &u.statuses)
+        .filter(|s| matches!(s.kind, StatusKind::TitanBlessing(_)))
+        .map(|s| s.expires_at)
+        .max();
+    ScoreView {
+        teams,
+        titan_blessing_secs: blessing_ends.map(|t| secs_left(game.tick, t)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::economy::respawn_secs;
+    use crate::game::GameConfig;
+    use crate::items::ItemId;
+    use crate::map::TowerTier;
+    use crate::orders::{Action, CastTarget, Command, PingKind};
+    use crate::stats::{DamageType, StatMods, hasted_cooldown};
+    use crate::structures::structure_id;
+    use crate::testkit::*;
+    use crate::types::secs;
+    use crate::unit::Status;
+    use crate::vision;
+
+    const BLUE: Seat = Seat(0);
+    const RED: Seat = Seat(5);
+
+    fn landmark(g: &Game, name: &str) -> Vec2 {
+        g.map.landmark(name).unwrap().pos
+    }
+
+    fn item(id: ItemId) -> Option<ItemSlot> {
+        Some(ItemSlot { id, count: 1 })
+    }
+
+    /// Ticks as seconds.
+    fn as_secs(ticks: Tick) -> f32 {
+        ticks as f32 / TICKS_PER_SEC as f32
+    }
+
+    fn champion_unit(g: &mut Game, seat: Seat) -> &mut Unit {
+        let id = g.champion_id(seat);
+        g.unit_mut(id).unwrap()
+    }
+
+    #[test]
+    fn observation_hides_invisible_enemies() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, BLUE, p);
+        // Deep in Red's jungle, far from every Blue unit: a Red champion, a Red minion,
+        // and a neutral monster. Beside Blue's champion: a Red stealth ward.
+        let north = landmark(&g, "red north jungle");
+        let east = landmark(&g, "red east jungle");
+        place(&mut g, RED, north);
+        spawn_dummy(&mut g, Some(Team::Red), east, 100.0);
+        spawn_monster(&mut g, east + Vec2::new(200.0, 0.0), 100.0);
+        spawn_ward(&mut g, RED, WardKind::Stealth, p + Vec2::new(300.0, 0.0));
+        let obs = g.observe(BLUE, 0);
+        assert!(obs.enemies.is_empty(), "{:?}", obs.enemies);
+        assert!(obs.units.is_empty(), "{:?}", obs.units);
+    }
+
+    #[test]
+    fn observation_shows_visible_enemy() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, BLUE, p);
+        place(&mut g, RED, p + Vec2::new(400.0, 0.0));
+        let mut items = [None; 6];
+        items[0] = item(ItemId::IronBlade);
+        items[2] = item(ItemId::Boots);
+        let blessing = StatusKind::TitanBlessing(StatMods::default());
+        let now = g.tick;
+        let red = champion_unit(&mut g, RED);
+        red.champion_mut().unwrap().items = items;
+        red.statuses = vec![
+            Status {
+                kind: StatusKind::Slow(0.3),
+                expires_at: now + secs(2.0),
+                source: Some(UnitId(0)),
+            },
+            Status {
+                kind: blessing,
+                expires_at: now + secs(100.0),
+                source: None,
+            },
+        ];
+        let minion = spawn_minion(
+            &mut g,
+            Some(Team::Red),
+            MinionKind::Caster,
+            p + Vec2::new(0.0, 400.0),
+            300.0,
+        );
+        let sentry = spawn_ward(&mut g, RED, WardKind::Sentry, p + Vec2::new(-400.0, 0.0));
+        let own_ward = spawn_ward(&mut g, BLUE, WardKind::Stealth, p + Vec2::new(0.0, -400.0));
+
+        let obs = g.observe(BLUE, 0);
+        let u = g.champion(RED);
+        let [e] = obs.enemies.as_slice() else {
+            panic!("{:?}", obs.enemies);
+        };
+        assert_eq!(
+            (e.seat, e.id, e.champion, e.pos, e.level),
+            (RED, u.id, ChampionKind::Gravel, u.pos, 1)
+        );
+        assert_eq!((e.hp, e.max_hp, e.mana), (u.hp, u.stats.max_hp, u.mana));
+        assert_eq!(e.items, items);
+        assert_eq!(
+            e.statuses,
+            [
+                StatusView {
+                    kind: StatusKind::Slow(0.3),
+                    secs_left: 2.0
+                },
+                StatusView {
+                    kind: blessing,
+                    secs_left: 100.0
+                },
+            ]
+        );
+        assert_eq!(
+            e.nearest_landmark,
+            g.map.nearest_landmark(u.pos).unwrap().name
+        );
+
+        let kinds: Vec<(UnitId, Option<Team>, UnitViewKind)> =
+            obs.units.iter().map(|v| (v.id, v.team, v.kind)).collect();
+        assert_eq!(
+            kinds,
+            [
+                (
+                    minion,
+                    Some(Team::Red),
+                    UnitViewKind::Minion(MinionKind::Caster, Lane::Mid)
+                ),
+                (
+                    sentry,
+                    Some(Team::Red),
+                    UnitViewKind::Ward(WardKind::Sentry)
+                ),
+                (
+                    own_ward,
+                    Some(Team::Blue),
+                    UnitViewKind::Ward(WardKind::Stealth)
+                ),
+            ]
+        );
+        let m = g.unit(minion).unwrap();
+        assert_eq!(
+            (obs.units[0].pos, obs.units[0].hp, obs.units[0].max_hp),
+            (m.pos, 300.0, 300.0)
+        );
+    }
+
+    #[test]
+    fn allies_have_no_order_field() {
+        let mut g = sandbox();
+        g.issue(
+            Seat(1),
+            Command::Order(StandingOrder::MoveTo(open_point(0))),
+        )
+        .unwrap();
+        let now = g.tick;
+        let thorn = champion_unit(&mut g, Seat(1)).champion_mut().unwrap();
+        thorn.ranks[Slot::R.index()] = 1;
+        thorn.ready_at[Slot::R.index()] = now + secs(30.0);
+        thorn.flash_ready_at = now + secs(100.0);
+        thorn.items[1] = item(ItemId::Boots);
+
+        let obs = g.observe(BLUE, 0);
+        let seats: Vec<Seat> = obs.allies.iter().map(|a| a.seat).collect();
+        assert_eq!(seats, [Seat(1), Seat(2), Seat(3), Seat(4)]);
+        // Exhaustive on purpose: an order or notes field on AllyView breaks this pattern.
+        let AllyView {
+            seat,
+            id,
+            champion,
+            pos,
+            hp,
+            max_hp,
+            mana,
+            level,
+            items,
+            r_cd_secs,
+            flash_cd_secs,
+            spell_cd_secs,
+            respawn_secs,
+            nearest_landmark,
+        } = obs.allies[0].clone();
+        let u = g.champion(Seat(1));
+        assert_eq!(
+            (seat, id, champion, pos, level),
+            (Seat(1), u.id, ChampionKind::Thorn, u.pos, 1)
+        );
+        assert_eq!((hp, max_hp, mana), (u.hp, u.stats.max_hp, u.mana));
+        assert_eq!(items, [None, item(ItemId::Boots), None, None, None, None]);
+        assert_eq!(
+            (r_cd_secs, flash_cd_secs, spell_cd_secs, respawn_secs),
+            (Some(30.0), 100.0, 0.0, None)
+        );
+        assert_eq!(nearest_landmark, "blue fountain");
+        // R not learned yet.
+        assert_eq!(obs.allies[1].r_cd_secs, None);
+    }
+
+    #[test]
+    fn structures_and_objectives_always_present() {
+        let mut g = Game::new(GameConfig {
+            spawn_waves: false,
+            spawn_jungle: false,
+            ..GameConfig::default()
+        });
+        let jb = g.balance().jungle.clone();
+        // Every champion is in its fountain: Blue sees nothing of Red's.
+        let obs = g.observe(BLUE, 0);
+        assert_eq!(obs.structures.len(), 30);
+        for (s, spec) in obs.structures.iter().zip(&g.map.structures) {
+            assert_eq!((s.team, s.kind, s.pos), (spec.team, spec.kind, spec.pos));
+            assert!(s.alive && s.hp == s.max_hp && s.max_hp > 0.0);
+            let outer = matches!(
+                s.kind,
+                StructureKind::Tower {
+                    tier: TowerTier::Outer,
+                    ..
+                }
+            );
+            assert_eq!(s.vulnerable, outer, "{:?}", s.kind);
+            assert_eq!(s.respawn_secs, None);
+        }
+        let ember = |alive, respawn_secs| ObjectiveView {
+            objective: Objective::Ember,
+            alive,
+            respawn_secs,
+        };
+        let titan = ObjectiveView {
+            objective: Objective::Titan,
+            alive: false,
+            respawn_secs: Some(jb.titan_first_spawn_secs),
+        };
+        assert_eq!(
+            obs.objectives,
+            [ember(false, Some(jb.ember_first_spawn_secs)), titan]
+        );
+
+        // Out of Blue's sight, Red's top lane falls to its barracks, and Red kills Ember.
+        let red_top = |tier| StructureKind::Tower {
+            lane: Lane::Top,
+            tier,
+        };
+        let kinds = [
+            red_top(TowerTier::Outer),
+            red_top(TowerTier::Inner),
+            red_top(TowerTier::Base),
+            StructureKind::Barracks { lane: Lane::Top },
+        ];
+        for kind in kinds {
+            let id = structure_id(&g, Team::Red, kind).unwrap();
+            g.apply_damage(id, 1e6, DamageType::True, None);
+            g.tick();
+        }
+        let barracks_respawn = g.balance().structures.barracks_respawn_secs;
+        let barracks_id = structure_id(&g, Team::Red, kinds[3]).unwrap();
+        let barracks = |obs: &SeatObservation| {
+            let s = obs.structures.iter().find(|s| s.id == barracks_id);
+            s.unwrap().respawn_secs
+        };
+        assert_eq!(barracks(&g.observe(BLUE, 0)), Some(barracks_respawn));
+        g.jungle.objective_spawn_at[Objective::Ember as usize] = None;
+        let ember_id = jungle::spawn_objective(&mut g, Objective::Ember);
+        vision::vision_phase(&mut g);
+        let obs = g.observe(BLUE, 0);
+        assert_eq!(obs.objectives[0], ember(true, None));
+        assert!(obs.units.is_empty(), "the Ember unit itself is in fog");
+
+        let red_jungler = g.champion_id(Seat(6));
+        g.apply_damage(ember_id, 1e6, DamageType::True, Some(red_jungler));
+        g.tick();
+        let obs = g.observe(BLUE, 0);
+        assert_eq!(obs.objectives[0], ember(false, Some(jb.ember_respawn_secs)));
+        for s in &obs.structures {
+            let down = s.team == Team::Red && kinds.contains(&s.kind);
+            assert_eq!(s.alive, !down, "{:?}", s.kind);
+            assert!(!(down && s.vulnerable), "{:?}", s.kind);
+        }
+        // One tick later.
+        assert_eq!(barracks(&obs), Some(barracks_respawn - as_secs(1)));
+        let timers = obs.structures.iter().filter(|s| s.respawn_secs.is_some());
+        assert_eq!(timers.count(), 1);
+        assert_eq!(obs.score.teams[Team::Blue.index()].structures_destroyed, 4);
+        assert_eq!(obs.score.teams[Team::Red.index()].ember_stacks, 1);
+    }
+
+    #[test]
+    fn announcements_filtered_by_since() {
+        let mut g = sandbox();
+        g.advance(10);
+        let (killer, victim) = (g.champion_id(BLUE), g.champion_id(RED));
+        g.apply_damage(victim, 1e6, DamageType::True, Some(killer));
+        let t = g.tick;
+        g.tick();
+        g.advance(5);
+        let kill = vec![(
+            t,
+            Event::ChampionKilled {
+                victim: RED,
+                killer: Some(BLUE),
+                assists: vec![],
+            },
+        )];
+        // Both teams hear it.
+        for seat in [Seat(3), Seat(8)] {
+            assert_eq!(g.observe(seat, 0).announcements, kill);
+            assert_eq!(g.observe(seat, t).announcements, kill);
+            assert!(g.observe(seat, t + 1).announcements.is_empty());
+        }
+    }
+
+    #[test]
+    fn pings_team_only() {
+        let mut g = sandbox();
+        let ping = |pos, kind| Command::Act(Action::Ping { pos, kind });
+        let (a, b, c) = (open_point(0), open_point(1), open_point(2));
+        g.issue(Seat(1), ping(a, PingKind::Danger)).unwrap();
+        g.issue(Seat(6), ping(b, PingKind::Assist)).unwrap();
+        g.advance(3);
+        let later = g.tick;
+        g.issue(Seat(2), ping(c, PingKind::OnMyWay)).unwrap();
+        let seen = |seat, since| -> Vec<(Seat, Vec2, PingKind)> {
+            let pings = g.observe(seat, since).pings;
+            pings.iter().map(|p| (p.seat, p.pos, p.kind)).collect()
+        };
+        assert_eq!(
+            seen(BLUE, 0),
+            [
+                (Seat(1), a, PingKind::Danger),
+                (Seat(2), c, PingKind::OnMyWay)
+            ]
+        );
+        assert_eq!(seen(BLUE, later), [(Seat(2), c, PingKind::OnMyWay)]);
+        assert_eq!(seen(RED, 0), [(Seat(6), b, PingKind::Assist)]);
+        assert!(seen(RED, later).is_empty());
+    }
+
+    #[test]
+    fn self_view_cooldowns_in_seconds() {
+        let mut g = sandbox();
+        let vesper = Seat(2);
+        let p = open_point(0);
+        place(&mut g, vesper, p);
+        learn_all(&mut g, vesper);
+        let target = CastTarget::Point(p + Vec2::new(500.0, 0.0));
+        issue_cast(&mut g, vesper, Slot::Q, target).unwrap();
+        g.issue(vesper, Command::Act(Action::Heal)).unwrap();
+        let flash_to = p + Vec2::new(0.0, 300.0);
+        g.issue(vesper, Command::Act(Action::Flash(flash_to)))
+            .unwrap();
+        let b = g.balance().clone();
+        let q = &b.champion(ChampionKind::Vesper).abilities[Slot::Q.index()];
+        let haste = g.champion(vesper).stats.ability_haste;
+        let q_cd = as_secs(secs(hasted_cooldown(q.cooldown[0], haste)));
+
+        let me = g.observe(vesper, 0).me;
+        assert_eq!(me.ranks, [1; 4]);
+        assert_eq!(me.cooldowns_secs, [q_cd, 0.0, 0.0, 0.0]);
+        assert_eq!(me.spell_cd_secs, b.summoners.heal_cooldown_secs);
+        assert_eq!(me.flash_cd_secs, b.summoners.flash_cooldown_secs);
+        run_secs(&mut g, 1.0);
+        let me = g.observe(vesper, 0).me;
+        assert_close(me.cooldowns_secs[Slot::Q.index()], q_cd - 1.0);
+        assert_close(me.spell_cd_secs, b.summoners.heal_cooldown_secs - 1.0);
+        assert_close(me.flash_cd_secs, b.summoners.flash_cooldown_secs - 1.0);
+        run_secs(&mut g, q_cd);
+        assert_eq!(g.observe(vesper, 0).me.cooldowns_secs, [0.0; 4]);
+    }
+
+    #[test]
+    fn self_view_recall_and_respawn_in_seconds() {
+        let mut g = sandbox();
+        place(&mut g, BLUE, open_point(0));
+        let b = g.balance().clone();
+        g.issue(BLUE, Command::Act(Action::Recall)).unwrap();
+        let me = g.observe(BLUE, 0).me;
+        assert_eq!(me.recall_secs_left, Some(b.controller.recall_secs));
+        run_secs(&mut g, 1.0);
+        let me = g.observe(BLUE, 0).me;
+        assert_close(me.recall_secs_left.unwrap(), b.controller.recall_secs - 1.0);
+        assert_eq!(me.respawn_secs, None);
+
+        let id = g.champion_id(BLUE);
+        let (now, died_at) = (g.tick, g.game_secs());
+        g.unit_mut(id).unwrap().statuses.push(Status {
+            kind: StatusKind::Slow(0.5),
+            expires_at: now + secs(60.0),
+            source: None,
+        });
+        g.apply_damage(id, 1e6, DamageType::True, None);
+        g.tick();
+        let wait = as_secs(secs(respawn_secs(&b.economy, 1, died_at)));
+        let me = g.observe(BLUE, 0).me;
+        assert_eq!(me.recall_secs_left, None);
+        assert_eq!(me.respawn_secs, Some(wait));
+        assert!(me.statuses.is_empty(), "the dead have no statuses");
+        assert_eq!(g.observe(Seat(1), 0).allies[0].respawn_secs, Some(wait));
+        // Back exactly when the timer says.
+        g.advance(secs(wait) - 1);
+        assert_eq!(g.observe(BLUE, 0).me.respawn_secs, Some(as_secs(1)));
+        g.tick();
+        assert!(g.champion(BLUE).alive);
+        assert_eq!(g.observe(BLUE, 0).me.respawn_secs, None);
+    }
+
+    #[test]
+    fn nearest_landmark_in_fountain_is_fountain() {
+        let g = sandbox();
+        for seat in Seat::ALL {
+            let fountain = match seat.team() {
+                Team::Blue => "blue fountain",
+                Team::Red => "red fountain",
+            };
+            assert_eq!(g.observe(seat, 0).me.nearest_landmark, fountain, "{seat:?}");
+        }
+    }
+
+    #[test]
+    fn titan_blessing_shown_to_own_team_only() {
+        let mut g = sandbox();
+        let expires_at = g.tick + secs(180.0);
+        champion_unit(&mut g, Seat(3)).statuses.push(Status {
+            kind: StatusKind::TitanBlessing(StatMods::default()),
+            expires_at,
+            source: None,
+        });
+        assert_eq!(g.observe(BLUE, 0).score.titan_blessing_secs, Some(180.0));
+        assert_eq!(g.observe(RED, 0).score.titan_blessing_secs, None);
+    }
+
+    /// A full game run for 100 s with Red's jungler kept out of Blue's sight at `pos`,
+    /// with `hp` and `items`.
+    fn game_with_hidden_red(pos: Vec2, hp: f32, items: [Option<ItemSlot>; 6]) -> Game {
+        let mut g = Game::new(GameConfig::default());
+        place(&mut g, Seat(6), pos);
+        let red = champion_unit(&mut g, Seat(6));
+        red.hp = hp;
+        red.champion_mut().unwrap().items = items;
+        run_secs(&mut g, 100.0);
+        g
+    }
+
+    #[test]
+    fn fogged_enemy_leaves_observation_unchanged() {
+        let probe = sandbox();
+        let a = game_with_hidden_red(landmark(&probe, "red north jungle"), 600.0, [None; 6]);
+        let mut items = [None; 6];
+        items[0] = item(ItemId::Warcleaver);
+        items[1] = item(ItemId::Boots);
+        let b = game_with_hidden_red(landmark(&probe, "red east jungle"), 200.0, items);
+        for g in [&a, &b] {
+            assert!(!vision::is_visible(g, Team::Blue, g.champion_id(Seat(6))));
+        }
+        assert_ne!(a.observe(Seat(6), 0).me, b.observe(Seat(6), 0).me);
+        let obs = a.observe(BLUE, 0);
+        assert!(
+            obs.units.iter().any(|u| u.team == Some(Team::Red)),
+            "Blue sees some of Red's minions, so the comparison covers enemy units"
+        );
+        for seat in [Seat(0), Seat(1), Seat(2), Seat(3), Seat(4)] {
+            assert_eq!(a.observe(seat, 0), b.observe(seat, 0), "{seat:?}");
+        }
+    }
+}

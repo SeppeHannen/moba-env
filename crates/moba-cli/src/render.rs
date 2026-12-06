@@ -189,8 +189,9 @@ pub fn render_map_svg(map: &MapData) -> String {
     }
 
     // Labels for named places; structures are identified by their shapes, and a
-    // landmark sharing a spot with an earlier one is not labelled twice. Each label
-    // takes the first candidate position that does not overlap an earlier label.
+    // landmark sharing a spot with an earlier one is not labelled twice. Camp and pit
+    // labels sit clear of their markers. Each label takes the first candidate position
+    // that does not overlap an earlier label.
     let camp_spots: Vec<Vec2> = map.camps.iter().map(|c| c.pos).collect();
     let mut taken: Vec<Vec2> = map.structures.iter().map(|st| st.pos).collect();
     let mut boxes: Vec<[f32; 4]> = Vec::new();
@@ -203,6 +204,8 @@ pub fn render_map_svg(map: &MapData) -> String {
         let half_w = l.name.len() as f32 * LABEL_CHAR_W / 2.0;
         let dys: &[f32] = if camp_spots.contains(&l.pos) {
             &[38.0, -30.0]
+        } else if map.pits.contains(&l.pos) {
+            &[24.0, -16.0]
         } else {
             &[4.0, -12.0, 20.0, -28.0, 36.0]
         };

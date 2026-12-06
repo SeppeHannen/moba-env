@@ -82,13 +82,20 @@ fn monster_offsets(kind: CampKind) -> &'static [Pt] {
 }
 
 /// Named regions; Red's are listed explicitly because their names are not simple swaps.
-/// `mid lane` shares the map centre and comes after `map center`, which therefore
-/// wins `nearest_landmark` ties.
-const REGION_LANDMARKS: [(&str, Pt); 12] = [
+/// Each lane is named at its middle (the side-lane bends, and the map center for mid)
+/// and on each team's half, between that team's outer tower and the middle.
+const REGION_LANDMARKS: [(&str, Pt); 19] = [
     ("map center", (6000, 6000)),
-    ("mid lane", (6000, 6000)),
     ("top lane", (1300, 10700)),
     ("bot lane", (10700, 1300)),
+    ("blue top lane", (800, 9400)),
+    ("red top lane", (2600, 11200)),
+    ("blue mid lane", (5350, 5350)),
+    ("red mid lane", (6650, 6650)),
+    ("blue bot lane", (9400, 800)),
+    ("red bot lane", (11200, 2600)),
+    ("blue base", (1200, 1200)),
+    ("red base", (10800, 10800)),
     ("top river", (2600, 9400)),
     ("bot river", (9400, 2600)),
     ("blue west jungle", (2700, 6500)),
@@ -346,7 +353,7 @@ mod tests {
     use super::super::*;
     use crate::math::Vec2;
     use crate::rng::Rng;
-    use crate::types::Team;
+    use crate::types::{Lane, Team};
 
     fn m() -> std::sync::Arc<MapData> {
         MapData::standard()
@@ -493,10 +500,68 @@ mod tests {
             "red east jungle",
             "top river",
             "map center",
+            "blue base",
+            "red base",
+            "blue top lane",
+            "red mid lane",
+            "red bot lane",
         ] {
             assert!(m.landmark(n).is_some(), "{n}");
         }
-        assert_eq!(m.nearest_landmark(m.fountains[0]).name, "blue fountain");
+        assert_eq!(
+            m.nearest_landmark(m.fountains[0]).unwrap().name,
+            "blue fountain"
+        );
+    }
+    #[test]
+    fn every_landmark_is_nearest_at_its_own_point() {
+        let m = m();
+        for l in &m.landmarks {
+            assert_eq!(m.nearest_landmark(l.pos), Some(l), "{}", l.name);
+        }
+    }
+    /// The name a landmark has on the other team's side of the map.
+    fn mirror_name(name: &str) -> String {
+        let words = name.split(' ').map(|w| match w {
+            "blue" => "red",
+            "red" => "blue",
+            // Blue's jungle quadrants are west and south, Red's north and east.
+            "west" => "north",
+            "north" => "west",
+            "south" => "east",
+            "east" => "south",
+            other => other,
+        });
+        words.collect::<Vec<_>>().join(" ")
+    }
+    #[test]
+    fn landmarks_are_mirror_symmetric() {
+        let m = m();
+        for l in &m.landmarks {
+            let name = mirror_name(&l.name);
+            let twin = m.landmark(&name).unwrap_or_else(|| panic!("{name}"));
+            assert!(twin.pos.distance(mirror(l.pos)) < 0.5, "{}", l.name);
+        }
+    }
+    #[test]
+    fn lanes_are_named_along_their_length() {
+        let m = m();
+        for (lane, word) in Lane::ALL.into_iter().zip(["top", "mid", "bot"]) {
+            let w = &m.lanes[Team::Blue.index()][lane.index()];
+            for pair in w.windows(2) {
+                let steps = (pair[0].distance(pair[1]) / 50.0).ceil() as usize;
+                for i in 0..=steps {
+                    let p = pair[0] + (pair[1] - pair[0]) * (i as f32 / steps as f32);
+                    let name = &m.nearest_landmark(p).unwrap().name;
+                    // Each lane starts and ends beside a core tower, and mid lane
+                    // crosses the river at the map center.
+                    let named = name.split(' ').any(|n| n == word)
+                        || name.contains("core tower")
+                        || (lane == Lane::Mid && name == "map center");
+                    assert!(named, "{word} lane at {p:?} is nearest to {name}");
+                }
+            }
+        }
     }
     #[test]
     fn landmarks_are_unique_lowercase_and_walkable() {
