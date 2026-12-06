@@ -7,19 +7,19 @@
 //! structures when they spawn; units first seen together in `ties::observable_key`
 //! order, by what the team sees of them), and a unit's observed id is that number under a keyed
 //! permutation of `u32`: a four-round Feistel network on two 16-bit halves, with round
-//! keys drawn by SplitMix64 from the game seed and the team. So an observed id never
-//! changes, depends only on what the team has seen, says nothing about spawn order,
-//! and differs between the teams. The keys appear in no observation.
+//! keys drawn by SplitMix64 from the team's key (`rng::derive_seed`). So an observed id
+//! never changes, depends only on what the team has seen, says nothing about spawn
+//! order, and differs between the teams. The keys appear in no observation.
 
 use crate::events::Event;
 use crate::game::Game;
 use crate::orders::{Action, CastTarget, Command, StandingOrder};
-use crate::rng::Rng;
+use crate::rng::{Rng, derive_seed};
 use crate::types::{Team, UnitId};
 use std::collections::BTreeMap;
 
-/// Mixed into the game seed to give each team its own keys.
-const TEAM_SALT: [u64; 2] = [0x0B5E_4FED_1D5B_1E00, 0x0B5E_4FED_1D5B_4ED0];
+/// The `derive_seed` domain of each team's keys.
+const DOMAIN: [&str; 2] = ["moba/obs-id/blue", "moba/obs-id/red"];
 
 /// What an id the team never saw translates to: no unit ever gets it (ids would have
 /// to count past four billion spawns), so commands naming it are refused exactly as
@@ -47,7 +47,7 @@ impl Sightings {
 
 /// The permutation's round keys for `team` in a game with `seed`.
 pub(crate) fn round_keys(seed: u64, team: Team) -> [u32; 4] {
-    let mut rng = Rng::new(seed ^ TEAM_SALT[team.index()]);
+    let mut rng = Rng::new(derive_seed(seed, DOMAIN[team.index()]));
     std::array::from_fn(|_| (rng.next_u64() >> 32) as u32)
 }
 

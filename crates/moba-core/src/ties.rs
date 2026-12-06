@@ -4,14 +4,14 @@
 //! observe is ordered by them; `observable_key` orders units by what anyone who sees
 //! them observes instead. And a shared random stream would couple every draw to all
 //! earlier ones, so a tie broken in fog would change a later one in plain sight; each
-//! tie is settled by a hash of the game seed, the tick, the site, and the tied units'
-//! keys instead, so it depends on the tied units alone.
+//! tie is settled by a hash of the game's tie key (`rng::derive_seed`), the tick, the
+//! site, and the tied units' keys instead, so it depends on the tied units alone.
 
 use crate::game::Game;
 use crate::hash::StateHasher;
 use crate::map::mirror;
 use crate::math::Vec2;
-use crate::rng::Rng;
+use crate::rng::{Rng, derive_seed};
 use crate::types::{Team, UnitId};
 use crate::unit::{Unit, UnitKind};
 
@@ -88,9 +88,9 @@ fn ordered_bits(x: f32) -> u32 {
 }
 
 /// One of `ids`, which is not empty: the only one, or on a tie one chosen by a hash
-/// of the game seed, the tick, `site`, and the tied units' observable keys, taken in
-/// key order. No shared stream advances, so nothing else that happened this game
-/// (seen or not) sways the choice, and neither does the order of `ids`.
+/// of the game's tie key, the tick, `site`, and the tied units' observable keys,
+/// taken in key order. No shared stream advances, so nothing else that happened this
+/// game (seen or not) sways the choice, and neither does the order of `ids`.
 pub(crate) fn pick(game: &Game, site: Site, ids: &[UnitId]) -> UnitId {
     if let [only] = ids {
         return *only;
@@ -99,7 +99,7 @@ pub(crate) fn pick(game: &Game, site: Site, ids: &[UnitId]) -> UnitId {
     let mut tied: Vec<([u32; 4], UnitId)> = ids.iter().map(|&id| (key(id), id)).collect();
     tied.sort_by_key(|&(k, _)| k);
     let mut h = StateHasher::new();
-    h.u64(game.config.seed);
+    h.u64(derive_seed(game.config.seed, "moba/ties"));
     h.u32(game.tick);
     h.u32(site as u32);
     for k in tied.iter().flat_map(|(k, _)| k) {

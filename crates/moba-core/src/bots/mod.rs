@@ -27,7 +27,7 @@ use crate::map::{BushId, MapData, Objective, StructureKind};
 use crate::math::Vec2;
 use crate::observe::{AllyView, EnemyChampionView, SeatObservation, UnitViewKind};
 use crate::orders::{Action, Command, PingKind, Reject, StandingOrder, WardKind};
-use crate::rng::Rng;
+use crate::rng::{Rng, derive_seed};
 use crate::ties;
 use crate::types::{Role, Seat, Slot, TICKS_PER_SEC, Team, Tick, UnitId};
 use crate::unit::StatusKind;
@@ -128,9 +128,10 @@ impl ScriptedBot {
         ScriptedBot::with_balance(seat, seed, Arc::new(Balance::default()))
     }
 
-    /// A bot for `seat` in a match played with `balance`.
+    /// A bot for `seat` in a match played with `balance`. `seed` is the game's seed;
+    /// the bot draws from its own key, derived from it for the seat.
     pub fn with_balance(seat: Seat, seed: u64, balance: Arc<Balance>) -> ScriptedBot {
-        let rng = Rng::new(seed ^ (u64::from(seat.0) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let rng = Rng::new(derive_seed(seed, &format!("moba/bot/{}", seat.0)));
         let mut bot = ScriptedBot {
             seat,
             rng,
