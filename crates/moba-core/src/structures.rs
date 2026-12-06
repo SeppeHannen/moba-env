@@ -7,6 +7,7 @@ use crate::events::Event;
 use crate::game::{EndReason, Game, Outcome};
 use crate::map::{StructureKind, TowerTier};
 use crate::stats::DamageType;
+use crate::ties;
 use crate::types::{DT, Lane, Seat, Team, UnitId, secs};
 use crate::unit::{AttackState, Unit, UnitKind};
 use std::sync::Arc;
@@ -81,11 +82,13 @@ fn is_tower(kind: StructureKind) -> bool {
     )
 }
 
-/// The closest unit to `from`; the lower id wins ties.
-fn nearest<'a>(from: &Unit, units: impl Iterator<Item = &'a Unit>) -> Option<&'a Unit> {
+/// The closest unit to the tower `from`, with ties broken as its team sees the map
+/// (see `ties::side_key`).
+fn nearest<'a>(from: &Unit, team: Team, units: impl Iterator<Item = &'a Unit>) -> Option<&'a Unit> {
     units.min_by(|a, b| {
         let (da, db) = (a.pos.distance_sq(from.pos), b.pos.distance_sq(from.pos));
-        da.total_cmp(&db).then(a.id.cmp(&b.id))
+        let tie = || ties::side_key(team, a).cmp(&ties::side_key(team, b));
+        da.total_cmp(&db).then_with(tie)
     })
 }
 
@@ -123,15 +126,15 @@ fn choose_target(game: &Game, tower: usize, current: Option<UnitId>) -> Option<U
     {
         return Some(cur.id);
     }
-    if let Some(e) = nearest(t, candidates().filter(aggressor)) {
+    if let Some(e) = nearest(t, team, candidates().filter(aggressor)) {
         return Some(e.id);
     }
     if let Some(cur) = current.filter(|&id| candidates().any(|e| e.id == id)) {
         return Some(cur);
     }
     let minions = candidates().filter(|e| matches!(e.kind, UnitKind::Minion(_)));
-    nearest(t, minions)
-        .or_else(|| nearest(t, candidates()))
+    nearest(t, team, minions)
+        .or_else(|| nearest(t, team, candidates()))
         .map(|e| e.id)
 }
 
@@ -819,6 +822,39 @@ mod tests {
         g.teams[Team::Blue.index()].structures_destroyed = 1;
         g.advance(secs(10.0));
         assert_eq!(g.outcome.and_then(|o| o.winner), Some(Team::Blue));
+    }
+
+    /// Two enemy minions equally near a tower, spawned in either order: the tower
+    /// shoots the same one whatever their internal ids, and the mirror tower the
+    /// mirror-image one.
+    #[test]
+    fn tied_tower_targets_ignore_ids_and_mirror_across_teams() {
+        let target = |team: Team, reversed: bool| {
+            let side = |p: Vec2| match team {
+                Team::Blue => p,
+                Team::Red => crate::map::mirror(p),
+            };
+            let mut g = sandbox();
+            let at = tower_pos(&g, Team::Blue, MID_OUTER);
+            let mut spots = [at + Vec2::new(400.0, 0.0), at + Vec2::new(0.0, 400.0)];
+            if reversed {
+                spots.reverse();
+            }
+            for p in spots {
+                spawn_dummy(&mut g, Some(team.other()), side(p), 1e6);
+            }
+            let tower = sid(&g, team, MID_OUTER);
+            g.tick();
+            side(g.unit(last_target(&g, tower).unwrap()).unwrap().pos)
+        };
+        let chosen = target(Team::Blue, false);
+        for (team, reversed) in [(Team::Blue, true), (Team::Red, false), (Team::Red, true)] {
+            assert_eq!(
+                target(team, reversed),
+                chosen,
+                "{team:?} reversed {reversed}"
+            );
+        }
     }
 
     #[test]

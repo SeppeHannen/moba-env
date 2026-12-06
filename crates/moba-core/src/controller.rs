@@ -21,6 +21,7 @@ use crate::math::Vec2;
 use crate::orders::{CastTarget, Reject, StandingOrder};
 use crate::stats::DamageType;
 use crate::structures;
+use crate::ties;
 use crate::types::{DT, Lane, Role, Seat, Slot, Team, Tick, UnitId, secs};
 use crate::unit::{Unit, UnitKind};
 use std::sync::Arc;
@@ -301,11 +302,13 @@ fn hostile(game: &Game, me: &Unit, e: &Unit) -> bool {
         }
 }
 
-/// The closest of `units` to `from`; the lower id wins ties.
-fn nearest<'a>(from: Vec2, units: impl Iterator<Item = &'a Unit>) -> Option<&'a Unit> {
+/// The closest of `units` to `from`, with ties broken as `side` sees the map (see
+/// `ties::side_key`).
+fn nearest<'a>(side: Team, from: Vec2, units: impl Iterator<Item = &'a Unit>) -> Option<&'a Unit> {
     units.min_by(|a, b| {
         let (da, db) = (a.pos.distance_sq(from), b.pos.distance_sq(from));
-        da.total_cmp(&db).then(a.id.cmp(&b.id))
+        let tie = || ties::side_key(side, a).cmp(&ties::side_key(side, b));
+        da.total_cmp(&db).then_with(tie)
     })
 }
 
@@ -319,7 +322,7 @@ fn fight_target(game: &Game, i: usize, reach: f32) -> Option<UnitId> {
     if let Some(e) = current.filter(|e| ok(e)) {
         return Some(e.id);
     }
-    nearest(me.pos, game.units.iter().filter(|e| ok(e))).map(|e| e.id)
+    nearest(me.team?, me.pos, game.units.iter().filter(|e| ok(e))).map(|e| e.id)
 }
 
 /// `Hold`: stays put and attacks an enemy in attack range (see `fight_target`).
@@ -393,7 +396,7 @@ fn retreat(game: &mut Game, i: usize) {
         .filter(|t| t.team == u.team && t.alive && is_tower(t));
     let mut path = Vec::new();
     let mut from = u.pos;
-    if let Some(leg) = nearest(u.pos, towers).and_then(|t| find_path(grid, from, t.pos)) {
+    if let Some(leg) = nearest(team, u.pos, towers).and_then(|t| find_path(grid, from, t.pos)) {
         from = leg.last().copied().unwrap_or(from);
         path = leg;
     }
@@ -432,7 +435,8 @@ fn clear_camp(game: &mut Game, i: usize, camp: CampId) {
         .target
         .and_then(|id| game.unit(id))
         .filter(|u| of_camp(u));
-    let target = current.or_else(|| nearest(me.pos, game.units.iter().filter(|u| of_camp(u))));
+    let target =
+        current.or_else(|| nearest(team, me.pos, game.units.iter().filter(|u| of_camp(u))));
     let mut spots = spec.monster_offsets.iter().map(|&o| spec.pos + o);
     match target.map(|t| t.id) {
         Some(t) => engage(game, i, t),
@@ -715,7 +719,7 @@ fn siege_target(game: &Game, i: usize, allows: impl Fn(Vec2) -> bool) -> Option<
             && me.in_range(s, reach)
             && allows(attack_spot(me, s))
     });
-    nearest(me.pos, candidates).map(|s| s.id)
+    nearest(team, me.pos, candidates).map(|s| s.id)
 }
 
 /// How far `me` walks within the last-hit horizon.
@@ -745,6 +749,9 @@ fn flight_ticks(dist: f32, radius: f32, speed: f32) -> Tick {
     ((dist - radius) / step).ceil().max(1.0) as Tick
 }
 
+/// How `last_hit` ranks a candidate: start tick, then death tick, then `LastHit::tie`.
+type LastHitKey = (Tick, Tick, [u32; 4]);
+
 /// A minion `Farm` may last-hit, as the champion plans it.
 struct LastHit {
     id: UnitId,
@@ -755,6 +762,8 @@ struct LastHit {
     ready: Tick,
     /// Ticks from the start of that attack until it lands.
     flight: Tick,
+    /// Its last tie-break, `ties::side_key` for the champion's team.
+    tie: [u32; 4],
 }
 
 /// The last hit `Farm` and `Push` go for and the tick (from now) its attack should start:
@@ -765,7 +774,8 @@ struct LastHit {
 /// under way and the next attacks of the minions on it, and the shots of the tower
 /// on it; champions' windups are left out, since a champion earlier in this phase may
 /// have just started one. The soonest start wins, then the minion about to die
-/// first, then the lower id.
+/// first, then ties are broken as the champion's team sees the map (see
+/// `ties::side_key`).
 fn last_hit(game: &Game, i: usize, allows: impl Fn(Vec2) -> bool) -> Option<(UnitId, Tick)> {
     let me = &game.units[i];
     let team = me.team?;
@@ -810,6 +820,7 @@ fn last_hit(game: &Game, i: usize, allows: impl Fn(Vec2) -> bool) -> Option<(Uni
                 flight: windup
                     .saturating_sub(1)
                     .saturating_add(speed.map_or(0, |s| flight_ticks(dist, m.radius, s))),
+                tie: ties::side_key(team, m),
             })
         })
         .collect();
@@ -818,7 +829,7 @@ fn last_hit(game: &Game, i: usize, allows: impl Fn(Vec2) -> bool) -> Option<(Uni
     }
     targets.sort_by_key(|t| t.id);
     let events = incoming(game, team, &targets, horizon);
-    let mut best: Option<(Tick, Tick, UnitId)> = None;
+    let mut best: Option<(LastHitKey, UnitId)> = None;
     for (k, t) in targets.iter().enumerate() {
         // Hits landing on the same tick as the champion's may land before or after
         // it, so only earlier ticks' damage counts as landed first: the attack must
@@ -843,12 +854,12 @@ fn last_hit(game: &Game, i: usize, allows: impl Fn(Vec2) -> bool) -> Option<(Uni
         if start > horizon || start.saturating_add(t.flight) > dead_at {
             continue;
         }
-        let key = (start, dead_at, t.id);
-        if best.is_none_or(|b| key < b) {
-            best = Some(key);
+        let key = (start, dead_at, t.tie);
+        if best.is_none_or(|(b, _)| key < b) {
+            best = Some((key, t.id));
         }
     }
-    best.map(|(start, _, id)| (id, start))
+    best.map(|((start, ..), id)| (id, start))
 }
 
 /// Damage `team` expects to land on each of `targets` (sorted by id) within `horizon`
@@ -980,7 +991,7 @@ fn wave_target(game: &Game, i: usize, allows: impl Fn(Vec2) -> bool) -> Option<U
     if let Some(m) = current.filter(|m| ok(m)) {
         return Some(m.id);
     }
-    nearest(me.pos, game.units.iter().filter(|m| ok(m))).map(|m| m.id)
+    nearest(team, me.pos, game.units.iter().filter(|m| ok(m))).map(|m| m.id)
 }
 
 /// Walks toward `spot` along the lane: straight when the line is clear, otherwise
@@ -1448,6 +1459,50 @@ mod tests {
         x: 2200.0,
         y: 6100.0,
     };
+
+    /// Blue's Gravel at `p`, or Red's at `mirror(p)`, with two enemy dummies of `hp`
+    /// at the same distance, spawned in either order, under `order`. Where the attack
+    /// target stands after `ticks` ticks, mapped back to Blue's side of the map.
+    fn tied_target(team: Team, spawn_reversed: bool, hp: f32, order: StandingOrder) -> Vec2 {
+        let side = |p: Vec2| match team {
+            Team::Blue => p,
+            Team::Red => crate::map::mirror(p),
+        };
+        let mut g = sandbox();
+        let seat = Seat::of(team, Role::Top);
+        let p = open_point(0);
+        place(&mut g, seat, side(p));
+        let mut spots = [p + Vec2::new(120.0, 0.0), p + Vec2::new(0.0, 120.0)];
+        if spawn_reversed {
+            spots.reverse();
+        }
+        for at in spots {
+            spawn_dummy(&mut g, Some(team.other()), side(at), hp);
+        }
+        g.issue(seat, Command::Order(order)).unwrap();
+        g.tick();
+        let target = g.champion(seat).attack.target.expect("attacks one");
+        side(g.unit(target).unwrap().pos)
+    }
+
+    /// Exact distance ties among enemies go the same way whatever the units' internal
+    /// ids, and the mirror-image way for the other team: `Hold` (nearest enemy) and
+    /// `Farm` (last hit: same timing, same HP).
+    #[test]
+    fn tied_targets_ignore_ids_and_mirror_across_teams() {
+        // Gravel's first basic attack deals 64 to a dummy.
+        let one_hit = 30.0;
+        for (hp, order) in [
+            (1000.0, StandingOrder::Hold),
+            (one_hit, StandingOrder::Farm(Lane::Mid)),
+        ] {
+            let chosen = tied_target(Team::Blue, false, hp, order.clone());
+            for (team, reversed) in [(Team::Blue, true), (Team::Red, false), (Team::Red, true)] {
+                let got = tied_target(team, reversed, hp, order.clone());
+                assert_eq!(got, chosen, "{order:?} {team:?} reversed {reversed}");
+            }
+        }
+    }
 
     #[test]
     fn hold_and_attack_move_ignore_fogged_enemies() {

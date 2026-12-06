@@ -28,6 +28,7 @@ use crate::math::Vec2;
 use crate::observe::{AllyView, EnemyChampionView, SeatObservation, UnitViewKind};
 use crate::orders::{Action, Command, PingKind, Reject, StandingOrder, WardKind};
 use crate::rng::Rng;
+use crate::ties;
 use crate::types::{Role, Seat, Slot, TICKS_PER_SEC, Team, Tick, UnitId};
 use crate::unit::StatusKind;
 use std::sync::Arc;
@@ -414,7 +415,7 @@ impl ScriptedBot {
         })
     }
 
-    /// A stealth ward for an unwarded bush of this bot's within reach.
+    /// A stealth ward for the nearest unwarded bush of this bot's within reach.
     fn ward_in_reach(&self, cx: &Ctx) -> Option<Action> {
         let me = &cx.obs.me;
         if me.ward_charges == 0 {
@@ -422,9 +423,10 @@ impl ScriptedBot {
         }
         let reach = cx.b.vision.ward_place_range - RANGE_MARGIN;
         let spots = self.ward_spots.as_deref().unwrap_or_default();
-        let &(_, pos) = spots
+        let in_reach = spots
             .iter()
-            .find(|&&(bush, p)| p.distance(me.pos) <= reach && !cx.warded(bush))?;
+            .filter(|&&(bush, p)| p.distance(me.pos) <= reach && !cx.warded(bush));
+        let &(_, pos) = nearest_spot(cx.team, me.pos, in_reach)?;
         Some(Action::PlaceWard {
             pos,
             kind: WardKind::Stealth,
@@ -816,7 +818,8 @@ fn drink(cx: &Ctx, plan: &mut Plan) {
 /// The bushes `seat` wards, each with the walkable point inside it nearest its centre:
 /// for a laner those beside its lane, for the support those along the river, for the
 /// jungler none. Bush centres often sit where several cells are equally near; the one
-/// nearer the team's fountain wins, so mirror seats get mirror-image spots.
+/// nearer the team's fountain wins, then the first as the team sees the map (see
+/// `ties::side_point_key`), so mirror seats get mirror-image spots.
 fn ward_spots(map: &MapData, seat: Seat) -> Vec<(BushId, Vec2)> {
     let team = seat.team();
     let home = map.fountains[team.index()];
@@ -840,7 +843,10 @@ fn ward_spots(map: &MapData, seat: Seat) -> Vec<(BushId, Vec2)> {
             lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
             hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
         }
-        let key = |c: Vec2| (c.distance(centre), c.distance(home));
+        let key = |c: Vec2| {
+            let (d, h) = (c.distance(centre), c.distance(home));
+            (d, h, ties::side_point_key(team, c))
+        };
         let mut best: Option<Vec2> = None;
         let mut y = (lo.y / cell).floor() * cell + cell / 2.0;
         while y <= hi.y {
@@ -860,6 +866,20 @@ fn ward_spots(map: &MapData, seat: Seat) -> Vec<(BushId, Vec2)> {
         }
     }
     spots
+}
+
+/// The ward spot among `spots` nearest `from`; exact ties go as `team` sees the map
+/// (see `ties::side_point_key`), so mirror seats at mirror-image points choose
+/// mirror-image spots.
+fn nearest_spot<'a>(
+    team: Team,
+    from: Vec2,
+    spots: impl Iterator<Item = &'a (BushId, Vec2)>,
+) -> Option<&'a (BushId, Vec2)> {
+    spots.min_by(|(_, a), (_, b)| {
+        let tie = || ties::side_point_key(team, *a).cmp(&ties::side_point_key(team, *b));
+        a.distance(from).total_cmp(&b.distance(from)).then_with(tie)
+    })
 }
 
 /// Plays a match with every seat a `ScriptedBot` until it has an outcome (at the
@@ -1299,16 +1319,20 @@ mod tests {
         assert!(!play(&mut g, secs(3.0)), "Titan is dead");
     }
 
-    /// Titan is up and Blue's jungler is level 1, far below the level it calls Titan
-    /// at: it calls anyway while Blue leads on the public score, and not on a tie.
+    /// Titan is up and each team's jungler is level 1, far below the level it calls
+    /// Titan at: it calls anyway while its team leads on the public score, and not on
+    /// a tie.
     #[test]
     fn jungler_ahead_on_score_calls_titan_early() {
-        let jungler = Seat::of(Team::Blue, Role::Jungle);
-        for (kills, structures, calls) in [(1, 0, true), (0, 1, true), (0, 0, false)] {
+        let cases = [(1, 0, true), (0, 1, true), (0, 0, false)];
+        for (team, (kills, structures, calls)) in
+            Team::ALL.into_iter().flat_map(|t| cases.map(|c| (t, c)))
+        {
+            let jungler = Seat::of(team, Role::Jungle);
             let mut g = crate::testkit::sandbox();
             crate::jungle::spawn_objective(&mut g, Objective::Titan);
-            let blue = &mut g.teams[Team::Blue.index()];
-            (blue.kills, blue.structures_destroyed) = (kills, structures);
+            let ahead = &mut g.teams[team.index()];
+            (ahead.kills, ahead.structures_destroyed) = (kills, structures);
             assert_eq!(g.champion_state(jungler).level, 1);
             let mut seats = BotSeats::new(&g, 1);
             for _ in 0..secs(jungler::CALL_DELAY_SECS + 1.0) {
@@ -1321,7 +1345,10 @@ mod tests {
                     && p.kind == PingKind::Objective
                     && p.pos.distance(pit) <= CALL_PIT_RADIUS
             });
-            assert_eq!(called, calls, "Blue kills {kills}, structures {structures}");
+            assert_eq!(
+                called, calls,
+                "{team:?} kills {kills}, structures {structures}"
+            );
         }
     }
 
@@ -1453,6 +1480,108 @@ mod tests {
                 pts
             };
             assert_eq!(spots(Team::Blue, true), spots(Team::Red, false), "{role:?}");
+        }
+    }
+
+    /// Where `seat`'s bot, alone at `p` early in a sandbox game, places a ward or walks
+    /// to place one.
+    fn ward_choice(seat: Seat, p: Vec2) -> Option<Vec2> {
+        let mut g = crate::testkit::sandbox();
+        crate::testkit::place(&mut g, seat, p);
+        let map = Arc::clone(&g.map);
+        let cmds = ScriptedBot::new(seat, 0).decide(&g.observe(seat, 0), &map);
+        cmds.into_iter().find_map(|c| match c {
+            Command::Act(Action::PlaceWard { pos, .. }) => Some(pos),
+            Command::Order(StandingOrder::MoveTo(pos)) => Some(pos),
+            _ => None,
+        })
+    }
+
+    /// Halfway between two of a seat's ward spots both lie in reach (or both within a
+    /// ward trip), equally far: the mirror seat at the mirror point must choose the
+    /// mirror-image spot, or one side's support and laners ward differently.
+    #[test]
+    fn mirror_seats_choose_mirrored_ward_spots() {
+        let map = MapData::standard();
+        let mirror = crate::map::mirror;
+        let mut tied = 0;
+        for role in [Role::Top, Role::Mid, Role::Bot, Role::Support] {
+            let (blue, red) = (Seat::of(Team::Blue, role), Seat::of(Team::Red, role));
+            let spots = ward_spots(&map, blue);
+            for (i, &(_, a)) in spots.iter().enumerate() {
+                for &(_, b) in &spots[i + 1..] {
+                    let p = (a + b) * 0.5;
+                    if a.distance(b) > 2.0 * support::WARD_TRIP_RADIUS || !map.grid.is_walkable(p) {
+                        continue;
+                    }
+                    let Some(chosen) = ward_choice(blue, p) else {
+                        continue;
+                    };
+                    let mirrored = ward_choice(red, mirror(p)).map(mirror);
+                    assert_eq!(mirrored, Some(chosen), "{role:?} at {p:?}");
+                    tied += usize::from(chosen == a || chosen == b);
+                }
+            }
+        }
+        assert!(tied >= 2, "{tied} tied choices");
+    }
+
+    /// A jungler clearing a camp from halfway between two of its monsters casts its
+    /// enemy-targeted abilities on the same one in every game (observed ids are keyed
+    /// by the seed and differ by team), and the mirror jungler on the mirror-image one.
+    #[test]
+    fn jungler_breaks_ties_between_camp_monsters_alike_for_both_teams() {
+        let mut b = Balance::default();
+        b.jungle.camp_first_spawn_secs = 0.0;
+        let b = Arc::new(b);
+        let map = MapData::standard();
+        let mirror = crate::map::mirror;
+        // A Blue camp with two monsters whose midpoint is open ground.
+        let (camp, mid) = (map.camps.iter().filter(|c| c.side == Team::Blue))
+            .find_map(|c| {
+                let [a, b, ..] = c.monster_offsets[..] else {
+                    return None;
+                };
+                let mid = c.pos + (a + b) * 0.5;
+                map.grid.is_walkable(mid).then_some((c.id, mid))
+            })
+            .expect("a camp with two monsters");
+        let chosen = |team: Team, seed: u64| {
+            let mut g = Game::new(GameConfig {
+                balance: Arc::clone(&b),
+                ..GameConfig::sandbox(seed)
+            });
+            let side = |p: Vec2| match team {
+                Team::Blue => p,
+                Team::Red => mirror(p),
+            };
+            let camp = (g.map.camps.iter())
+                .find(|c| c.side == team && c.pos == side(map.camps[usize::from(camp.0)].pos))
+                .unwrap()
+                .id;
+            crate::jungle::spawn_camp(&mut g, camp);
+            let jungler = Seat::of(team, Role::Jungle);
+            crate::testkit::place(&mut g, jungler, side(mid));
+            crate::testkit::learn_all(&mut g, jungler);
+            g.issue(jungler, Command::Order(StandingOrder::ClearCamp(camp)))
+                .unwrap();
+            let obs = g.observe(jungler, 0);
+            let mut bot = ScriptedBot::with_balance(jungler, seed, Arc::clone(&b));
+            let target = bot.decide(&obs, &map).into_iter().find_map(|c| match c {
+                Command::Act(Action::Cast {
+                    target: crate::orders::CastTarget::Unit(id),
+                    ..
+                }) => Some(id),
+                _ => None,
+            });
+            let target = target.expect("casts on a monster");
+            side(obs.units.iter().find(|u| u.id == target).unwrap().pos)
+        };
+        let first = chosen(Team::Blue, 0);
+        for seed in 0..8 {
+            for team in Team::ALL {
+                assert_eq!(chosen(team, seed), first, "{team:?} seed {seed}");
+            }
         }
     }
 

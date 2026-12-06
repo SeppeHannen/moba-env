@@ -7,6 +7,7 @@ use crate::game::Game;
 use crate::map::StructureKind;
 use crate::math::Vec2;
 use crate::stats::Stats;
+use crate::ties;
 use crate::types::{Lane, TICKS_PER_SEC, Team, UnitId, secs};
 use crate::unit::{MinionKind, MinionState, Unit, UnitKind};
 use std::sync::Arc;
@@ -152,15 +153,20 @@ fn priority(game: &Game, m: &Unit, e: &Unit) -> Option<Priority> {
     }
 }
 
-/// The best target within acquisition range: by priority, then nearest, then lower id.
+/// The best target within acquisition range: by priority, then nearest, then as the
+/// minion's team sees the map (see `ties::side_key`).
 fn acquire(game: &Game, m: &Unit) -> Option<(Priority, UnitId)> {
+    let team = m.team?;
     let range = game.balance().minions.acquisition_range;
     game.units
         .iter()
         .filter(|e| m.in_range(e, range))
-        .filter_map(|e| Some((priority(game, m, e)?, m.pos.distance_sq(e.pos), e.id)))
-        .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)))
-        .map(|(p, _, id)| (p, id))
+        .filter_map(|e| Some((priority(game, m, e)?, m.pos.distance_sq(e.pos), e)))
+        .min_by(|a, b| {
+            let tie = || ties::side_key(team, a.2).cmp(&ties::side_key(team, b.2));
+            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then_with(tie)
+        })
+        .map(|(p, _, e)| (p, e.id))
 }
 
 /// Index of the lane waypoint nearest to `pos` among those from `from` on.
@@ -514,6 +520,41 @@ mod tests {
         g.apply_damage(blue, 1.0, DamageType::Physical, Some(red));
         g.advance(secs(0.5));
         assert_eq!(target(&g), Some(red));
+    }
+
+    /// Two enemy minions equally near a minion, spawned in either order: it takes the
+    /// same one whatever their internal ids, and its mirror the mirror-image one.
+    #[test]
+    fn tied_minion_targets_ignore_ids_and_mirror_across_teams() {
+        let target = |team: Team, reversed: bool| {
+            let side = |p: Vec2| match team {
+                Team::Blue => p,
+                Team::Red => crate::map::mirror(p),
+            };
+            let mut g = sandbox();
+            let p = open_point(0);
+            let m = spawn_lane_minion(&mut g, team, Lane::Mid, MinionKind::Melee, side(p));
+            let mut spots = [p + Vec2::new(300.0, 0.0), p + Vec2::new(0.0, 300.0)];
+            if reversed {
+                spots.reverse();
+            }
+            for q in spots {
+                spawn_dummy(&mut g, Some(team.other()), side(q), 1e6);
+            }
+            g.tick();
+            let UnitKind::Minion(state) = &g.unit(m).unwrap().kind else {
+                unreachable!()
+            };
+            side(g.unit(state.aggro_target.unwrap()).unwrap().pos)
+        };
+        let chosen = target(Team::Blue, false);
+        for (team, reversed) in [(Team::Blue, true), (Team::Red, false), (Team::Red, true)] {
+            assert_eq!(
+                target(team, reversed),
+                chosen,
+                "{team:?} reversed {reversed}"
+            );
+        }
     }
 
     #[test]

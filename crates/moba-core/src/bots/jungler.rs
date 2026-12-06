@@ -9,6 +9,7 @@ use crate::abilities::{AbilityEffect, Targeting, smite_damage};
 use crate::map::{CampId, CampKind, Objective};
 use crate::observe::{EnemyChampionView, UnitView, UnitViewKind};
 use crate::orders::{Action, CastTarget, PingKind, StandingOrder};
+use crate::ties;
 use crate::types::{Lane, Slot, Team};
 use crate::unit::MonsterKind;
 
@@ -144,7 +145,8 @@ fn target(bot: &mut ScriptedBot, cx: &Ctx) -> CampId {
 
 /// Abilities and Smite on the camp being cleared: each area self-cast with a monster
 /// inside it, each enemy-targeted ability on the nearest monster in range (one that
-/// moves the champion only when free to), and Smite to finish a big monster.
+/// moves the champion only when free to; exact ties go as the team sees the map, see
+/// `ties::side_point_key`), and Smite to finish a big monster.
 fn clear_casts(bot: &mut ScriptedBot, cx: &Ctx, camp: CampId, plan: &mut Plan) {
     if !bot.settled(cx) {
         return;
@@ -162,9 +164,11 @@ fn clear_casts(bot: &mut ScriptedBot, cx: &Ctx, camp: CampId, plan: &mut Plan) {
         })
         .collect();
     monsters.sort_by(|a, b| {
+        let tie =
+            || ties::side_point_key(cx.team, a.pos).cmp(&ties::side_point_key(cx.team, b.pos));
         (a.pos.distance(me.pos))
             .total_cmp(&b.pos.distance(me.pos))
-            .then(a.id.cmp(&b.id))
+            .then_with(tie)
     });
     let Some(nearest) = monsters.first() else {
         return;

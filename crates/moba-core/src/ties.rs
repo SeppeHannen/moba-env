@@ -9,8 +9,10 @@
 
 use crate::game::Game;
 use crate::hash::StateHasher;
+use crate::map::mirror;
+use crate::math::Vec2;
 use crate::rng::Rng;
-use crate::types::UnitId;
+use crate::types::{Team, UnitId};
 use crate::unit::{Unit, UnitKind};
 
 /// Where a tie is broken; each site draws independently of the others.
@@ -41,6 +43,42 @@ pub(crate) fn observable_key(u: &Unit) -> [u32; 4] {
         ordered_bits(u.pos.y),
         kind << 2 | team,
     ]
+}
+
+/// Orders points as `side` sees the map: by x, then y, on its own half, with Red's
+/// view mirrored onto Blue's. A choice whose last tie-break is this key picks the
+/// mirror image of the other side's choice in the mirrored game, so exact ties lean
+/// toward neither side.
+pub(crate) fn side_point_key(side: Team, p: Vec2) -> [u32; 2] {
+    let p = match side {
+        Team::Blue => p,
+        Team::Red => mirror(p),
+    };
+    [ordered_bits(p.x), ordered_bits(p.y)]
+}
+
+/// `observable_key` as `side` sees the map, for the last tie-break of choices made for
+/// one team (a nearest target, a last hit): champions by team (own first) then role,
+/// any other unit by `side_point_key`, kind, and whose it is (neutral, own, other).
+/// Like `observable_key` it never reads internal ids, and like `side_point_key` it
+/// reads the same for mirror-image units seen from mirror-image sides.
+pub(crate) fn side_key(side: Team, u: &Unit) -> [u32; 4] {
+    let whose = |team: Option<Team>| match team {
+        None => 0,
+        Some(t) if t == side => 1,
+        Some(_) => 2,
+    };
+    let kind = match &u.kind {
+        UnitKind::Champion(c) => {
+            return [0, whose(u.team), c.seat.role().index() as u32, 0];
+        }
+        UnitKind::Minion(m) => 0x100 | m.kind.index() as u32,
+        UnitKind::Monster(m) => 0x200 | m.kind.index() as u32,
+        UnitKind::Ward(w) => 0x300 | w.kind as u32,
+        UnitKind::Structure(_) => 0x400,
+    };
+    let [x, y] = side_point_key(side, u.pos);
+    [1, x, y, kind << 2 | whose(u.team)]
 }
 
 /// The bits of `x`, arranged to sort as `f32::total_cmp` does.
@@ -74,9 +112,7 @@ pub(crate) fn pick(game: &Game, site: Site, ids: &[UnitId]) -> UnitId {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::Vec2;
     use crate::testkit::*;
-    use crate::types::Team;
 
     #[test]
     fn pick_ignores_internal_ids_and_their_order() {
@@ -107,6 +143,27 @@ mod tests {
             assert_eq!(chosen(&a, &ids_a), chosen(&b, &ids_b), "{site:?}");
             assert_eq!(chosen(&b, &ids_b), chosen(&b, &reversed), "{site:?}");
         }
+    }
+
+    /// Mirror-image units seen from mirror-image sides read alike, and an observer's
+    /// own units sort apart from the other side's.
+    #[test]
+    fn side_keys_read_alike_for_mirror_images() {
+        use crate::types::Seat;
+        let mut g = sandbox();
+        let p = open_point(0);
+        let red = spawn_dummy(&mut g, Some(Team::Red), p, 100.0);
+        let blue = spawn_dummy(&mut g, Some(Team::Blue), mirror(p), 100.0);
+        let key = |side: Team, id: UnitId| side_key(side, g.unit(id).unwrap());
+        assert_eq!(key(Team::Blue, red), key(Team::Red, blue));
+        assert_ne!(key(Team::Blue, red), key(Team::Red, red));
+        assert_eq!(
+            side_point_key(Team::Blue, p),
+            side_point_key(Team::Red, mirror(p))
+        );
+        let champ = |side: Team, seat: u8| side_key(side, g.champion(Seat(seat)));
+        assert_eq!(champ(Team::Blue, 6), champ(Team::Red, 1));
+        assert_ne!(champ(Team::Blue, 6), champ(Team::Blue, 1));
     }
 
     #[test]

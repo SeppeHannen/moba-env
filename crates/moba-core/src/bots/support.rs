@@ -3,7 +3,9 @@
 //! laner is in mid lane, and it pushes mid instead of farming bot while the laner is
 //! away.
 
-use super::{Ctx, ENGAGE_RADIUS, HEAL_HP, Plan, RANGE_MARGIN, SAFE_RADIUS, ScriptedBot};
+use super::{
+    Ctx, ENGAGE_RADIUS, HEAL_HP, Plan, RANGE_MARGIN, SAFE_RADIUS, ScriptedBot, nearest_spot,
+};
 use crate::map::MAP_SIZE;
 use crate::math::Vec2;
 use crate::observe::AllyView;
@@ -14,7 +16,7 @@ use crate::types::{Lane, Role, Seat, Slot, UnitId};
 const RIVER_BAND: f32 = 1500.0;
 /// Walks over to ward one of its bushes this close and in straight sight, above
 /// `WARD_TRIP_HP` and with no enemy champion near.
-const WARD_TRIP_RADIUS: f32 = 1600.0;
+pub(super) const WARD_TRIP_RADIUS: f32 = 1600.0;
 const WARD_TRIP_HP: f32 = 0.5;
 /// Leaves the choice of fights to the bot laner while it is this close.
 const CARRY_LEASH: f32 = 1500.0;
@@ -72,16 +74,12 @@ fn ward_trip(bot: &ScriptedBot, cx: &Ctx) -> Option<Vec2> {
         return None;
     }
     let spots = bot.ward_spots.as_deref()?;
-    let (_, spot) = spots
+    let open = spots
         .iter()
         .filter(|&&(bush, p)| p.distance(me.pos) <= WARD_TRIP_RADIUS && !cx.warded(bush))
-        .filter(|&&(_, p)| cx.map.grid.line_of_sight(me.pos, p))
-        .min_by(|a, b| {
-            (a.1.distance(me.pos))
-                .total_cmp(&b.1.distance(me.pos))
-                .then(a.0.cmp(&b.0))
-        })?;
-    Some(*spot)
+        .filter(|&&(_, p)| cx.map.grid.line_of_sight(me.pos, p));
+    let &(_, spot) = nearest_spot(cx.team, me.pos, open)?;
+    Some(spot)
 }
 
 /// Mend on the most hurt champion in range, Bulwark on an ally in a fight, Bind on an
