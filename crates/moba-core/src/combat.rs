@@ -1,3 +1,4 @@
+use crate::effects::{self, LineHits};
 use crate::game::Game;
 use crate::math::Vec2;
 use crate::stats::{DamageType, mitigate};
@@ -22,12 +23,39 @@ pub enum ProjectileKind {
         dtype: DamageType,
         on_hit: OnHit,
     },
+    /// Flies straight along `dir` (a unit vector) and strikes the first unit `hits`
+    /// allows that it touches (see `effects::line_contact`); gone once it has flown
+    /// `remaining` more units. Passes over walls.
+    Line {
+        dir: Vec2,
+        remaining: f32,
+        width: f32,
+        hits: LineHits,
+        damage: f32,
+        dtype: DamageType,
+        on_hit: OnHit,
+    },
 }
 
-/// Extra effects applied when an attack or projectile hits.
+/// Extra effects applied when an attack, projectile, zone pulse, or dash hits.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OnHit {
     None,
+    /// Gives the target a status for `secs` seconds, counted from the next tick.
+    Status {
+        kind: StatusKind,
+        secs: f32,
+    },
+}
+
+/// Damage, and its on-hit effect, landing in the combat phase.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Hit {
+    pub source: UnitId,
+    pub target: UnitId,
+    pub damage: f32,
+    pub dtype: DamageType,
+    pub on_hit: OnHit,
 }
 
 /// How a unit delivers its basic attack.
@@ -75,6 +103,7 @@ pub(crate) fn begin_attack(game: &mut Game, attacker: UnitId, target: UnitId) ->
         && t.alive
         && attacker != target
         && !a.is_stunned()
+        && a.dash.is_none()
         && speed > 0.0
         && a.attack.windup_done_at.is_none()
         && now >= a.attack.next_attack_at;
@@ -88,23 +117,34 @@ pub(crate) fn begin_attack(game: &mut Game, attacker: UnitId, target: UnitId) ->
     true
 }
 
-/// Combat phase: projectiles in flight advance and hit, then finished windups land
-/// (melee) or launch a projectile (ranged).
+/// Combat phase: hits queued by dash arrivals, projectiles in flight, and zone
+/// pulses land, then finished windups land (melee) or launch a projectile (ranged).
 ///
-/// Which windups land is decided once, at the start of the phase: every windup
-/// finishing this tick whose attacker can act then. Hits within the phase are
-/// simultaneous, so a unit brought to zero HP this phase still lands its own
-/// windup, and unit id order (Blue before Red) gives no side an edge.
+/// Everything that lands is decided at the start of the phase: every windup
+/// finishing this tick whose attacker can act then, and every unit a projectile or
+/// zone strikes, chosen before any damage of the phase is dealt. Hits within the
+/// phase are simultaneous, so a unit brought to zero HP this phase still lands its
+/// own windup and still stops a line projectile, and unit id order (Blue before
+/// Red) gives no side an edge. Zone heals land before any of the damage.
 pub(crate) fn combat_phase(game: &mut Game) {
     let landing = take_finished_windups(game);
-    advance_projectiles(game);
+    let mut hits = std::mem::take(&mut game.pending_hits);
+    hits.extend(advance_projectiles(game));
+    hits.extend(effects::advance_zones(game));
+    for h in hits {
+        land_hit(game, h.source, h.target, h.damage, h.dtype, &h.on_hit);
+    }
     land_windups(game, landing);
 }
 
-fn advance_projectiles(game: &mut Game) {
+/// Moves every projectile and returns the hits of those that strike this tick;
+/// they are removed, as are line projectiles that have flown their full range and
+/// homing ones whose target died.
+fn advance_projectiles(game: &mut Game) -> Vec<Hit> {
+    let mut hits = Vec::new();
     let mut kept = Vec::with_capacity(game.projectiles.len());
     for mut p in std::mem::take(&mut game.projectiles) {
-        match &p.kind {
+        match &mut p.kind {
             ProjectileKind::Homing {
                 target,
                 damage,
@@ -120,17 +160,50 @@ fn advance_projectiles(game: &mut Game) {
                 };
                 let step = p.speed * DT;
                 if p.pos.distance(pos) <= step + radius {
-                    land_hit(game, p.owner, *target, *damage, *dtype, on_hit);
+                    hits.push(Hit {
+                        source: p.owner,
+                        target: *target,
+                        damage: *damage,
+                        dtype: *dtype,
+                        on_hit: on_hit.clone(),
+                    });
                 } else {
                     p.pos = p.pos.move_towards(pos, step);
                     kept.push(p);
                 }
             }
+            ProjectileKind::Line {
+                dir,
+                remaining,
+                width,
+                hits: stops_on,
+                damage,
+                dtype,
+                on_hit,
+            } => {
+                let step = (p.speed * DT).min(*remaining);
+                let end = p.pos + *dir * step;
+                let struck = effects::line_contact(game, p.team, p.pos, end, *width, *stops_on);
+                if let Some(target) = struck {
+                    hits.push(Hit {
+                        source: p.owner,
+                        target,
+                        damage: *damage,
+                        dtype: *dtype,
+                        on_hit: on_hit.clone(),
+                    });
+                    continue;
+                }
+                *remaining -= step;
+                p.pos = end;
+                if *remaining > 0.0 && step > 0.0 {
+                    kept.push(p);
+                }
+            }
         }
     }
-    // Keep anything launched by on-hit effects.
-    kept.append(&mut game.projectiles);
     game.projectiles = kept;
+    hits
 }
 
 /// A finished windup that lands this tick, captured at the start of the combat phase.
@@ -203,7 +276,8 @@ fn land_windups(game: &mut Game, landing: Vec<Landing>) {
     }
 }
 
-/// A basic attack or projectile reaching its target.
+/// A basic attack, projectile, zone pulse, or dash reaching its target. A status from
+/// `on_hit` counts its duration from the next tick, since this tick's actions are over.
 fn land_hit(
     game: &mut Game,
     owner: UnitId,
@@ -213,8 +287,15 @@ fn land_hit(
     on_hit: &OnHit,
 ) {
     game.apply_damage(target, damage, dtype, Some(owner));
-    match on_hit {
+    match *on_hit {
         OnHit::None => {}
+        OnHit::Status {
+            kind,
+            secs: duration,
+        } => {
+            let expires_at = game.tick + 1 + secs(duration);
+            effects::push_status(game, target, kind, expires_at, Some(owner));
+        }
     }
 }
 

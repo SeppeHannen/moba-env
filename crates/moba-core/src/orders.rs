@@ -1,3 +1,4 @@
+use crate::abilities;
 use crate::game::Game;
 use crate::items::ItemId;
 use crate::map::{CampId, Objective};
@@ -90,14 +91,19 @@ pub enum Reject {
 
 impl Game {
     /// Validates a command for `seat`. Standing orders take effect on the next tick;
-    /// re-issuing the current standing order changes nothing. A seat outside
-    /// `Seat::ALL` is rejected as `InvalidTarget`.
+    /// re-issuing the current standing order changes nothing. A cast is paid for at
+    /// once and resolves at the start of the next tick; a level-up applies at once.
+    /// A seat outside `Seat::ALL` is rejected as `InvalidTarget`.
     pub fn issue(&mut self, seat: Seat, cmd: Command) -> Result<(), Reject> {
         if !Seat::ALL.contains(&seat) {
             return Err(Reject::InvalidTarget);
         }
         match cmd {
             Command::Order(order) => self.set_order(seat, order),
+            Command::Act(Action::Cast { slot, target }) => {
+                abilities::cast(self, seat, slot, target)
+            }
+            Command::Act(Action::LevelUp(slot)) => abilities::level_up(self, seat, slot),
             Command::Act(_) => Err(Reject::NotImplemented),
         }
     }
@@ -209,7 +215,7 @@ mod tests {
             Command::Order(StandingOrder::Retreat),
             Command::Order(StandingOrder::Follow(Seat(1))),
             Command::Act(Action::Recall),
-            Command::Act(Action::LevelUp(Slot::Q)),
+            Command::Act(Action::Heal),
         ];
         for cmd in cmds {
             assert_eq!(g.issue(Seat(0), cmd), Err(Reject::NotImplemented));

@@ -1,4 +1,5 @@
 use crate::champions::ChampionKind;
+use crate::effects::Dash;
 use crate::items::ItemSlot;
 use crate::map::StructureKind;
 use crate::math::Vec2;
@@ -29,6 +30,8 @@ pub struct Unit {
     pub path_goal: Option<Vec2>,
     /// Earliest tick at which a new path may be planned (path-finding is throttled per unit).
     pub repath_at: Tick,
+    /// The dash under way, if any; a dashing unit cannot attack, cast, or follow its order.
+    pub dash: Option<Dash>,
     pub alive: bool,
     /// Indexed by `Team::index()`.
     pub visible_to: [bool; 2],
@@ -279,6 +282,15 @@ impl Unit {
             StatusKind::Slow(f) => acc.max(f),
             _ => acc,
         })
+    }
+
+    /// Champions, minions, and monsters: what abilities can target and hit.
+    /// Structures and wards only take basic attacks.
+    pub fn ability_targetable(&self) -> bool {
+        matches!(
+            self.kind,
+            UnitKind::Champion(_) | UnitKind::Minion(_) | UnitKind::Monster(_)
+        )
     }
 
     /// Edge-to-edge range check.

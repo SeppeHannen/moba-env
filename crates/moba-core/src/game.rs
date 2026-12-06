@@ -1,7 +1,10 @@
+use crate::abilities::PendingCast;
 use crate::balance::Balance;
-use crate::combat::{self, Projectile};
+use crate::champions;
+use crate::combat::{self, Hit, Projectile};
 use crate::controller;
 use crate::economy;
+use crate::effects::{self, Zone};
 use crate::events::Event;
 use crate::hash::StateHasher;
 use crate::map::MapData;
@@ -95,6 +98,7 @@ pub struct Game {
     /// Sorted by ascending id.
     pub units: Vec<Unit>,
     pub projectiles: Vec<Projectile>,
+    pub zones: Vec<Zone>,
     pub events: Vec<(Tick, Event)>,
     pub outcome: Option<Outcome>,
     /// Indexed by `Team::index()`.
@@ -105,6 +109,10 @@ pub struct Game {
     champion_ids: [UnitId; 10],
     /// Lethal hits since the last death phase: (victim, source of the killing blow).
     killing_blows: Vec<(UnitId, Option<UnitId>)>,
+    /// Casts paid for since the last tick, in the order they were issued.
+    pub(crate) casts: Vec<PendingCast>,
+    /// Hits that land in this tick's combat phase (dash arrivals, instant hits of casts).
+    pub(crate) pending_hits: Vec<Hit>,
 }
 
 impl Game {
@@ -118,12 +126,15 @@ impl Game {
             map: MapData::standard(),
             units: Vec::new(),
             projectiles: Vec::new(),
+            zones: Vec::new(),
             events: Vec::new(),
             outcome: None,
             teams: [TeamStats::default(), TeamStats::default()],
             next_id: 0,
             champion_ids: [UnitId(0); 10],
             killing_blows: Vec::new(),
+            casts: Vec::new(),
+            pending_hits: Vec::new(),
         };
         let balance = Arc::clone(&g.config.balance);
         let map = Arc::clone(&g.map);
@@ -202,6 +213,7 @@ impl Game {
             path: Vec::new(),
             path_goal: None,
             repath_at: 0,
+            dash: None,
             alive: true,
             visible_to: [true; 2],
         });
@@ -223,12 +235,13 @@ impl Game {
             .expect("champion units hold champion state")
     }
 
-    /// Advances the match by one tick.
-    /// Does nothing once the match has an outcome.
+    /// Advances the match by one tick: casts issued since the last tick resolve,
+    /// then the phases run. Does nothing once the match has an outcome.
     pub fn tick(&mut self) {
         if self.outcome.is_some() {
             return;
         }
+        champions::resolve_casts(self);
         self.spawn_phase();
         self.status_phase();
         self.ai_phase();
@@ -323,10 +336,11 @@ impl Game {
         structures::tower_phase(self);
     }
 
-    /// Units that can move follow their paths at their move speed.
+    /// Dashes advance, then units that can move follow their paths at their move speed.
     fn movement_phase(&mut self) {
+        effects::advance_dashes(self);
         for u in &mut self.units {
-            if !u.can_act() || u.is_immobile() {
+            if !u.can_act() || u.is_immobile() || u.dash.is_some() {
                 continue;
             }
             let mut budget = u.stats.move_speed * DT;
@@ -357,6 +371,7 @@ impl Game {
             u.hp = 0.0;
             u.path.clear();
             u.path_goal = None;
+            u.dash = None;
             u.attack.cancel(self.tick);
             let sources: Vec<Option<UnitId>> = blows
                 .iter()
@@ -416,6 +431,7 @@ impl Game {
 
     fn cleanup_phase(&mut self) {
         minions::cleanup_phase(self);
+        effects::cleanup_phase(self);
         self.tick += 1;
     }
 

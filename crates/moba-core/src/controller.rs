@@ -14,13 +14,13 @@ pub(crate) const REPATH_TICKS: Tick = 10;
 const CHASE_REPATH_DIST: f32 = 100.0;
 
 /// Runs one tick of a champion's standing order. Champions that cannot act
-/// (dead or at zero HP) and stunned champions do nothing.
+/// (dead or at zero HP), stunned champions, and dashing champions do nothing.
 pub(crate) fn run_champion(game: &mut Game, id: UnitId) {
     let Some(i) = game.index_of(id) else {
         return;
     };
     let u = &game.units[i];
-    if !u.can_act() || u.is_stunned() {
+    if !u.can_act() || u.is_stunned() || u.dash.is_some() {
         return;
     }
     let Some(c) = u.champion() else {
@@ -30,7 +30,7 @@ pub(crate) fn run_champion(game: &mut Game, id: UnitId) {
         // Holds still; attacking enemies that come into range is not implemented yet.
         StandingOrder::Hold => stop(game, i),
         StandingOrder::MoveTo(dest) => move_to(game, i, dest),
-        // The `cast` list is ignored until abilities exist.
+        // The `cast` list is not carried out yet (Task 13).
         StandingOrder::AttackUnit { target, .. } => attack_unit(game, i, target),
         // `issue` rejects the other orders until their behaviour exists.
         _ => {}

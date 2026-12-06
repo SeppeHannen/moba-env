@@ -1,5 +1,7 @@
 //! Every tunable number in the game. Game code reads these through `Game::balance()`.
 
+use crate::abilities::{AbilityDef, AbilityEffect, Targeting};
+use crate::champions::vesper::{ArcBolt, GravityWell, Starfall};
 use crate::champions::{ChampionDef, ChampionKind};
 use crate::map::StructureKind;
 use crate::stats::Stats;
@@ -295,19 +297,21 @@ fn hp_only(max_hp: f32) -> Stats {
 /// Spec section 6.7 base stats. Mana (except Vesper's), regeneration, and
 /// growth are the builder's starting values, to be tuned by simulation.
 fn default_champions() -> [ChampionDef; 5] {
-    let melee = |base: Stats, growth: Stats| ChampionDef {
+    let melee = |base: Stats, growth: Stats, abilities| ChampionDef {
         base,
         growth,
         ranged: false,
         projectile_speed: 0.0,
         windup_frac: 0.25,
+        abilities,
     };
-    let ranged = |base: Stats, growth: Stats| ChampionDef {
+    let ranged = |base: Stats, growth: Stats, abilities| ChampionDef {
         base,
         growth,
         ranged: true,
         projectile_speed: 2000.0,
         windup_frac: 0.25,
+        abilities,
     };
     [
         // Gravel
@@ -336,6 +340,7 @@ fn default_champions() -> [ChampionDef; 5] {
                 attack_speed: 0.015,
                 ..Stats::default()
             },
+            gravel_abilities(),
         ),
         // Thorn
         melee(
@@ -363,6 +368,7 @@ fn default_champions() -> [ChampionDef; 5] {
                 attack_speed: 0.016,
                 ..Stats::default()
             },
+            thorn_abilities(),
         ),
         // Vesper
         ranged(
@@ -390,6 +396,7 @@ fn default_champions() -> [ChampionDef; 5] {
                 attack_speed: 0.01,
                 ..Stats::default()
             },
+            vesper_abilities(),
         ),
         // Quill
         ranged(
@@ -417,6 +424,7 @@ fn default_champions() -> [ChampionDef; 5] {
                 attack_speed: 0.02,
                 ..Stats::default()
             },
+            quill_abilities(),
         ),
         // Mender
         ranged(
@@ -444,7 +452,114 @@ fn default_champions() -> [ChampionDef; 5] {
                 attack_speed: 0.01,
                 ..Stats::default()
             },
+            mender_abilities(),
         ),
+    ]
+}
+
+/// Spec section 6.7 Vesper kit. Per-rank numbers are the builder's starting values,
+/// to be tuned by simulation.
+fn vesper_abilities() -> [AbilityDef; 4] {
+    [
+        AbilityDef {
+            name: "Arc Bolt",
+            targeting: Targeting::Point,
+            range: 1000.0,
+            cooldown: [6.0, 5.5, 5.0, 4.5, 4.0],
+            mana: [50.0, 55.0, 60.0, 65.0, 70.0],
+            effect: AbilityEffect::ArcBolt(ArcBolt {
+                damage: [80.0, 115.0, 150.0, 185.0, 220.0],
+                ap_ratio: 0.6,
+                speed: 1600.0,
+                width: 70.0,
+            }),
+        },
+        AbilityDef {
+            name: "Gravity Well",
+            targeting: Targeting::Point,
+            range: 850.0,
+            cooldown: [14.0, 13.0, 12.0, 11.0, 10.0],
+            mana: [70.0, 75.0, 80.0, 85.0, 90.0],
+            effect: AbilityEffect::GravityWell(GravityWell {
+                damage: [70.0, 110.0, 150.0, 190.0, 230.0],
+                ap_ratio: 0.5,
+                radius: 225.0,
+                delay_secs: 0.75,
+                stun_secs: 1.0,
+            }),
+        },
+        AbilityDef {
+            name: "Blink",
+            targeting: Targeting::Point,
+            range: 400.0,
+            cooldown: [18.0, 16.5, 15.0, 13.5, 12.0],
+            mana: [60.0; 5],
+            effect: AbilityEffect::Blink,
+        },
+        AbilityDef {
+            name: "Starfall",
+            targeting: Targeting::Point,
+            range: 900.0,
+            cooldown: [100.0, 85.0, 70.0, 0.0, 0.0],
+            mana: [100.0, 100.0, 100.0, 0.0, 0.0],
+            effect: AbilityEffect::Starfall(Starfall {
+                damage: [300.0, 450.0, 600.0],
+                ap_ratio: 0.9,
+                radius: 350.0,
+                duration_secs: 2.0,
+                pulses: 4,
+            }),
+        },
+    ]
+}
+
+/// An ability whose kit is not built yet: its spec name, targeting, and range, with
+/// no cost or cooldown. Task 9 replaces these.
+fn unbuilt(name: &'static str, targeting: Targeting, range: f32) -> AbilityDef {
+    AbilityDef {
+        name,
+        targeting,
+        range,
+        cooldown: [0.0; 5],
+        mana: [0.0; 5],
+        effect: AbilityEffect::Unimplemented,
+    }
+}
+
+fn gravel_abilities() -> [AbilityDef; 4] {
+    [
+        unbuilt("Shatter Strike", Targeting::SelfCast, 0.0),
+        unbuilt("Stone Skin", Targeting::SelfCast, 0.0),
+        unbuilt("Charge", Targeting::Point, 450.0),
+        unbuilt("Landslide", Targeting::SelfCast, 0.0),
+    ]
+}
+
+fn thorn_abilities() -> [AbilityDef; 4] {
+    [
+        unbuilt("Lunge", Targeting::EnemyUnit, 500.0),
+        unbuilt("Bramble", Targeting::SelfCast, 0.0),
+        unbuilt("Hamstring", Targeting::EnemyUnit, 300.0),
+        // Hunt targets enemy champions only; Task 9 adds that targeting.
+        unbuilt("Hunt", Targeting::EnemyUnit, 900.0),
+    ]
+}
+
+fn quill_abilities() -> [AbilityDef; 4] {
+    [
+        unbuilt("Volley", Targeting::Point, 600.0),
+        unbuilt("Focus", Targeting::SelfCast, 0.0),
+        unbuilt("Tumble", Targeting::Point, 300.0),
+        unbuilt("Longshot", Targeting::Point, 3000.0),
+    ]
+}
+
+fn mender_abilities() -> [AbilityDef; 4] {
+    [
+        unbuilt("Bind", Targeting::Point, 900.0),
+        unbuilt("Mend", Targeting::AllyChampion, 700.0),
+        unbuilt("Bulwark", Targeting::AllyChampion, 700.0),
+        unbuilt("Sanctuary", Targeting::Point, 700.0),
     ]
 }
 
