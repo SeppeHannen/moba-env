@@ -1759,8 +1759,16 @@ mod tests {
     #[test]
     fn farm_avoids_enemy_tower_without_minion_cover() {
         // Red's bot waves are taken away as they spawn, so Blue's waves walk into Red's
-        // bot outer tower and die there, again and again.
-        let mut g = waves_only();
+        // bot outer tower and die there, again and again; the tower is made too sturdy
+        // for them to bring down.
+        let mut b = crate::balance::Balance::default();
+        b.structures.tower.max_hp = 1e6;
+        let mut g = Game::new(GameConfig {
+            spawn_jungle: false,
+            spawn_objectives: false,
+            balance: Arc::new(b),
+            ..GameConfig::default()
+        });
         let quill = Seat(3);
         let me = g.champion_id(quill);
         let tower = structure_id(
