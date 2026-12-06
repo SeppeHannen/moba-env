@@ -9,6 +9,7 @@ use crate::champions::vesper::{ArcBolt, GravityWell, Starfall};
 use crate::champions::{ChampionDef, ChampionKind};
 use crate::map::StructureKind;
 use crate::stats::Stats;
+use crate::unit::MonsterKind;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Balance {
@@ -21,6 +22,7 @@ pub struct Balance {
     pub economy: EconomyBalance,
     pub minions: MinionBalance,
     pub summoners: SummonerBalance,
+    pub jungle: JungleBalance,
 }
 
 impl Balance {
@@ -58,6 +60,16 @@ impl CombatBalance {
             StructureKind::Tower { .. } | StructureKind::CoreTower { .. } => self.tower_radius,
             StructureKind::Barracks { .. } => self.barracks_radius,
             StructureKind::Core => self.core_radius,
+        }
+    }
+
+    pub fn monster_radius(&self, kind: MonsterKind) -> f32 {
+        match kind {
+            MonsterKind::HasteGuardian | MonsterKind::FuryGuardian => self.buff_monster_radius,
+            MonsterKind::Ember | MonsterKind::Titan => self.epic_monster_radius,
+            MonsterKind::Bat | MonsterKind::Golem | MonsterKind::Boar | MonsterKind::Lizard => {
+                self.small_monster_radius
+            }
         }
     }
 }
@@ -280,6 +292,124 @@ impl Default for SummonerBalance {
     }
 }
 
+/// One kind of monster: its stats (attack range and speed included) and what killing
+/// it pays. Small and buff monsters pay the credited killer; Ember and Titan pay every
+/// member of the killer's team.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MonsterDef {
+    pub stats: Stats,
+    pub gold: f32,
+    pub xp: f32,
+}
+
+/// Jungle camps, camp buffs, and the epic objectives (spec sections 6.5, 6.6, and 6.9).
+/// Monster stats are the builder's starting values: small camps soloable by Thorn at
+/// level 1, buff camps by Thorn with Smite, Ember by about three champions before
+/// 10:00, Titan by about four at 20:00.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JungleBalance {
+    pub camp_first_spawn_secs: f32,
+    /// Counted from the death of the camp's last monster.
+    pub small_camp_respawn_secs: f32,
+    pub buff_camp_respawn_secs: f32,
+    pub ember_first_spawn_secs: f32,
+    /// Counted from Ember's death.
+    pub ember_respawn_secs: f32,
+    pub titan_first_spawn_secs: f32,
+    pub titan_respawn_secs: f32,
+    /// A monster farther than this from home leashes, and drops a target farther than
+    /// this from its home.
+    pub leash_range: f32,
+    /// Basic-attack windup as a fraction of the attack period.
+    pub windup_frac: f32,
+    /// Indexed by `MonsterKind::index()`.
+    pub monsters: [MonsterDef; 8],
+    /// Duration of the Haste and Fury buffs.
+    pub camp_buff_secs: f32,
+    pub haste_ability_haste: f32,
+    pub haste_mana_regen_pct: f32,
+    /// True damage per second of the burn Fury-buffed attacks give.
+    pub fury_burn_dps: f32,
+    /// Duration of that burn and of the slow.
+    pub fury_effect_secs: f32,
+    /// Move speed reduction as a fraction.
+    pub fury_slow: f32,
+    pub ember_max_stacks: u8,
+    /// Added to `damage_dealt_pct` of every champion of the team per stack.
+    pub ember_damage_per_stack: f32,
+    pub titan_blessing_secs: f32,
+    pub titan_ad: f32,
+    pub titan_ap: f32,
+    /// Multiplier on recall time under the blessing.
+    pub titan_recall_factor: f32,
+    /// Allied minions this close (edge to edge) to a blessed champion are strengthened.
+    pub titan_aura_range: f32,
+    pub titan_minion_damage_dealt_pct: f32,
+    pub titan_minion_damage_taken_pct: f32,
+}
+
+impl Default for JungleBalance {
+    fn default() -> JungleBalance {
+        let monster = |max_hp, ad, attack_speed, armor, mr, move_speed, gold, xp| MonsterDef {
+            stats: Stats {
+                max_hp,
+                ad,
+                attack_speed,
+                armor,
+                mr,
+                attack_range: 125.0,
+                move_speed,
+                ..Stats::default()
+            },
+            gold,
+            xp,
+        };
+        JungleBalance {
+            camp_first_spawn_secs: 75.0,
+            small_camp_respawn_secs: 135.0,
+            buff_camp_respawn_secs: 300.0,
+            ember_first_spawn_secs: 300.0,
+            ember_respawn_secs: 300.0,
+            titan_first_spawn_secs: 1200.0,
+            titan_respawn_secs: 360.0,
+            leash_range: 700.0,
+            windup_frac: 0.25,
+            // HasteGuardian, FuryGuardian, Bat, Golem, Boar, Lizard, Ember, Titan.
+            monsters: [
+                monster(1300.0, 38.0, 0.65, 12.0, 12.0, 330.0, 90.0, 150.0),
+                monster(1300.0, 38.0, 0.65, 12.0, 12.0, 330.0, 90.0, 150.0),
+                monster(300.0, 9.0, 0.7, 0.0, 0.0, 330.0, 15.0, 20.0),
+                monster(800.0, 30.0, 0.67, 10.0, 10.0, 330.0, 25.0, 40.0),
+                monster(400.0, 11.0, 0.67, 5.0, 5.0, 330.0, 20.0, 30.0),
+                monster(550.0, 16.0, 0.7, 5.0, 5.0, 330.0, 25.0, 35.0),
+                monster(4500.0, 120.0, 0.6, 40.0, 40.0, 330.0, 50.0, 200.0),
+                monster(12000.0, 250.0, 0.6, 60.0, 60.0, 330.0, 300.0, 400.0),
+            ],
+            camp_buff_secs: 120.0,
+            haste_ability_haste: 20.0,
+            haste_mana_regen_pct: 0.5,
+            fury_burn_dps: 12.0,
+            fury_effect_secs: 3.0,
+            fury_slow: 0.1,
+            ember_max_stacks: 4,
+            ember_damage_per_stack: 0.05,
+            titan_blessing_secs: 180.0,
+            titan_ad: 30.0,
+            titan_ap: 45.0,
+            titan_recall_factor: 0.5,
+            titan_aura_range: 900.0,
+            titan_minion_damage_dealt_pct: 0.5,
+            titan_minion_damage_taken_pct: -0.4,
+        }
+    }
+}
+
+impl JungleBalance {
+    pub fn monster(&self, kind: MonsterKind) -> &MonsterDef {
+        &self.monsters[kind.index()]
+    }
+}
+
 impl Default for Balance {
     fn default() -> Balance {
         Balance {
@@ -319,6 +449,7 @@ impl Default for Balance {
             economy: EconomyBalance::default(),
             minions: MinionBalance::default(),
             summoners: SummonerBalance::default(),
+            jungle: JungleBalance::default(),
         }
     }
 }

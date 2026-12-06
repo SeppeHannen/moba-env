@@ -7,6 +7,7 @@ use crate::economy;
 use crate::effects::{self, Zone};
 use crate::events::Event;
 use crate::hash::StateHasher;
+use crate::jungle::{self, JungleState};
 use crate::map::MapData;
 use crate::math::Vec2;
 use crate::minions;
@@ -103,6 +104,8 @@ pub struct Game {
     pub outcome: Option<Outcome>,
     /// Indexed by `Team::index()`.
     pub teams: [TeamStats; 2],
+    /// Camp and epic objective spawn timers.
+    pub jungle: JungleState,
     pub rng: Rng,
     next_id: u32,
     /// Indexed by seat.
@@ -121,11 +124,13 @@ impl Game {
     /// A new match on the standard map: the 30 structures, then the 10 champions
     /// in their fountains, in seat order.
     pub fn new(config: GameConfig) -> Game {
+        let map = MapData::standard();
         let mut g = Game {
             tick: 0,
             rng: Rng::new(config.seed),
+            jungle: JungleState::new(&config, map.camps.len()),
             config,
-            map: MapData::standard(),
+            map,
             units: Vec::new(),
             projectiles: Vec::new(),
             zones: Vec::new(),
@@ -288,11 +293,13 @@ impl Game {
         h.finish()
     }
 
-    /// Minion waves, passive income, champion respawns, and barracks respawns; camps and objectives do not spawn yet.
+    /// Minion waves, passive income, champion respawns, barracks respawns, camps, and
+    /// epic objectives.
     fn spawn_phase(&mut self) {
         minions::spawn_phase(self);
         economy::spawn_phase(self);
         structures::spawn_phase(self);
+        jungle::spawn_phase(self);
     }
 
     /// Expires statuses, applies burns and regeneration, and recomputes effective stats.
@@ -330,13 +337,15 @@ impl Game {
         structures::fountain_phase(self);
     }
 
-    /// Champions carry out their standing orders; minions and towers pick targets and act.
+    /// Champions carry out their standing orders; minions, towers, and monsters pick
+    /// targets and act.
     fn ai_phase(&mut self) {
         for seat in Seat::ALL {
             controller::run_champion(self, self.champion_id(seat));
         }
         minions::minion_phase(self);
         structures::tower_phase(self);
+        jungle::monster_phase(self);
     }
 
     /// Dashes advance, then units that can move follow their paths at their move speed.
@@ -361,8 +370,8 @@ impl Game {
     }
 
     /// Units at zero HP die, all at once so that rewards do not depend on id order;
-    /// then gold, experience, and respawn timers are settled and champion and
-    /// structure deaths are recorded as events.
+    /// then gold, experience, buffs, and respawn timers are settled and champion,
+    /// structure, and epic objective deaths are recorded as events.
     fn death_phase(&mut self) {
         let blows = std::mem::take(&mut self.killing_blows);
         let mut dead = Vec::new();
@@ -416,9 +425,13 @@ impl Game {
                     Some(Event::StructureDestroyed { team, kind, by })
                 }
                 (UnitKind::Minion(_), _) => {
-                    let credited = minions::credit_kill(self, id, &sources);
+                    let credited = economy::credit_kill(self, id, &sources);
                     economy::minion_died(self, id, credited);
                     None
+                }
+                (UnitKind::Monster(_), _) => {
+                    let credited = economy::credit_kill(self, id, &sources);
+                    jungle::monster_died(self, id, credited)
                 }
                 _ => None,
             };
@@ -434,6 +447,7 @@ impl Game {
 
     fn cleanup_phase(&mut self) {
         minions::cleanup_phase(self);
+        jungle::cleanup_phase(self);
         effects::cleanup_phase(self);
         self.tick += 1;
     }

@@ -6,7 +6,7 @@ use crate::math::Vec2;
 use crate::orders::{Action, CastTarget, Command, Reject};
 use crate::stats::Stats;
 use crate::types::{DT, Lane, Seat, Slot, Team, Tick, UnitId, secs};
-use crate::unit::{MinionKind, MinionState, MonsterState, UnitKind};
+use crate::unit::{MinionKind, MinionState, MonsterKind, MonsterState, UnitKind};
 
 /// Radius of walkable, bush-free ground around every `open_point`.
 const OPEN_RADIUS: f32 = 450.0;
@@ -55,14 +55,14 @@ pub fn spawn_minion(
     )
 }
 
-/// A stationary neutral monster with only HP.
+/// A stationary neutral monster with only HP (no attack, no move speed), at home at `pos`.
 pub fn spawn_monster(g: &mut Game, pos: Vec2, hp: f32) -> UnitId {
     let radius = g.balance().combat.small_monster_radius;
     let base = Stats {
         max_hp: hp,
         ..Stats::default()
     };
-    let monster = UnitKind::Monster(MonsterState::default());
+    let monster = UnitKind::Monster(MonsterState::new(MonsterKind::Golem, None, pos));
     g.spawn_unit(None, monster, pos, radius, base)
 }
 

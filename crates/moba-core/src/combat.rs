@@ -1,5 +1,6 @@
 use crate::effects::{self, LineHits};
 use crate::game::Game;
+use crate::jungle;
 use crate::math::Vec2;
 use crate::stats::{DamageType, mitigate};
 use crate::types::{DT, Team, UnitId, secs};
@@ -52,6 +53,8 @@ pub enum OnHit {
         base: f32,
         champion_or_monster: f32,
     },
+    /// Gives the target each status for its seconds, timed like `Status`.
+    Statuses(Vec<(StatusKind, f32)>),
 }
 
 /// Damage, and its on-hit effect, landing in the combat phase.
@@ -89,6 +92,10 @@ fn attack_profile(game: &Game, u: &Unit) -> Option<AttackProfile> {
                     .then_some(game.balance().combat.minion_projectile_speed),
             })
         }
+        UnitKind::Monster(_) => Some(AttackProfile {
+            windup_frac: game.balance().jungle.windup_frac,
+            projectile_speed: None,
+        }),
         _ => None,
     }
 }
@@ -230,7 +237,8 @@ struct Landing {
 }
 
 /// Clears every windup that finishes this tick and returns those whose attacker can
-/// act, each using up its attacker's `EmpoweredAttack` (the strongest, if several).
+/// act, each using up its attacker's `EmpoweredAttack` (the strongest, if several)
+/// and carrying the burn and slow of a Fury buff.
 fn take_finished_windups(game: &mut Game) -> Vec<Landing> {
     let now = game.tick;
     let mut landing = Vec::new();
@@ -245,7 +253,7 @@ fn take_finished_windups(game: &mut Game) -> Vec<Landing> {
             continue;
         }
         if u.can_act() {
-            let (bonus, on_hit) = empowerment(u);
+            let (bonus, on_hit) = attack_effects(u);
             landing.push(Landing {
                 attacker: u.id,
                 target,
@@ -262,6 +270,31 @@ fn take_finished_windups(game: &mut Game) -> Vec<Landing> {
         game.units[i].attack.windup_done_at = None;
     }
     landing
+}
+
+/// The bonus damage and on-hit effect of `u`'s basic attack: those of its
+/// `EmpoweredAttack` (see `empowerment`), plus the burn and slow of a `FuryBuff`.
+fn attack_effects(u: &Unit) -> (f32, OnHit) {
+    let (bonus, empowered) = empowerment(u);
+    let fury = u.statuses.iter().find_map(|s| match s.kind {
+        StatusKind::FuryBuff {
+            burn_dps,
+            slow,
+            secs,
+        } => Some((burn_dps, slow, secs)),
+        _ => None,
+    });
+    let Some((dps, slow, secs)) = fury else {
+        return (bonus, empowered);
+    };
+    let mut statuses = vec![
+        (StatusKind::Burn { dps }, secs),
+        (StatusKind::Slow(slow), secs),
+    ];
+    if let OnHit::Status { kind, secs } = empowered {
+        statuses.push((kind, secs));
+    }
+    (bonus, OnHit::Statuses(statuses))
 }
 
 /// The bonus damage and on-hit effect of `u`'s strongest `EmpoweredAttack`, if any.
@@ -343,26 +376,27 @@ fn heal_source(game: &mut Game, hit: &Hit) {
 /// `on_hit` counts its duration from the next tick, since this tick's actions are over.
 fn land_hit(game: &mut Game, hit: &Hit) {
     game.apply_damage(hit.target, hit.damage, hit.dtype, Some(hit.source));
-    match hit.on_hit {
-        OnHit::None | OnHit::HealSource { .. } => {}
-        OnHit::Status {
-            kind,
-            secs: duration,
-        } => {
-            let expires_at = game.tick + 1 + secs(duration);
-            effects::push_status(game, hit.target, kind, expires_at, Some(hit.source));
-        }
+    let statuses = match &hit.on_hit {
+        OnHit::None | OnHit::HealSource { .. } => &[][..],
+        OnHit::Status { kind, secs } => &[(*kind, *secs)][..],
+        OnHit::Statuses(list) => &list[..],
+    };
+    for &(kind, duration) in statuses {
+        let expires_at = game.tick + 1 + secs(duration);
+        effects::push_status(game, hit.target, kind, expires_at, Some(hit.source));
     }
 }
 
 impl Game {
     /// Deals damage and returns the HP lost. The amount is scaled by the source's
-    /// `damage_dealt_pct` and the target's `damage_taken_pct`, then mitigated by armor
-    /// or magic resist, then absorbed by shields (soonest-expiring first) before
-    /// reaching HP.
+    /// `damage_dealt_pct` and the target's `damage_taken_pct` (epic objective bonuses
+    /// included, see `jungle::objective_mods`), then mitigated by armor or magic
+    /// resist, then absorbed by shields (soonest-expiring first) before reaching HP.
     /// Damage between enemy champions updates assist and aggro tracking and the
-    /// source's damage log. A unit at zero HP that the death phase has not yet
+    /// source's damage log; a champion damaging a monster makes it and its campmates
+    /// ready to fight back. A unit at zero HP that the death phase has not yet
     /// processed loses no more HP, but champion hits on it still register for credit.
+    /// Invulnerable structures and resetting monsters take nothing.
     pub(crate) fn apply_damage(
         &mut self,
         target: UnitId,
@@ -374,12 +408,14 @@ impl Game {
             return 0.0;
         };
         let t = &self.units[ti];
-        if !t.alive || !crate::structures::can_be_damaged(self, t) {
+        if !t.alive || !crate::structures::can_be_damaged(self, t) || jungle::is_invulnerable(t) {
             return 0.0;
         }
         let src = source.and_then(|s| self.unit(s));
-        let dealt_pct = src.map_or(0.0, |s| s.mods().damage_dealt_pct);
-        let taken_pct = t.mods().damage_taken_pct;
+        let dealt_pct = src.map_or(0.0, |s| {
+            (s.mods() + jungle::objective_mods(self, s)).damage_dealt_pct
+        });
+        let taken_pct = (t.mods() + jungle::objective_mods(self, t)).damage_taken_pct;
         let scaled = amount.max(0.0) * (1.0 + dealt_pct).max(0.0) * (1.0 + taken_pct).max(0.0);
         let damage = mitigate(scaled, kind, t.stats.armor, t.stats.mr);
         // The source champion's seat when an enemy champion is hit.
@@ -430,6 +466,11 @@ impl Game {
                 c.log.damage_to_champions += dealt;
             }
         }
+        if let Some(source) = source
+            && damage > 0.0
+        {
+            jungle::record_attacker(self, target, source);
+        }
         if self.units[ti].hp <= 0.0 {
             // Recorded for every hit that lands at zero HP, so same-tick hits all count.
             self.record_killing_blow(target, source);
@@ -458,7 +499,7 @@ mod tests {
     use crate::stats::{StatMods, Stats};
     use crate::testkit::*;
     use crate::types::{DT, Seat, Team, secs};
-    use crate::unit::{MonsterState, Status, StatusKind};
+    use crate::unit::{MonsterKind, MonsterState, Status, StatusKind};
 
     fn windup_ticks(g: &Game, kind: ChampionKind) -> u32 {
         let def = g.balance().champion(kind);
@@ -628,8 +669,9 @@ mod tests {
             max_hp: 1000.0,
             ..Stats::default()
         };
-        let monster = UnitKind::Monster(MonsterState::default());
-        g.spawn_unit(None, monster, c + Vec2::new(0.0, 100.0), 40.0, base);
+        let at = c + Vec2::new(0.0, 100.0);
+        let monster = UnitKind::Monster(MonsterState::new(MonsterKind::Golem, None, at));
+        g.spawn_unit(None, monster, at, 40.0, base);
         // Out of reach: not hit, so no heal for it.
         spawn_dummy(&mut g, Some(Team::Red), c + Vec2::new(0.0, -400.0), 1000.0);
         // On 50 HP and about to take 100 in the same combat phase as the heals.

@@ -65,6 +65,7 @@ pub struct StatMods {
     pub flat: Stats,
     pub attack_speed_pct: f32,
     pub move_speed_pct: f32,
+    pub mana_regen_pct: f32,
     pub damage_dealt_pct: f32,
     pub damage_taken_pct: f32,
 }
@@ -76,6 +77,7 @@ impl Add for StatMods {
             flat: self.flat + o.flat,
             attack_speed_pct: self.attack_speed_pct + o.attack_speed_pct,
             move_speed_pct: self.move_speed_pct + o.move_speed_pct,
+            mana_regen_pct: self.mana_regen_pct + o.mana_regen_pct,
             damage_dealt_pct: self.damage_dealt_pct + o.damage_dealt_pct,
             damage_taken_pct: self.damage_taken_pct + o.damage_taken_pct,
         }
@@ -107,7 +109,8 @@ pub fn hasted_cooldown(base_secs: f32, haste: f32) -> f32 {
 
 /// Effective stats from base stats, summed modifiers, and the strongest slow
 /// (a fraction in `[0, 1]`). Move speed has a floor for units that can move at all
-/// (base plus flat above zero) and is zero otherwise; attack speed has a cap.
+/// (base plus flat above zero) and is zero otherwise; attack speed has a cap; mana
+/// regeneration scales with `mana_regen_pct`.
 pub fn effective_stats(b: &CombatBalance, base: &Stats, mods: &StatMods, slow: f32) -> Stats {
     let mut s = *base + mods.flat;
     let slow = slow.clamp(0.0, 1.0);
@@ -118,6 +121,7 @@ pub fn effective_stats(b: &CombatBalance, base: &Stats, mods: &StatMods, slow: f
     };
     s.attack_speed =
         (s.attack_speed * (1.0 + mods.attack_speed_pct)).clamp(0.0, b.max_attack_speed);
+    s.mana_regen *= (1.0 + mods.mana_regen_pct).max(0.0);
     s
 }
 

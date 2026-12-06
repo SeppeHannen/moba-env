@@ -4,7 +4,7 @@ use crate::balance::EconomyBalance;
 use crate::game::{Game, spawn_point};
 use crate::stats::effective_stats;
 use crate::types::{Seat, Tick, UnitId, secs};
-use crate::unit::{AttackState, MinionKind, Unit, UnitKind};
+use crate::unit::{AttackState, MinionKind, MonsterKind, Unit, UnitKind};
 
 /// Champions stop leveling here (a fixed rule of the game).
 pub const MAX_LEVEL: u8 = 18;
@@ -215,6 +215,59 @@ pub(crate) fn champion_died(
     c.last_damaged_by = [None; 10];
     c.damage_log.clear();
     (killer, assisters)
+}
+
+/// The unit credited with killing a minion or monster `victim`, from the sources of
+/// every lethal hit this tick. Champions not on the victim's team compete (every
+/// champion, for a neutral monster; hits from anything else do not); when several
+/// did, the seeded `Rng` picks one so that neither side is favored.
+pub(crate) fn credit_kill(
+    game: &mut Game,
+    victim: UnitId,
+    sources: &[Option<UnitId>],
+) -> Option<UnitId> {
+    let team = game.unit(victim).and_then(|u| u.team);
+    let mut champions: Vec<(Seat, UnitId)> = sources
+        .iter()
+        .flatten()
+        .filter_map(|&id| {
+            let u = game.unit(id)?;
+            (u.team != team).then_some(u.seat()?).map(|seat| (seat, id))
+        })
+        .collect();
+    champions.sort();
+    champions.dedup();
+    match champions.len() {
+        0 => sources.first().copied().flatten(),
+        1 => Some(champions[0].1),
+        n => Some(champions[game.rng.range_u32(0, n as u32) as usize].1),
+    }
+}
+
+/// Settles the gold and experience of a monster's death. The credited champion gets
+/// them for a camp monster; for Ember and Titan every member of its team does, dead
+/// or alive (spec section 6.9).
+pub(crate) fn monster_died(game: &mut Game, kind: MonsterKind, killer: Option<Seat>) {
+    let Some(killer) = killer else { return };
+    let def = game.balance().jungle.monster(kind);
+    let (gold, xp) = (def.gold, def.xp);
+    let earners: Vec<Seat> = match kind.objective() {
+        Some(_) => Seat::ALL
+            .into_iter()
+            .filter(|s| s.team() == killer.team())
+            .collect(),
+        None => vec![killer],
+    };
+    for seat in earners {
+        grant_gold(game, seat, gold);
+        grant_xp(game, seat, xp);
+    }
+    if let Some(c) = game
+        .unit_mut(game.champion_id(killer))
+        .and_then(Unit::champion_mut)
+    {
+        c.log.monster_kills += 1;
+    }
 }
 
 /// Settles the death of a minion: last-hit gold to a champion who landed the killing

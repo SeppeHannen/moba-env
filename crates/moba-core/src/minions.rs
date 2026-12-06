@@ -7,7 +7,7 @@ use crate::game::Game;
 use crate::map::StructureKind;
 use crate::math::Vec2;
 use crate::stats::Stats;
-use crate::types::{Lane, Seat, TICKS_PER_SEC, Team, UnitId, secs};
+use crate::types::{Lane, TICKS_PER_SEC, Team, UnitId, secs};
 use crate::unit::{MinionKind, MinionState, Unit, UnitKind};
 use std::sync::Arc;
 
@@ -115,32 +115,6 @@ pub(crate) fn spawn_phase(game: &mut Game) {
 pub(crate) fn cleanup_phase(game: &mut Game) {
     game.units
         .retain(|u| u.alive || !matches!(u.kind, UnitKind::Minion(_)));
-}
-
-/// The champion credited with killing `victim`, from the sources of every lethal hit
-/// this tick. Champions of the other team compete (hits from anything else do not);
-/// when several did, the seeded `Rng` picks one so that neither side is favored.
-pub(crate) fn credit_kill(
-    game: &mut Game,
-    victim: UnitId,
-    sources: &[Option<UnitId>],
-) -> Option<UnitId> {
-    let team = game.unit(victim).and_then(|u| u.team);
-    let mut champions: Vec<(Seat, UnitId)> = sources
-        .iter()
-        .flatten()
-        .filter_map(|&id| {
-            let u = game.unit(id)?;
-            (u.team != team).then_some(u.seat()?).map(|seat| (seat, id))
-        })
-        .collect();
-    champions.sort();
-    champions.dedup();
-    match champions.len() {
-        0 => sources.first().copied().flatten(),
-        1 => Some(champions[0].1),
-        n => Some(champions[game.rng.range_u32(0, n as u32) as usize].1),
-    }
 }
 
 /// How urgently a minion wants a target; lower is better. Spec section 6.4 order.

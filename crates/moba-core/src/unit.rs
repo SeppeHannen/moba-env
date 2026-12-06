@@ -1,7 +1,7 @@
 use crate::champions::ChampionKind;
 use crate::effects::Dash;
 use crate::items::ItemSlot;
-use crate::map::StructureKind;
+use crate::map::{CampId, CampKind, Objective, StructureKind};
 use crate::math::Vec2;
 use crate::orders::StandingOrder;
 use crate::stats::{StatMods, Stats};
@@ -175,9 +175,93 @@ impl MinionState {
     }
 }
 
-/// Filled by Task 10.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct MonsterState {}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MonsterKind {
+    HasteGuardian,
+    FuryGuardian,
+    Bat,
+    Golem,
+    Boar,
+    Lizard,
+    Ember,
+    Titan,
+}
+
+impl MonsterKind {
+    pub const ALL: [MonsterKind; 8] = [
+        MonsterKind::HasteGuardian,
+        MonsterKind::FuryGuardian,
+        MonsterKind::Bat,
+        MonsterKind::Golem,
+        MonsterKind::Boar,
+        MonsterKind::Lizard,
+        MonsterKind::Ember,
+        MonsterKind::Titan,
+    ];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The monster every member of a camp of `kind` is.
+    pub fn for_camp(kind: CampKind) -> MonsterKind {
+        match kind {
+            CampKind::Haste => MonsterKind::HasteGuardian,
+            CampKind::Fury => MonsterKind::FuryGuardian,
+            CampKind::Bats => MonsterKind::Bat,
+            CampKind::Golem => MonsterKind::Golem,
+            CampKind::Boars => MonsterKind::Boar,
+            CampKind::Lizards => MonsterKind::Lizard,
+        }
+    }
+
+    pub fn for_objective(o: Objective) -> MonsterKind {
+        match o {
+            Objective::Ember => MonsterKind::Ember,
+            Objective::Titan => MonsterKind::Titan,
+        }
+    }
+
+    /// The epic objective this monster is, if any.
+    pub fn objective(self) -> Option<Objective> {
+        match self {
+            MonsterKind::Ember => Some(Objective::Ember),
+            MonsterKind::Titan => Some(Objective::Titan),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MonsterState {
+    pub kind: MonsterKind,
+    /// `None` for the epic objectives.
+    pub camp: Option<CampId>,
+    /// Where it spawned; it leashes and resets relative to this point.
+    pub home: Vec2,
+    /// The champion it is fighting.
+    pub leash_target: Option<UnitId>,
+    /// Champions that damaged it (or a campmate) since it last reset, in ascending id
+    /// order: the ones it may turn on when it has no target.
+    pub attackers: Vec<UnitId>,
+    /// Walking home after a leash: invulnerable, unaffected by statuses, and restored
+    /// to full HP on arrival.
+    pub resetting: bool,
+}
+
+impl MonsterState {
+    /// An idle monster standing at `home`.
+    pub fn new(kind: MonsterKind, camp: Option<CampId>, home: Vec2) -> MonsterState {
+        MonsterState {
+            kind,
+            camp,
+            home,
+            leash_target: None,
+            attackers: Vec::new(),
+            resetting: false,
+        }
+    }
+}
 
 /// Filled by Task 12.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -207,6 +291,19 @@ pub enum StatusKind {
         dps: f32,
     },
     Revealed,
+    /// Haste camp buff: these modifiers.
+    HasteBuff(StatMods),
+    /// Fury camp buff: basic attacks give their target a burn of `burn_dps` true damage
+    /// per second and a `slow` (a fraction), both for `secs` seconds.
+    FuryBuff {
+        burn_dps: f32,
+        slow: f32,
+        secs: f32,
+    },
+    /// Titan blessing: these modifiers, recall time halved (see
+    /// `jungle::recall_time_factor`), and allied minions nearby strengthened (see
+    /// `jungle::objective_mods`).
+    TitanBlessing(StatMods),
     /// The next basic attack deals `bonus` more physical damage and slows its target
     /// by `slow` (a fraction) for `slow_secs` seconds. Used up when that attack's
     /// windup finishes (see `combat::combat_phase`).
@@ -253,6 +350,13 @@ impl Unit {
         }
     }
 
+    pub fn monster(&self) -> Option<&MonsterState> {
+        match &self.kind {
+            UnitKind::Monster(m) => Some(m),
+            _ => None,
+        }
+    }
+
     pub fn seat(&self) -> Option<Seat> {
         self.champion().map(|c| c.seat)
     }
@@ -275,12 +379,14 @@ impl Unit {
             .any(|s| matches!(s.kind, StatusKind::Root | StatusKind::Stun))
     }
 
-    /// Sum of all `Mods` statuses.
+    /// Sum of the modifiers of all `Mods`, `HasteBuff`, and `TitanBlessing` statuses.
     pub fn mods(&self) -> StatMods {
         self.statuses
             .iter()
             .fold(StatMods::default(), |acc, s| match s.kind {
-                StatusKind::Mods(m) => acc + m,
+                StatusKind::Mods(m) | StatusKind::HasteBuff(m) | StatusKind::TitanBlessing(m) => {
+                    acc + m
+                }
                 _ => acc,
             })
     }

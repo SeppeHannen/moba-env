@@ -9,6 +9,7 @@ pub mod events;
 pub mod game;
 pub mod hash;
 pub mod items;
+pub mod jungle;
 pub mod map;
 pub mod math;
 pub mod minions;

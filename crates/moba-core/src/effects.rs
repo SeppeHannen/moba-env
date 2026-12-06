@@ -509,8 +509,9 @@ pub(crate) fn apply_status(
     push_status(game, target, kind, expires_at, source);
 }
 
-/// Adds a status to a living unit. A status identical in kind and source is
-/// refreshed (it keeps the later expiry) rather than stacked.
+/// Adds a status to a living unit (not to a resetting monster, which is
+/// invulnerable). A status identical in kind and source is refreshed (it keeps the
+/// later expiry) rather than stacked.
 pub(crate) fn push_status(
     game: &mut Game,
     target: UnitId,
@@ -518,7 +519,10 @@ pub(crate) fn push_status(
     expires_at: Tick,
     source: Option<UnitId>,
 ) {
-    let Some(u) = game.unit_mut(target).filter(|u| u.alive) else {
+    let Some(u) = game
+        .unit_mut(target)
+        .filter(|u| u.alive && !crate::jungle::is_invulnerable(u))
+    else {
         return;
     };
     match u
