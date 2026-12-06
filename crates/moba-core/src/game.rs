@@ -324,7 +324,11 @@ impl Game {
                 h.u32(u32::from(c.level));
                 h.u32(order_code(&c.order));
                 for slot in &c.items {
-                    h.u32(slot.map_or(0, |s| (s.id.index() as u32 + 1) * 16 + u32::from(s.count)));
+                    h.bool(slot.is_some());
+                    if let Some(s) = slot {
+                        h.u32(s.id.index() as u32);
+                        h.u32(u32::from(s.count));
+                    }
                 }
                 h.u32(u32::from(c.ward_charges));
                 h.u32(c.ward_recharge_at);
@@ -533,6 +537,7 @@ fn order_code(order: &StandingOrder) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::items::{ItemId, ItemSlot};
     use crate::orders::{Command, StandingOrder};
     use crate::stats::DamageType;
     use crate::testkit::*;
@@ -640,5 +645,20 @@ mod tests {
         assert_eq!(a.state_hash(), b.state_hash());
         a.advance(1);
         assert_ne!(a.state_hash(), b.state_hash());
+    }
+
+    /// Item id and stack count are hashed apart, so a stack of 16 cannot read as the
+    /// next item's empty stack.
+    #[test]
+    fn item_slot_hash_has_no_collisions() {
+        let with = |id: ItemId, count: u8| {
+            let mut g = sandbox();
+            let me = g.champion_id(Seat(0));
+            g.unit_mut(me).unwrap().champion_mut().unwrap().items[0] = Some(ItemSlot { id, count });
+            g.state_hash()
+        };
+        assert_eq!(ItemId::IronBlade.index(), 0);
+        assert_eq!(ItemId::ApprenticeTome.index(), 1);
+        assert_ne!(with(ItemId::IronBlade, 16), with(ItemId::ApprenticeTome, 0));
     }
 }
