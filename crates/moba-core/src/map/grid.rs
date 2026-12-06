@@ -51,7 +51,7 @@ pub(crate) fn cell_center(ix: usize, iy: usize) -> Vec2 {
 }
 
 /// Even-odd point in polygon test.
-fn inside_polygon(p: Vec2, poly: &[Vec2]) -> bool {
+pub fn inside_polygon(p: Vec2, poly: &[Vec2]) -> bool {
     let mut inside = false;
     let mut j = poly.len().wrapping_sub(1);
     for i in 0..poly.len() {

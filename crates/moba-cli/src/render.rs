@@ -1,10 +1,12 @@
 //! SVG rendering of a `MapData`, and of a match state over it (1 px = 10 units, y
 //! flipped so Blue is bottom-left).
 
-use moba_core::map::{CampKind, MAP_SIZE, MapData, StructureKind};
+use moba_core::map::grid::inside_polygon;
+use moba_core::map::{BushId, CampKind, MAP_SIZE, MapData, StructureKind};
 use moba_core::orders::WardKind;
 use moba_core::unit::{MinionKind, MonsterKind, Unit, UnitKind};
 use moba_core::{Game, Team, Vec2, vision};
+use std::collections::VecDeque;
 use std::fmt::Write;
 
 const SCALE: f32 = 10.0;
@@ -14,6 +16,8 @@ const GROUND: &str = "#7a8a5c";
 const RIVER: &str = "#4f86a8";
 const WALL: &str = "#23261f";
 const WALL_EDGE: &str = "#3a3f33";
+/// Width of the outline around each wall, in pixels.
+const WALL_EDGE_WIDTH: f32 = 3.0;
 const BUSH: &str = "#3f8a35";
 const BUSH_EDGE: &str = "#2b6224";
 const LANE: &str = "#cdbb8a";
@@ -53,8 +57,8 @@ const HIDDEN_OPACITY: f32 = 0.5;
 const RUBBLE: &str = "#5b5e55";
 const RUBBLE_EDGE: &str = "#2c2e29";
 const FOG: &str = "#0d1220";
-/// Side of a fog cell, in map units.
-const FOG_CELL: f32 = 25.0;
+/// Side of a fog sample, in map units: one pixel.
+const FOG_CELL: f32 = SCALE;
 /// Standard deviation of the blur on the fog's edges, in pixels.
 const FOG_BLUR: f32 = 1.5;
 
@@ -85,6 +89,7 @@ pub fn render_map_svg(map: &MapData) -> String {
     let mut s = String::new();
     open(&mut s);
     terrain(&mut s, map);
+    pit_markers(&mut s, map);
     camps(&mut s, map, true);
     for st in &map.structures {
         structure(&mut s, st.kind, st.pos, team_color(st.team), LABEL);
@@ -185,7 +190,7 @@ pub fn render_state_svg(game: &Game) -> String {
         }
     }
     let champions: Vec<&Unit> = living().filter(|u| u.champion().is_some()).collect();
-    for (u, (x, y)) in champions.iter().zip(champion_spots(&champions, taken)) {
+    for (u, (x, y)) in champions.iter().zip(champion_spots(map, &champions, taken)) {
         let Some(c) = u.champion() else { continue };
         let color = u.team.map_or(CAMP, team_color);
         let letter = &format!("{:?}", c.champ)[..1];
@@ -238,7 +243,7 @@ fn open(s: &mut String) {
     );
 }
 
-/// Ground, river, pits, lanes, walls, bushes, fountains, and pit markers.
+/// Ground, river, pits, lanes, walls, bushes, and fountains.
 fn terrain(s: &mut String, map: &MapData) {
     let _ = writeln!(
         s,
@@ -285,7 +290,7 @@ fn terrain(s: &mut String, map: &MapData) {
     for wall in &map.walls {
         let _ = writeln!(
             s,
-            r#"<polygon points="{}" fill="{WALL_EDGE}" stroke="{WALL_EDGE}" stroke-width="3" stroke-linejoin="round"/>"#,
+            r#"<polygon points="{}" fill="{WALL_EDGE}" stroke="{WALL_EDGE}" stroke-width="{WALL_EDGE_WIDTH}" stroke-linejoin="round"/>"#,
             points(wall)
         );
     }
@@ -309,7 +314,11 @@ fn terrain(s: &mut String, map: &MapData) {
             map.fountain_radius / SCALE
         );
     }
+}
 
+/// A disc on each pit where its epic monster spawns. Only the map image has them:
+/// in a match state a disc there would read as the monster, alive or not.
+fn pit_markers(s: &mut String, map: &MapData) {
     for (pit, color) in map.pits.iter().zip(PIT_COLORS) {
         let (x, y) = px(*pit);
         let _ = writeln!(
@@ -429,9 +438,10 @@ fn labels(s: &mut String, map: &MapData) {
 /// Where each of `champions` is drawn, in pixels: the spot nearest its position
 /// (searching outward in 2 px steps, up to 60 px) where its marker and HP bar overlap
 /// none of the `taken` boxes (every other marker, HP bars included) and no champion
-/// drawn before it. Units walk through structures and through each other, so a
-/// marker may move a little off its unit.
-fn champion_spots(champions: &[&Unit], mut taken: Vec<[f32; 4]>) -> Vec<(f32, f32)> {
+/// drawn before it, and its marker, outline included, overlaps no wall as drawn.
+/// Units walk through structures and through each other, and stand closer to walls
+/// than a marker's radius, so a marker may move a little off its unit.
+fn champion_spots(map: &MapData, champions: &[&Unit], mut taken: Vec<[f32; 4]>) -> Vec<(f32, f32)> {
     let champion_box = |(x, y): (f32, f32)| {
         let (half_w, r) = (CHAMPION_BAR_W / 2.0, CHAMPION_R + 0.75);
         [x - half_w, y - r - HP_GAP - HP_HEIGHT, x + half_w, y + r]
@@ -441,6 +451,25 @@ fn champion_spots(champions: &[&Unit], mut taken: Vec<[f32; 4]>) -> Vec<(f32, f3
         (taken.iter()).all(|t| {
             b[2] + 1.0 <= t[0] || t[2] + 1.0 <= b[0] || b[3] + 1.0 <= t[1] || t[3] + 1.0 <= b[1]
         })
+    };
+    // How near a marker's centre may come to a wall's polygon, in map units: the
+    // marker's radius and outline, and the wall's outline.
+    let reach = (CHAMPION_R + 0.75 + WALL_EDGE_WIDTH / 2.0) * SCALE;
+    let walls: Vec<([f32; 4], &[Vec2])> = (map.walls.iter())
+        .map(|w| {
+            let b = bounds(w);
+            let near = [b[0] - reach, b[1] - reach, b[2] + reach, b[3] + reach];
+            (near, &w[..])
+        })
+        .collect();
+    let off_walls = |(x, y): (f32, f32)| {
+        let c = Vec2::new(x * SCALE, MAP_SIZE - y * SCALE);
+        (walls.iter())
+            .filter(|(b, _)| b[0] <= c.x && c.x <= b[2] && b[1] <= c.y && c.y <= b[3])
+            .all(|&(_, w)| {
+                let mut edges = (0..w.len()).map(|i| (w[i], w[(i + 1) % w.len()]));
+                !inside_polygon(c, w) && edges.all(|(a, b)| c.distance_to_segment(a, b) >= reach)
+            })
     };
     let mut offsets: Vec<(f32, f32)> = (-30..=30)
         .flat_map(|dy| (-30..=30).map(move |dx| (2.0 * dx as f32, 2.0 * dy as f32)))
@@ -452,12 +481,21 @@ fn champion_spots(champions: &[&Unit], mut taken: Vec<[f32; 4]>) -> Vec<(f32, f3
             let (x, y) = px(u.pos);
             let spot = (offsets.iter())
                 .map(|&(dx, dy)| (x + dx, y + dy))
-                .find(|&p| clear(champion_box(p), &taken))
+                .find(|&p| clear(champion_box(p), &taken) && off_walls(p))
                 .unwrap_or((x, y));
             taken.push(champion_box(spot));
             spot
         })
         .collect()
+}
+
+/// The smallest box around `poly`, in map units: left, bottom, right, top.
+fn bounds(poly: &[Vec2]) -> [f32; 4] {
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for p in poly {
+        b = [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)];
+    }
+    b
 }
 
 fn hp_frac(u: &Unit) -> f32 {
@@ -529,23 +567,27 @@ fn monster(s: &mut String, u: &Unit, kind: MonsterKind) -> [f32; 4] {
     [x - width / 2.0, top, x + width / 2.0, y + edge]
 }
 
-/// Shades every cell of the map `team` cannot see (by `vision::sees_point` at the
-/// cell's centre), as one path of row runs so that no seams show between cells,
-/// blurred a little to soften the cell steps. Runs at the map's edges reach past it,
-/// so the blur does not fade the fog there.
+/// What a point holds, as the map's polygons draw it or as the navigation grid's
+/// cell around it has it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Ground {
+    Open,
+    Bush(BushId),
+    Wall,
+}
+
+/// Shades the map where `team` has no vision (see `fog_samples`), as one path of row
+/// runs so that no seams show between samples, blurred a little to smooth the pixel
+/// steps. Walls, which nothing sees into, are left unshaded. Runs at the map's edges
+/// reach past it, so the blur does not fade the fog there.
 fn fog(s: &mut String, game: &Game, team: Team) {
     let n = (MAP_SIZE / FOG_CELL) as usize;
+    let fogged = fog_samples(game, team);
     let cell = FOG_CELL / SCALE;
     let margin = 4.0 * FOG_BLUR;
     let mut d = String::new();
     for row in 0..n {
-        let y = (row as f32 + 0.5) * FOG_CELL;
-        let fogged: Vec<bool> = (0..n)
-            .map(|col| {
-                let p = Vec2::new((col as f32 + 0.5) * FOG_CELL, y);
-                !vision::sees_point(game, team, p)
-            })
-            .collect();
+        let fogged = &fogged[row * n..(row + 1) * n];
         let top = if row == n - 1 {
             -margin
         } else {
@@ -579,22 +621,107 @@ fn fog(s: &mut String, game: &Game, team: Team) {
             let _ = write!(d, "M{left:.1} {top:.1}H{right:.1}V{bottom:.1}H{left:.1}Z");
         }
     }
+    let (m, w) = (-margin, SIZE + 2.0 * margin);
+    let region = format!(r#"x="{m:.1}" y="{m:.1}" width="{w:.1}" height="{w:.1}""#);
     let _ = writeln!(
         s,
-        r#"<defs><filter id="fog-blur" filterUnits="userSpaceOnUse" x="{m:.1}" y="{m:.1}" width="{w:.1}" height="{w:.1}"><feGaussianBlur stdDeviation="{FOG_BLUR}"/></filter></defs>"#,
-        m = -margin,
-        w = SIZE + 2.0 * margin
+        r#"<defs><filter id="fog-blur" filterUnits="userSpaceOnUse" {region}><feGaussianBlur stdDeviation="{FOG_BLUR}"/></filter>"#
     );
     let _ = writeln!(
         s,
-        r#"<path class="fog" d="{d}" fill="{FOG}" fill-opacity="0.55" filter="url(#fog-blur)"/>"#
+        r#"<mask id="fog-mask" maskUnits="userSpaceOnUse" {region}><rect {region} fill="white"/>"#
     );
+    for wall in &game.map.walls {
+        let _ = writeln!(s, r#"<polygon points="{}" fill="black"/>"#, points(wall));
+    }
+    s.push_str("</mask></defs>\n");
+    let _ = writeln!(
+        s,
+        r#"<path class="fog" d="{d}" fill="{FOG}" fill-opacity="0.55" filter="url(#fog-blur)" mask="url(#fog-mask)"/>"#
+    );
+}
+
+/// Whether the fog covers each pixel's centre (row by row, from the bottom), by
+/// `vision::sees_point`. Vision follows the navigation grid, whose cells only
+/// approximate the drawn walls and bushes, so the answers are settled by
+/// `settle_fog` to follow the drawn outlines instead.
+fn fog_samples(game: &Game, team: Team) -> Vec<bool> {
+    let map = &game.map;
+    let n = (MAP_SIZE / FOG_CELL) as usize;
+    let at = |i: usize| Vec2::new((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) * FOG_CELL;
+    // What is drawn at each sample, walls first and bushes over them as in `terrain`.
+    let mut drawn = vec![Ground::Open; n * n];
+    let polygons = (map.walls.iter().map(|w| (&w[..], Ground::Wall)))
+        .chain((map.bushes.iter()).map(|b| (&b.polygon[..], Ground::Bush(b.id))));
+    for (poly, ground) in polygons {
+        let [x0, y0, x1, y1] = bounds(poly);
+        // The samples whose centres lie between `lo` and `hi` along one axis.
+        let span = |lo: f32, hi: f32| {
+            let first = (lo / FOG_CELL - 0.5).ceil().max(0.0) as usize;
+            let last = (hi / FOG_CELL - 0.5).floor().min((n - 1) as f32);
+            first..=last.max(0.0) as usize
+        };
+        for row in span(y0, y1) {
+            for i in span(x0, x1).map(|col| row * n + col) {
+                if inside_polygon(at(i), poly) {
+                    drawn[i] = ground;
+                }
+            }
+        }
+    }
+    let grid = &map.grid;
+    let held = |p: Vec2| match grid.bush_at(p) {
+        _ if !grid.is_walkable(p) => Ground::Wall,
+        Some(b) => Ground::Bush(b),
+        None => Ground::Open,
+    };
+    settle_fog(&drawn, n, |i| {
+        let p = at(i);
+        (held(p) == drawn[i]).then(|| !vision::sees_point(game, team, p))
+    })
+}
+
+/// Whether the fog covers each sample of an `n` by `n` grid (row by row, from the
+/// bottom), given what is `drawn` at each. `verdict` gives the vision rules' answer
+/// for a sample not drawn as a wall, or `None` where its grid cell holds something
+/// else than is drawn there. Every other sample takes the answer of the nearest
+/// answered sample (in steps between neighbouring samples) drawn the same, and a wall
+/// sample that of the nearest answered or settled sample of any kind, so the fog's
+/// edges follow the drawn outlines, and run through walls only far from their edges.
+fn settle_fog(drawn: &[Ground], n: usize, verdict: impl Fn(usize) -> Option<bool>) -> Vec<bool> {
+    let mut fog: Vec<Option<bool>> = (0..n * n)
+        .map(|i| {
+            if drawn[i] == Ground::Wall {
+                None
+            } else {
+                verdict(i)
+            }
+        })
+        .collect();
+    let mut queue: VecDeque<usize> = (0..n * n).filter(|&i| fog[i].is_some()).collect();
+    while let Some(i) = queue.pop_front() {
+        let (col, row) = (i % n, i / n);
+        let next = [
+            (col > 0).then(|| i - 1),
+            (col + 1 < n).then(|| i + 1),
+            (row > 0).then(|| i - n),
+            (row + 1 < n).then(|| i + n),
+        ];
+        for j in next.into_iter().flatten() {
+            if fog[j].is_none() && (drawn[j] == Ground::Wall || drawn[j] == drawn[i]) {
+                fog[j] = fog[i];
+                queue.push_back(j);
+            }
+        }
+    }
+    fog.into_iter().map(|f| f.unwrap_or(true)).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moba_core::unit::{MinionState, WardState};
+    use moba_core::map::Objective;
+    use moba_core::unit::{MinionState, MonsterState, WardState};
     use moba_core::{Game, GameConfig, Lane, Seat, UnitId};
 
     /// The number in attribute `name` of an SVG element written on one line.
@@ -669,6 +796,139 @@ mod tests {
         }
     }
 
+    /// Blue's top laner 45 units off the middle of a long wall edge, with a ward on its
+    /// spot: every champion marker, its outline included, stays clear of every drawn
+    /// wall, outline included.
+    #[test]
+    fn champion_markers_stay_off_walls() {
+        let mut g = Game::new(GameConfig::sandbox(0));
+        let map = g.map.clone();
+        let edges = |w: &Vec<Vec2>| {
+            let w = w.clone();
+            (0..w.len()).map(move |i| (w[i], w[(i + 1) % w.len()]))
+        };
+        let at = (map.walls.iter().flat_map(edges))
+            .filter(|(a, b)| a.distance(*b) >= 400.0)
+            .find_map(|(a, b)| {
+                let d = (b - a).normalized();
+                let n = Vec2::new(-d.y, d.x);
+                let mid = (a + b) * 0.5;
+                [n, n * -1.0].into_iter().find_map(|n| {
+                    let open = |k: f32| map.grid.is_walkable(mid + n * k);
+                    (open(45.0) && open(300.0) && !open(-60.0)).then_some(mid + n * 45.0)
+                })
+            })
+            .unwrap();
+        let gravel = g.champion_id(Seat(0));
+        g.units.iter_mut().find(|u| u.id == gravel).unwrap().pos = at;
+        let ward = WardState {
+            kind: WardKind::Stealth,
+            owner: Seat(0),
+            expires_at: None,
+        };
+        add_unit(&mut g, gravel, UnitKind::Ward(ward), at);
+        let svg = render_state_svg(&g);
+        let reach = (CHAMPION_R + 0.75 + 1.5) * SCALE;
+        let mut champions = 0;
+        for line in svg.lines().filter(|l| l.contains(r#"class="champion""#)) {
+            let (x, y) = (attr(line, "cx"), attr(line, "cy"));
+            let c = Vec2::new(x * SCALE, MAP_SIZE - y * SCALE);
+            for w in &map.walls {
+                assert!(
+                    !inside_polygon(c, w),
+                    "champion at ({x}, {y}) inside a wall"
+                );
+                for (a, b) in edges(w) {
+                    let d = c.distance_to_segment(a, b);
+                    assert!(d >= reach - 0.01, "champion at ({x}, {y}) {d} from a wall");
+                }
+            }
+            champions += 1;
+        }
+        assert_eq!(champions, 10);
+    }
+
+    /// A sample whose grid cell disagrees with the drawing takes the answer of the
+    /// nearest answered sample drawn the same, whatever lies nearer: the open one
+    /// (row 0, column 1) that of the seen open ground beside it, the bush one (row 0,
+    /// column 2) that of the hidden bush beside it. Walls take the nearer side's.
+    #[test]
+    fn settle_fog_follows_the_drawing() {
+        use Ground::{Bush, Open, Wall};
+        let b = Bush(0);
+        #[rustfmt::skip]
+        let drawn = [
+            Open, Open, b, b,
+            Wall, Wall, Wall, Wall,
+            Wall, Wall, Wall, Wall,
+            Open, Open, Open, Open,
+        ];
+        let verdict = |i: usize| match i {
+            0 => Some(false),
+            1 | 2 => None,
+            3 | 12..=15 => Some(true),
+            _ => unreachable!("walls are never asked"),
+        };
+        #[rustfmt::skip]
+        let fogged = [
+            false, false, true, true,
+            false, false, true, true,
+            true, true, true, true,
+            true, true, true, true,
+        ];
+        assert_eq!(settle_fog(&drawn, 4, verdict), fogged);
+    }
+
+    /// Blue's top laner just outside the bush farthest from any wall sees all around
+    /// it: the fog covers the bush exactly as drawn, and none of the open ground in
+    /// sight around it, whatever the grid's cells there hold.
+    #[test]
+    fn fog_covers_a_hidden_bush_as_drawn() {
+        let mut g = Game::new(GameConfig::sandbox(0));
+        let map = g.map.clone();
+        // How far the walls keep from a box, roughly.
+        let clearance = |b: [f32; 4]| {
+            let centre = Vec2::new(b[0] + b[2], b[1] + b[3]) * 0.5;
+            let edges =
+                (map.walls.iter()).flat_map(|w| (0..w.len()).map(|i| (w[i], w[(i + 1) % w.len()])));
+            let near = edges.map(|(a, b)| centre.distance_to_segment(a, b));
+            near.fold(f32::MAX, f32::min) - centre.distance(Vec2::new(b[0], b[1]))
+        };
+        let bush = (map.bushes.iter())
+            .max_by(|a, b| {
+                let (ca, cb) = (clearance(bounds(&a.polygon)), clearance(bounds(&b.polygon)));
+                ca.total_cmp(&cb)
+            })
+            .unwrap();
+        let b = bounds(&bush.polygon);
+        let at = Vec2::new((b[0] + b[2]) / 2.0, b[1] - 150.0);
+        assert!(map.grid.is_walkable(at) && map.grid.bush_at(at).is_none());
+        let gravel = g.champion_id(Seat(0));
+        g.units.iter_mut().find(|u| u.id == gravel).unwrap().pos = at;
+        g.tick();
+        let fogged = fog_samples(&g, Team::Blue);
+        let n = (MAP_SIZE / FOG_CELL) as usize;
+        let (mut inside, mut outside) = (0, 0);
+        for (i, &f) in fogged.iter().enumerate() {
+            let p = Vec2::new((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) * FOG_CELL;
+            let near = b[0] - 60.0 <= p.x && p.x <= b[2] + 60.0;
+            if !near || p.y < b[1] - 60.0 || p.y > b[3] + 60.0 {
+                continue;
+            }
+            if inside_polygon(p, &bush.polygon) {
+                assert!(f, "{p:?} in the bush is shaded");
+                inside += 1;
+            } else if map.grid.line_of_sight(at, p) {
+                assert!(!f, "{p:?} in sight outside the bush is clear");
+                outside += 1;
+            }
+        }
+        assert!(
+            inside > 100 && outside > 100,
+            "{inside} inside, {outside} outside"
+        );
+    }
+
     /// The fog lies under every unit, so units Blue sees are drawn crisp, and units
     /// it does not see (Red's champions in their fountain) are faded instead.
     #[test]
@@ -683,6 +943,33 @@ mod tests {
                 .count(),
             5
         );
+    }
+
+    /// The only pit-coloured discs in a state image are living epic monsters: an empty
+    /// pit shows its floor alone, and a hidden Ember is one faded disc rather than a
+    /// bullseye over a pit marker. The map image marks both pits.
+    #[test]
+    fn state_svg_draws_pits_as_discs_only_with_their_monsters() {
+        let pit_discs = |svg: &str| {
+            PIT_COLORS.map(|c| {
+                let fill = format!(r#"fill="{c}""#);
+                (svg.lines())
+                    .filter(|l| l.contains("<circle") && l.contains(&fill))
+                    .filter(|l| !l.contains("fill-opacity"))
+                    .count()
+            })
+        };
+        let mut g = Game::new(GameConfig::sandbox(0));
+        assert_eq!(pit_discs(&render_map_svg(&g.map)), [1, 1]);
+        assert_eq!(pit_discs(&render_state_svg(&g)), [0, 0]);
+        let pit = g.map.pit(Objective::Ember);
+        let ember = MonsterState::new(MonsterKind::Ember, None, pit);
+        let like = g.champion_id(Seat(0));
+        add_unit(&mut g, like, UnitKind::Monster(ember), pit);
+        let u = g.units.last_mut().unwrap();
+        (u.team, u.visible_to) = (None, [false; 2]);
+        let svg = render_state_svg(&g);
+        assert_eq!(pit_discs(&svg), [1, 0]);
     }
 
     #[test]
