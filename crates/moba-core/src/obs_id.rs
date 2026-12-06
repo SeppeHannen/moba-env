@@ -215,6 +215,48 @@ mod tests {
         assert!(small.iter().all(|&y| y > u32::from(u16::MAX)), "{small:?}");
     }
 
+    /// Computed in Python from the documented derivation: SHA-256 for the team's key,
+    /// SplitMix64 for the round keys, then the Feistel network.
+    #[test]
+    fn obs_id_permutation_known_answers() {
+        let first5 = |team| {
+            let keys = round_keys(1, team);
+            (0..5).map(|i| permute(&keys, i)).collect::<Vec<u32>>()
+        };
+        assert_eq!(
+            first5(Team::Blue),
+            [
+                0x7280_b045,
+                0x2e58_0c0f,
+                0x1008_d522,
+                0xf163_69e9,
+                0x795d_0494
+            ]
+        );
+        assert_eq!(
+            first5(Team::Red),
+            [
+                0x0cf4_4fb0,
+                0x0290_8d06,
+                0x5b70_beac,
+                0xd771_f3bf,
+                0x81e7_f36d
+            ]
+        );
+    }
+
+    #[test]
+    fn round_keys_use_the_documented_domains() {
+        for (team, domain) in [
+            (Team::Blue, "moba/obs-id/blue"),
+            (Team::Red, "moba/obs-id/red"),
+        ] {
+            let mut rng = Rng::new(derive_seed(7, domain));
+            let expected: [u32; 4] = std::array::from_fn(|_| (rng.next_u64() >> 32) as u32);
+            assert_eq!(round_keys(7, team), expected, "{team:?}");
+        }
+    }
+
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "never seen")]

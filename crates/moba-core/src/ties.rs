@@ -89,6 +89,11 @@ fn ordered_bits(x: f32) -> u32 {
     if b >> 31 == 1 { !b } else { b | 1 << 31 }
 }
 
+/// The game's tie key, which every tie draws from.
+fn tie_key(seed: u64) -> u64 {
+    derive_seed(seed, "moba/ties")
+}
+
 /// One of `ids`, which is not empty, chosen for `context`, the unit the tie is broken
 /// for (the healer, the monster, the victim, the dasher, the line's caster): the only
 /// one, or on a tie one chosen by a hash of the game's tie key, the tick, `site`, and
@@ -104,7 +109,7 @@ pub(crate) fn pick(game: &Game, site: Site, context: UnitId, ids: &[UnitId]) -> 
     let mut tied: Vec<([u32; 4], UnitId)> = ids.iter().map(|&id| (key(id), id)).collect();
     tied.sort_by_key(|&(k, _)| k);
     let mut h = StateHasher::new();
-    h.u64(derive_seed(game.config.seed, "moba/ties"));
+    h.u64(tie_key(game.config.seed));
     h.u32(game.tick);
     h.u32(site as u32);
     let salt = std::iter::once(key(context)).chain(tied.iter().map(|&(k, _)| k));
@@ -196,6 +201,11 @@ mod tests {
         let champ = |side: Team, seat: u8| side_key(side, g.champion(Seat(seat)));
         assert_eq!(champ(Team::Blue, 6), champ(Team::Red, 1));
         assert_ne!(champ(Team::Blue, 6), champ(Team::Blue, 1));
+    }
+
+    #[test]
+    fn tie_key_uses_the_documented_domain() {
+        assert_eq!(tie_key(7), derive_seed(7, "moba/ties"));
     }
 
     #[test]

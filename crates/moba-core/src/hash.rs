@@ -60,4 +60,15 @@ mod tests {
         assert_ne!(h(&[1, 2]), h(&[2, 1]));
         assert_eq!(h(&[1, 2]), h(&[1, 2]));
     }
+
+    #[test]
+    fn fnv1a_known_answers() {
+        let fnv = |bytes: &[u8]| {
+            let mut s = StateHasher::new();
+            s.bytes(bytes);
+            s.finish()
+        };
+        assert_eq!(fnv(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv(b"a"), 0xaf63_dc4c_8601_ec8c);
+    }
 }

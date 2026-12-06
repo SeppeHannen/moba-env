@@ -1110,6 +1110,15 @@ mod tests {
     }
 
     #[test]
+    fn bot_rng_uses_the_documented_domain() {
+        let mut expected = Rng::new(derive_seed(7, "moba/bot/3"));
+        // A new bot draws its first thresholds.
+        expected.next_f32();
+        expected.next_f32();
+        assert_eq!(ScriptedBot::new(Seat(3), 7).rng, expected);
+    }
+
+    #[test]
     fn laners_reach_lane_by_90s() {
         let r = recording();
         let map = MapData::standard();

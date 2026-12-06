@@ -79,6 +79,30 @@ mod tests {
         assert_eq!(derive_seed(1, "moba/ties"), 0x95f4_4ea8_dd7b_ecc3);
     }
     #[test]
+    fn splitmix64_known_answers() {
+        // The reference SplitMix64 (Vigna's splitmix64.c), as Python computes it.
+        let first3 = |seed| {
+            let mut r = Rng::new(seed);
+            [r.next_u64(), r.next_u64(), r.next_u64()]
+        };
+        assert_eq!(
+            first3(0),
+            [
+                0xe220_a839_7b1d_cdaf,
+                0x6e78_9e6a_a1b9_65f4,
+                0x06c4_5d18_8009_454f
+            ]
+        );
+        assert_eq!(
+            first3(1),
+            [
+                0x910a_2dec_8902_5cc1,
+                0xbeeb_8da1_658e_ec67,
+                0xf893_a2ee_fb32_555e
+            ]
+        );
+    }
+    #[test]
     fn rng_f32_in_unit_interval() {
         let mut r = Rng::new(7);
         for _ in 0..10_000 {
