@@ -34,11 +34,11 @@ use crate::unit::StatusKind;
 use std::sync::Arc;
 
 /// Below a fraction of max HP drawn from this range a bot goes home; each bot draws
-/// its own, again after every recall. Leaving early keeps fights from turning into
-/// quick finishes of champions that stayed too long.
+/// its own, again after every completed recall. Leaving early keeps fights from
+/// turning into quick finishes of champions that stayed too long.
 const HOME_HP: (f32, f32) = (0.4, 0.55);
 /// A bot recalls to shop once it can pay for its next item and holds at least this
-/// much gold, plus up to `RICH_JITTER` drawn after every recall.
+/// much gold, plus up to `RICH_JITTER` drawn after every completed recall.
 const RICH_GOLD: f32 = 700.0;
 const RICH_JITTER: f32 = 250.0;
 /// Goes home to refill below this fraction of max mana.
@@ -113,6 +113,8 @@ pub struct ScriptedBot {
     last_hp: f32,
     /// Casts and recall wait until this tick (see `SETTLE_TICKS`).
     settled_at: Tick,
+    /// Whether a recall was under way, or issued, at the previous decision.
+    recalling: bool,
     /// The epic objective the team was called to, and the game second the call lapses
     /// unless the bot is fighting it.
     call: Option<(Objective, f32)>,
@@ -140,6 +142,7 @@ impl ScriptedBot {
             rich_extra: 0.0,
             last_hp: 0.0,
             settled_at: 0,
+            recalling: false,
             call: None,
             ward_spots: None,
             jungle: jungler::Memory::default(),
@@ -162,6 +165,13 @@ impl ScriptedBot {
             self.ward_spots = Some(ward_spots(map, self.seat));
         }
         self.hear_calls(&cx);
+        // A recall that was under way and is over with the champion in its fountain
+        // completed (one cut short leaves it where it was).
+        let recalling = obs.me.recall_secs_left.is_some();
+        if self.recalling && !recalling && cx.in_fountain() {
+            self.draw_thresholds();
+        }
+        self.recalling = recalling;
         let mut cmds = level_up(&cx);
         let gold = shop(&cx, &mut cmds);
         if obs.me.respawn_secs.is_some() {
@@ -278,7 +288,7 @@ impl ScriptedBot {
         let hit = self.hp_lost(cx) > 0.0;
         if cx.safe() && !hit && !cx.stunned() && self.settled(cx) && !casting {
             plan.acts.push(Action::Recall);
-            self.draw_thresholds();
+            self.recalling = true;
         } else {
             plan.order = Some(StandingOrder::MoveTo(cx.retreat_point()));
         }
@@ -1417,6 +1427,48 @@ mod tests {
             !matches!(order, StandingOrder::Hold | StandingOrder::MoveTo(_)),
             "{order:?}"
         );
+    }
+
+    /// One bot deciding for `seat` and its commands issued, as `BotSeats` does.
+    fn decide_as(bot: &mut ScriptedBot, g: &mut Game, seat: Seat) {
+        let obs = g.observe(seat, 0);
+        let map = Arc::clone(&g.map);
+        for cmd in bot.decide(&obs, &map) {
+            let _ = g.issue_observed(seat, cmd);
+        }
+    }
+
+    /// A hurt bot recalls; the recall is cut short by damage, then a second one
+    /// completes. Only the completed recall draws new go-home thresholds.
+    #[test]
+    fn bot_draws_new_thresholds_when_a_recall_completes() {
+        let mut g = crate::testkit::sandbox();
+        let seat = Seat::of(Team::Blue, Role::Top);
+        crate::testkit::place(&mut g, seat, crate::testkit::open_point(0));
+        let id = g.champion_id(seat);
+        let u = g.unit_mut(id).unwrap();
+        u.hp = (HOME_HP.0 - 0.1) * u.stats.max_hp;
+        let mut bot = ScriptedBot::with_balance(seat, g.config.seed, Arc::clone(&g.config.balance));
+        let drawn = |bot: &ScriptedBot| (bot.home_hp, bot.rich_extra);
+        let first = drawn(&bot);
+        let recalling = |g: &Game| g.champion_state(seat).recall_done_at.is_some();
+        decide_as(&mut bot, &mut g, seat);
+        assert!(recalling(&g));
+        assert_eq!(drawn(&bot), first, "issued, not completed");
+        g.apply_damage(id, 1.0, crate::stats::DamageType::True, None);
+        g.tick();
+        assert!(!recalling(&g));
+        for _ in 0..secs(1.0) {
+            decide_as(&mut bot, &mut g, seat);
+            g.tick();
+        }
+        assert_eq!(drawn(&bot), first, "cut short");
+        assert!(recalling(&g), "recalling again");
+        while recalling(&g) {
+            g.tick();
+        }
+        decide_as(&mut bot, &mut g, seat);
+        assert_ne!(drawn(&bot), first, "completed");
     }
 
     #[test]

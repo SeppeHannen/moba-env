@@ -48,8 +48,8 @@ pub(super) struct Memory {
     target: Option<CampId>,
     /// The order it left its champion with at the previous decision, while alive.
     pub(super) prev_order: Option<StandingOrder>,
-    /// When it will ping the objective it is about to call.
-    call_at: Option<f32>,
+    /// The objective it is about to call, and when it will ping it.
+    call_at: Option<(Objective, f32)>,
     /// The earliest it calls again.
     next_call_at: f32,
 }
@@ -228,11 +228,15 @@ fn clear_casts(bot: &mut ScriptedBot, cx: &Ctx, camp: CampId, plan: &mut Plan) {
 }
 
 /// Pings an epic objective that is up once the jungler is ready for it, after a short
-/// drawn delay, calling the team there (see `ScriptedBot::objective_order`).
+/// drawn delay, calling the team there (see `ScriptedBot::objective_order`). A call
+/// whose objective dies before the ping is dropped.
 fn call(bot: &mut ScriptedBot, cx: &Ctx, plan: &mut Plan) {
     let ScriptedBot {
         jungle, rng, call, ..
     } = bot;
+    if jungle.call_at.is_some_and(|(o, _)| !cx.objective_alive(o)) {
+        jungle.call_at = None;
+    }
     if call.is_some() || cx.now < jungle.next_call_at || cx.hp_frac() < CALL_HP {
         return;
     }
@@ -243,9 +247,9 @@ fn call(bot: &mut ScriptedBot, cx: &Ctx, plan: &mut Plan) {
     }) else {
         return;
     };
-    let at = *jungle
+    let (o, at) = *jungle
         .call_at
-        .get_or_insert_with(|| cx.now + CALL_DELAY_SECS * rng.next_f32());
+        .get_or_insert_with(|| (o, cx.now + CALL_DELAY_SECS * rng.next_f32()));
     if cx.now >= at {
         plan.acts.push(Action::Ping {
             pos: cx.map.pit(o),
@@ -277,4 +281,37 @@ pub(super) fn gankable(cx: &Ctx, e: &EnemyChampionView) -> bool {
         .living_allies()
         .any(|a| a.pos.distance(e.pos) <= FIGHT_RADIUS);
     cx.hp_frac() >= GANK_MIN_HP && (low || overextended) && backed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::economy::{grant_xp, xp_to_next};
+    use crate::types::{Role, Seat};
+    use std::sync::Arc;
+
+    /// A level 5 jungler draws the delay of its Ember call; Ember dies before the
+    /// ping, and the call is dropped.
+    #[test]
+    fn a_call_for_an_objective_that_dies_is_dropped() {
+        let mut g = crate::testkit::sandbox();
+        let seat = Seat::of(Team::Blue, Role::Jungle);
+        let b = g.balance().economy.clone();
+        let xp = (1..CALL_LEVEL[0]).map(|l| xp_to_next(&b, l)).sum();
+        grant_xp(&mut g, seat, xp);
+        let ember = crate::jungle::spawn_objective(&mut g, Objective::Ember);
+        let balance = Arc::clone(&g.config.balance);
+        let mut bot = ScriptedBot::with_balance(seat, g.config.seed, balance);
+        let mut decide = |g: &mut crate::game::Game| {
+            let (obs, map) = (g.observe(seat, 0), Arc::clone(&g.map));
+            for cmd in bot.decide(&obs, &map) {
+                let _ = g.issue_observed(seat, cmd);
+            }
+            bot.jungle.call_at
+        };
+        assert!(decide(&mut g).is_some(), "waits on its drawn delay");
+        g.apply_damage(ember, 1e6, crate::stats::DamageType::True, None);
+        g.tick();
+        assert_eq!(decide(&mut g), None);
+    }
 }
