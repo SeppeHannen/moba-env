@@ -3,12 +3,15 @@
 //! and simulation speed.
 //! Run the targets with `cargo test --release -- --ignored --skip bench_`, and the
 //! timing test on its own with `cargo test --release -- --ignored bench_ --test-threads 1`:
-//! the 80-game target test uses every core, so a timing taken beside it fails.
+//! the 400-game target test uses every core, so a timing taken beside it fails.
 
 use moba_core::bots::{run_bot_match, run_bot_match_with};
 use moba_core::champions::ChampionKind;
-use moba_core::metrics::{TARGETS, collect_metrics, duel_ttk_secs, summarize, target_misses};
+use moba_core::metrics::{
+    MatchMetrics, TARGETS, collect_metrics, duel_ttk_secs, summarize, target_misses,
+};
 use moba_core::{Balance, Game, GameConfig, TICKS_PER_SEC, Tick};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Bots decide every 10 ticks, as in `moba stats`.
@@ -75,16 +78,44 @@ fn same_seed_same_full_match() {
     assert_eq!(a, full());
 }
 
-/// Acceptance plays 80 seeds: targets met on fewer seeds are often met by luck.
-#[test]
-#[ignore = "release only: plays 80 full matches"]
-fn bot_games_hit_targets() {
-    let runs: Vec<_> = std::thread::scope(|scope| {
-        let games: Vec<_> = (1..=80)
-            .map(|seed| scope.spawn(move || collect_metrics(config(seed), DECIDE_EVERY)))
+/// The metrics of one bot match per seed in `1..=last`, played on
+/// `available_parallelism` threads and returned in seed order.
+fn metrics_for_seeds(last: u64) -> Vec<MatchMetrics> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let next = AtomicU64::new(1);
+    let mut runs: Vec<MatchMetrics> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut played = Vec::new();
+                    loop {
+                        let seed = next.fetch_add(1, Ordering::Relaxed);
+                        if seed > last {
+                            return played;
+                        }
+                        played.push(collect_metrics(config(seed), DECIDE_EVERY));
+                    }
+                })
+            })
             .collect();
-        games.into_iter().map(|g| g.join().unwrap()).collect()
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().expect("a game thread panicked"))
+            .collect()
     });
+    runs.sort_by_key(|m| m.seed);
+    runs
+}
+
+/// Acceptance plays seeds 1 to 400. Over 80 seeds the shares scatter by about 6
+/// points around their values over many seeds (the Blue win rate, how often the gold
+/// leader loses) and the medians move too (the first outer tower by up to a minute),
+/// so a gate on 80 seeds passes or fails by the draw.
+#[test]
+#[ignore = "release only: plays 400 full matches"]
+fn bot_games_hit_targets() {
+    let runs = metrics_for_seeds(400);
+    assert_eq!(runs.len(), 400);
     let mut s = summarize(&runs);
     let b = Balance::default();
     s.duel_ttk_secs = ChampionKind::ALL
