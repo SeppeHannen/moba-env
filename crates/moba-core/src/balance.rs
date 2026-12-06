@@ -168,8 +168,8 @@ impl Default for EconomyBalance {
             minion_xp: [60.0, 30.0, 90.0, 90.0],
             xp_share_radius: 1400.0,
             xp_share_factor: 0.65,
-            xp_base: 340.0,
-            xp_step: 60.0,
+            xp_base: 420.0,
+            xp_step: 40.0,
             kill_xp_base: 140.0,
             kill_xp_per_level: 30.0,
             respawn_base_secs: 4.0,
@@ -564,18 +564,27 @@ fn default_items() -> [ItemDef; 17] {
             300.0,
             1,
             Stats {
-                armor: 72.0,
+                armor: 90.0,
                 ..flat()
             },
             none,
         ),
-        item("Woven Cloak", 400.0, 1, Stats { mr: 80.0, ..flat() }, none),
+        item(
+            "Woven Cloak",
+            400.0,
+            1,
+            Stats {
+                mr: 100.0,
+                ..flat()
+            },
+            none,
+        ),
         item(
             "Vitality Gem",
             400.0,
             1,
             Stats {
-                max_hp: 600.0,
+                max_hp: 750.0,
                 ..flat()
             },
             none,
@@ -649,8 +658,8 @@ fn default_items() -> [ItemDef; 17] {
             2800.0,
             1,
             Stats {
-                max_hp: 1600.0,
-                armor: 180.0,
+                max_hp: 2000.0,
+                armor: 225.0,
                 ..flat()
             },
             none,
@@ -660,8 +669,8 @@ fn default_items() -> [ItemDef; 17] {
             2800.0,
             1,
             Stats {
-                max_hp: 1400.0,
-                mr: 200.0,
+                max_hp: 1750.0,
+                mr: 250.0,
                 ..flat()
             },
             none,
@@ -671,7 +680,7 @@ fn default_items() -> [ItemDef; 17] {
             2000.0,
             1,
             Stats {
-                max_hp: 1000.0,
+                max_hp: 1250.0,
                 ability_haste: 20.0,
                 mana_regen: 3.0,
                 ..flat()
@@ -686,7 +695,7 @@ fn default_items() -> [ItemDef; 17] {
 impl Default for Balance {
     fn default() -> Balance {
         Balance {
-            version: 2,
+            version: 3,
             champions: default_champions(),
             combat: CombatBalance {
                 champion_radius: 35.0,
@@ -704,10 +713,10 @@ impl Default for Balance {
                 max_attack_speed: 2.5,
             },
             structures: StructureBalance {
-                tower: tower_stats(2750.0),
-                core_tower: tower_stats(2000.0),
-                barracks: hp_only(2000.0),
-                core: hp_only(3200.0),
+                tower: tower_stats(3000.0),
+                core_tower: tower_stats(3750.0),
+                barracks: hp_only(3750.0),
+                core: hp_only(6000.0),
                 tower_projectile_speed: 1200.0,
                 tower_minion_damage_frac: [0.45, 0.45, 0.14, 0.07],
                 tower_champion_damage: 160.0,
@@ -1211,7 +1220,7 @@ mod tests {
     #[test]
     fn champion_defs_indexed_by_kind() {
         let b = Balance::default();
-        assert_eq!(b.version, 2);
+        assert_eq!(b.version, 3);
         let gravel = b.champion(ChampionKind::for_role(Role::Top));
         assert_eq!((gravel.base.max_hp, gravel.base.ad), (650.0, 64.0));
         assert!(!gravel.ranged);

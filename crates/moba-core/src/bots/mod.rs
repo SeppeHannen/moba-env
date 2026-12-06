@@ -1231,6 +1231,32 @@ mod tests {
         }
     }
 
+    /// Titan is up and Blue's jungler is level 1, far below the level it calls Titan
+    /// at: it calls anyway while Blue leads on the public score, and not on a tie.
+    #[test]
+    fn jungler_ahead_on_score_calls_titan_early() {
+        let jungler = Seat::of(Team::Blue, Role::Jungle);
+        for (kills, structures, calls) in [(1, 0, true), (0, 1, true), (0, 0, false)] {
+            let mut g = crate::testkit::sandbox();
+            crate::jungle::spawn_objective(&mut g, Objective::Titan);
+            let blue = &mut g.teams[Team::Blue.index()];
+            (blue.kills, blue.structures_destroyed) = (kills, structures);
+            assert_eq!(g.champion_state(jungler).level, 1);
+            let mut seats = BotSeats::new(&g, 1);
+            for _ in 0..secs(jungler::CALL_DELAY_SECS + 1.0) {
+                seats.decide(&mut g);
+                g.tick();
+            }
+            let pit = g.map.pit(Objective::Titan);
+            let called = g.pings.iter().any(|p| {
+                p.seat == jungler
+                    && p.kind == PingKind::Objective
+                    && p.pos.distance(pit) <= CALL_PIT_RADIUS
+            });
+            assert_eq!(called, calls, "Blue kills {kills}, structures {structures}");
+        }
+    }
+
     /// While Blue holds the Titan blessing its laners, jungler, and support (whose bot
     /// laner is still in the fountain) push mid lane; Red, without it, keeps to its own
     /// lanes and its support farms bot.

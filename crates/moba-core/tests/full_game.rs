@@ -51,11 +51,12 @@ fn different_seeds_diverge() {
     assert_ne!(hashes(1).last(), hashes(2).last());
 }
 
+/// Acceptance plays 80 seeds: targets met on fewer seeds are often met by luck.
 #[test]
-#[ignore = "release only: plays 40 full matches"]
+#[ignore = "release only: plays 80 full matches"]
 fn bot_games_hit_targets() {
     let runs: Vec<_> = std::thread::scope(|scope| {
-        let games: Vec<_> = (1..=40)
+        let games: Vec<_> = (1..=80)
             .map(|seed| scope.spawn(move || collect_metrics(config(seed), DECIDE_EVERY)))
             .collect();
         games.into_iter().map(|g| g.join().unwrap()).collect()

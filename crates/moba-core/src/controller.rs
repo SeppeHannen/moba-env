@@ -1656,8 +1656,9 @@ mod tests {
         };
         let tower = structure_id(&g, Team::Red, kind).unwrap();
         // The brief asks for 6:00, but waves only reach the tower in force with each
-        // siege minion, at about 3:00, 4:30 and 6:00; it falls at 6:05 (see the report).
-        run_until(&mut g, 420.0, |g| !g.unit(tower).unwrap().alive);
+        // siege minion, at about 3:00, 4:30, 6:00 and 7:30. It fell at 6:05 on balance
+        // version 1; on version 3, with slower early levels, it falls at about 7:25.
+        run_until(&mut g, 480.0, |g| !g.unit(tower).unwrap().alive);
         assert!(g.events.iter().any(|(_, e)| matches!(
             e,
             Event::StructureDestroyed { team: Team::Red, kind: k, .. } if *k == kind

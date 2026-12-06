@@ -9,7 +9,7 @@ use crate::abilities::{AbilityEffect, Targeting, smite_damage};
 use crate::map::{CampId, CampKind, Objective};
 use crate::observe::{EnemyChampionView, UnitView, UnitViewKind};
 use crate::orders::{Action, CastTarget, PingKind, StandingOrder};
-use crate::types::{Lane, Slot};
+use crate::types::{Lane, Slot, Team};
 use crate::unit::MonsterKind;
 
 /// Goes after enemy champions this close (centre to centre) when `gankable`.
@@ -31,10 +31,11 @@ const SMITE_MIN_HP: f32 = 500.0;
 const SMITE_RESERVE_SECS: f32 = 60.0;
 /// Calls an objective (Ember, Titan) at these levels and above `CALL_HP`, after a
 /// delay drawn up to `CALL_DELAY_SECS`, and not again until `CALL_COOLDOWN_SECS`
-/// after the call lapses.
+/// after the call lapses. A team ahead on the public score calls Titan at any level
+/// (see `ahead`).
 const CALL_LEVEL: [u8; 2] = [5, 11];
 const CALL_HP: f32 = 0.7;
-const CALL_DELAY_SECS: f32 = 15.0;
+pub(super) const CALL_DELAY_SECS: f32 = 15.0;
 const CALL_COOLDOWN_SECS: f32 = 60.0;
 
 /// What the jungler remembers of its camps and calls.
@@ -232,10 +233,10 @@ fn call(bot: &mut ScriptedBot, cx: &Ctx, plan: &mut Plan) {
         return;
     }
     let level = cx.obs.me.level;
-    let Some(o) = [Objective::Ember, Objective::Titan]
-        .into_iter()
-        .find(|&o| cx.objective_alive(o) && level >= CALL_LEVEL[o as usize])
-    else {
+    let Some(o) = [Objective::Ember, Objective::Titan].into_iter().find(|&o| {
+        let ready = level >= CALL_LEVEL[o as usize] || (o == Objective::Titan && ahead(cx));
+        cx.objective_alive(o) && ready
+    }) else {
         return;
     };
     let at = *jungle
@@ -249,6 +250,17 @@ fn call(bot: &mut ScriptedBot, cx: &Ctx, plan: &mut Plan) {
         jungle.call_at = None;
         jungle.next_call_at = cx.now + CALL_SECS + CALL_COOLDOWN_SECS;
     }
+}
+
+/// Whether the team leads the enemy on the public score, kills plus structures
+/// destroyed. A team ahead forces Titan as soon as it is up, so the lead turns into the
+/// blessing that breaks bases; a team behind waits for its jungler's level.
+fn ahead(cx: &Ctx) -> bool {
+    let score = |t: Team| {
+        let s = cx.obs.score.teams[t.index()];
+        s.kills + s.structures_destroyed
+    };
+    score(cx.team) > score(cx.team.other())
 }
 
 /// Whether the jungler may go after `e` from afar: low or overextended, with an ally
