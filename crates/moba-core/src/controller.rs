@@ -384,8 +384,10 @@ fn is_tower(u: &Unit) -> bool {
     )
 }
 
-/// `Retreat`: plans once a path to the nearest standing allied tower and on from
-/// there to the fountain, then walks it. The order stays in force in the fountain.
+/// `Retreat`: plans once a path to the nearest standing allied tower closer to the
+/// fountain than the champion is (none that lies ahead) and on from there to the
+/// fountain, or straight to the fountain when there is none, then walks it. The order
+/// stays in force in the fountain.
 fn retreat(game: &mut Game, i: usize) {
     let u = &game.units[i];
     let Some(team) = u.team.filter(|_| u.path_goal.is_none()) else {
@@ -393,10 +395,13 @@ fn retreat(game: &mut Game, i: usize) {
     };
     let grid = &game.map.grid;
     let fountain = game.map.fountains[team.index()];
+    let home = u.pos.distance(fountain);
+    let behind = |t: &&Unit| t.pos.distance(fountain) < home;
     let towers = game
         .units
         .iter()
-        .filter(|t| t.team == u.team && t.alive && is_tower(t));
+        .filter(|t| t.team == u.team && t.alive && is_tower(t))
+        .filter(behind);
     let mut path = Vec::new();
     let mut from = u.pos;
     if let Some(leg) = nearest(team, u.pos, towers).and_then(|t| find_path(grid, from, t.pos)) {
@@ -2085,6 +2090,37 @@ mod tests {
         run_secs(&mut g, 5.0);
         assert_eq!(g.champion_state(s).order, StandingOrder::Retreat);
         assert!(g.champion(s).pos.distance(fountain) <= g.map.fountain_radius);
+    }
+
+    /// Just behind Blue's mid outer tower, toward the base, the nearest tower lies
+    /// ahead: Retreat heads for the inner tower instead, never back to the outer one.
+    #[test]
+    fn retreat_passes_over_a_tower_ahead() {
+        let mut g = sandbox();
+        let s = Seat(0);
+        let mid = |tier| {
+            let kind = StructureKind::Tower {
+                lane: Lane::Mid,
+                tier,
+            };
+            g.unit(structure_id(&g, Team::Blue, kind).unwrap())
+                .unwrap()
+                .pos
+        };
+        let (outer, inner) = (mid(TowerTier::Outer), mid(TowerTier::Inner));
+        let start = outer.move_towards(inner, 300.0);
+        assert!(g.map.grid.is_walkable(start));
+        place(&mut g, s, start);
+        order(&mut g, s, StandingOrder::Retreat);
+        let (mut to_outer, mut to_inner) = (f32::INFINITY, f32::INFINITY);
+        for _ in 0..secs(4.0) {
+            g.tick();
+            let p = g.champion(s).pos;
+            to_outer = to_outer.min(p.distance(outer));
+            to_inner = to_inner.min(p.distance(inner));
+        }
+        assert!(to_outer >= start.distance(outer), "turned back: {to_outer}");
+        assert!(to_inner < 100.0, "went by the inner tower: {to_inner}");
     }
 
     #[test]

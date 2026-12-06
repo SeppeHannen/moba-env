@@ -622,8 +622,8 @@ impl Ctx<'_> {
     }
 
     /// Where to fall back to: behind the nearest standing allied tower that is closer
-    /// to the fountain than the champion is, else the fountain. (`Retreat` would head
-    /// for the nearest allied tower even when it lies ahead.)
+    /// to the fountain than the champion is, else the fountain. (`Retreat` would walk
+    /// on past that tower to the fountain.)
     fn retreat_point(&self) -> Vec2 {
         let (me, fountain) = (self.obs.me.pos, self.fountain());
         let home = me.distance(fountain);
