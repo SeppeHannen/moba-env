@@ -425,7 +425,8 @@ They are checked at milestone 2 and again before publishing results.
   No hash-map iteration in game logic; units live in a vector with stable IDs; floats use only `+ - * / sqrt` (no trigonometry or other library math whose results can differ across platforms); no wall-clock access in `moba-core`.
 - Randomness: none in v1 game rules.
   The core's seeded RNG only keys the per-team observed-id permutation and jitters the scripted bots' timing.
-  An exact tie in the rules goes to a stateless hash of the seed, the tick, the site, and the tied units' observable keys (`ties::pick`), so no shared random stream couples one tie to another.
+  Each of those uses its own key, derived one-way from the game seed with SHA-256 and a per-purpose domain string, so one key reveals neither the seed nor another key.
+  An exact tie in the rules goes to a stateless hash of the tie key, the tick, the site, the unit the tie is broken for, and the tied units' observable keys (`ties::pick`), so no shared random stream couples one tie to another.
 - Performance: see section 3.
 - Pathfinding: A* on the navigation grid with path smoothing; recomputed when a standing order changes or its target moves far.
 - Tests:
