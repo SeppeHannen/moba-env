@@ -48,6 +48,8 @@ const HP_GAP: f32 = 2.0;
 const HP: &str = "#5fd35f";
 const STEALTH_WARD: &str = "#f3e26a";
 const SENTRY_WARD: &str = "#ff7be5";
+/// Opacity of the units Blue cannot see.
+const HIDDEN_OPACITY: f32 = 0.5;
 const RUBBLE: &str = "#5b5e55";
 const RUBBLE_EDGE: &str = "#2c2e29";
 const FOG: &str = "#0d1220";
@@ -92,40 +94,52 @@ pub fn render_map_svg(map: &MapData) -> String {
     s
 }
 
-/// A match state over the map: the structures (destroyed ones grey), then every
-/// living unit on top (wards, minions, monsters, and champions lettered by
-/// champion), HP bars on structures, champions, and buff and epic monsters, Blue's
-/// fog of war shading everything where Blue has no vision, and a title naming the
-/// dead champions.
+/// A match state over the map. Blue's fog of war shades the terrain where Blue has no
+/// vision; over it come the structures (destroyed ones grey; both teams always see
+/// them), then every living unit (wards, minions, monsters, and champions lettered
+/// by champion), faded when Blue cannot see it. Structures, champions, and buff and
+/// epic monsters have HP bars. A title names the dead champions.
 pub fn render_state_svg(game: &Game) -> String {
     let map = &game.map;
     let mut s = String::new();
     open(&mut s);
     terrain(&mut s, map);
     camps(&mut s, map, false);
+    fog(&mut s, game, Team::Blue);
+    // The boxes every marker drawn so far takes up (HP bars included), which the
+    // champion markers keep clear of.
+    let mut taken: Vec<[f32; 4]> = Vec::new();
     for u in &game.units {
         let (UnitKind::Structure(st), Some(team)) = (&u.kind, u.team) else {
             continue;
         };
+        let (x, y) = px(u.pos);
+        let (half_w, half_h) = structure_half_size(st.kind);
         if u.alive {
             structure(&mut s, st.kind, u.pos, team_color(team), LABEL);
-            let (x, y) = px(u.pos);
-            let (half_w, half_h) = structure_half_size(st.kind);
             hp_bar(&mut s, x, y - half_h - 1.0, 2.0 * half_w + 6.0, hp_frac(u));
         } else {
             structure(&mut s, st.kind, u.pos, RUBBLE, RUBBLE_EDGE);
         }
+        let bar_top = y - half_h - 1.0 - HP_GAP - HP_HEIGHT;
+        taken.push([
+            x - half_w - 3.0,
+            bar_top,
+            x + half_w + 3.0,
+            y + half_h + 1.0,
+        ]);
     }
     let living = || game.units.iter().filter(|u| u.alive);
+    let seen = |u: &Unit| u.visible_to[Team::Blue.index()];
     for u in living() {
         if let UnitKind::Ward(w) = &u.kind {
-            ward(&mut s, u, w.kind, u.visible_to[Team::Blue.index()]);
+            faded(&mut s, seen(u), |s| taken.push(ward(s, u, w.kind)));
         }
     }
     // A wave's minions walk the same path at the same speed, so several often stand
     // on one spot: minions of a kind within a stack disc's radius of the first one
-    // are drawn once, as a disc showing how many there are.
-    let mut stacks: Vec<(Vec2, &str, f32, u32)> = Vec::new();
+    // (and seen by Blue alike) are drawn once, as a disc showing how many there are.
+    let mut stacks: Vec<(Vec2, &str, f32, bool, u32)> = Vec::new();
     for u in living() {
         let UnitKind::Minion(m) = &u.kind else {
             continue;
@@ -134,57 +148,56 @@ pub fn render_state_svg(game: &Game) -> String {
             MinionKind::Melee | MinionKind::Caster => MINION_R,
             MinionKind::Siege | MinionKind::Super => LARGE_MINION_R,
         };
-        let color = u.team.map_or(CAMP, team_color);
-        let near = (stacks.iter_mut()).find(|(pos, c, size, _)| {
-            *c == color && *size == r && pos.distance(u.pos) < MINION_STACK_R * SCALE
+        let (color, visible) = (u.team.map_or(CAMP, team_color), seen(u));
+        let near = (stacks.iter_mut()).find(|(pos, c, size, v, _)| {
+            *c == color
+                && *size == r
+                && *v == visible
+                && pos.distance(u.pos) < MINION_STACK_R * SCALE
         });
         match near {
             Some((.., count)) => *count += 1,
-            None => stacks.push((u.pos, color, r, 1)),
+            None => stacks.push((u.pos, color, r, visible, 1)),
         }
     }
-    for (pos, color, r, count) in stacks {
+    for (pos, color, r, visible, count) in stacks {
         let (x, y) = px(pos);
         let r = if count > 1 { MINION_STACK_R } else { r };
-        let _ = writeln!(
-            s,
-            r#"<circle class="minion" cx="{x:.1}" cy="{y:.1}" r="{r}" fill="{color}" stroke="{HALO}" stroke-width="0.8"/>"#
-        );
-        if count > 1 {
+        faded(&mut s, visible, |s| {
             let _ = writeln!(
                 s,
-                r#"<text x="{x:.1}" y="{:.1}" font-size="7" font-weight="bold" text-anchor="middle" fill="{LABEL}">{count}</text>"#,
-                y + 2.5
+                r#"<circle class="minion" cx="{x:.1}" cy="{y:.1}" r="{r}" fill="{color}" stroke="{HALO}" stroke-width="0.8"/>"#
             );
-        }
+            if count > 1 {
+                let _ = writeln!(
+                    s,
+                    r#"<text x="{x:.1}" y="{:.1}" font-size="7" font-weight="bold" text-anchor="middle" fill="{LABEL}">{count}</text>"#,
+                    y + 2.5
+                );
+            }
+        });
+        let r = r + 0.4;
+        taken.push([x - r, y - r, x + r, y + r]);
     }
     for u in living() {
         if let Some(m) = u.monster() {
-            monster(&mut s, u, m.kind);
+            faded(&mut s, seen(u), |s| taken.push(monster(s, u, m.kind)));
         }
     }
     let champions: Vec<&Unit> = living().filter(|u| u.champion().is_some()).collect();
-    let structures: Vec<(Vec2, StructureKind)> = (game.units.iter())
-        .filter_map(|u| match &u.kind {
-            UnitKind::Structure(st) => Some((u.pos, st.kind)),
-            _ => None,
-        })
-        .collect();
-    for (u, (x, y)) in champions
-        .iter()
-        .zip(champion_spots(&champions, &structures))
-    {
+    for (u, (x, y)) in champions.iter().zip(champion_spots(&champions, taken)) {
         let Some(c) = u.champion() else { continue };
         let color = u.team.map_or(CAMP, team_color);
         let letter = &format!("{:?}", c.champ)[..1];
-        let _ = writeln!(
-            s,
-            r#"<g class="champion"><circle cx="{x:.1}" cy="{y:.1}" r="{CHAMPION_R}" fill="{color}" stroke="{LABEL}" stroke-width="1.5"/><text x="{x:.1}" y="{:.1}" font-size="10" font-weight="bold" text-anchor="middle" fill="{LABEL}">{letter}</text></g>"#,
-            y + 3.5
-        );
-        hp_bar(&mut s, x, y - CHAMPION_R - 0.75, CHAMPION_BAR_W, hp_frac(u));
+        faded(&mut s, seen(u), |s| {
+            let _ = writeln!(
+                s,
+                r#"<g class="champion"><circle cx="{x:.1}" cy="{y:.1}" r="{CHAMPION_R}" fill="{color}" stroke="{LABEL}" stroke-width="1.5"/><text x="{x:.1}" y="{:.1}" font-size="10" font-weight="bold" text-anchor="middle" fill="{LABEL}">{letter}</text></g>"#,
+                y + 3.5
+            );
+            hp_bar(s, x, y - CHAMPION_R - 0.75, CHAMPION_BAR_W, hp_frac(u));
+        });
     }
-    fog(&mut s, game, Team::Blue);
     let t = game.game_secs() as u32;
     let mut title = format!(
         "seed {} at {}:{:02}, shaded where Blue has no vision",
@@ -205,6 +218,17 @@ pub fn render_state_svg(game: &Game) -> String {
     );
     s.push_str("</svg>\n");
     s
+}
+
+/// Draws with `draw`, in a faded group unless `seen`.
+fn faded(s: &mut String, seen: bool, draw: impl FnOnce(&mut String)) {
+    if !seen {
+        let _ = writeln!(s, r#"<g opacity="{HIDDEN_OPACITY}">"#);
+    }
+    draw(s);
+    if !seen {
+        s.push_str("</g>\n");
+    }
 }
 
 fn open(s: &mut String) {
@@ -404,21 +428,10 @@ fn labels(s: &mut String, map: &MapData) {
 
 /// Where each of `champions` is drawn, in pixels: the spot nearest its position
 /// (searching outward in 2 px steps, up to 60 px) where its marker and HP bar overlap
-/// no structure (with its HP bar) and no champion drawn before it. Units walk through
-/// structures and through each other, so a marker may move a little off its unit.
-fn champion_spots(champions: &[&Unit], structures: &[(Vec2, StructureKind)]) -> Vec<(f32, f32)> {
-    let mut taken: Vec<[f32; 4]> = (structures.iter())
-        .map(|&(pos, kind)| {
-            let ((x, y), (half_w, half_h)) = (px(pos), structure_half_size(kind));
-            let bar_top = y - half_h - 1.0 - HP_GAP - HP_HEIGHT;
-            [
-                x - half_w - 3.0,
-                bar_top,
-                x + half_w + 3.0,
-                y + half_h + 1.0,
-            ]
-        })
-        .collect();
+/// none of the `taken` boxes (every other marker, HP bars included) and no champion
+/// drawn before it. Units walk through structures and through each other, so a
+/// marker may move a little off its unit.
+fn champion_spots(champions: &[&Unit], mut taken: Vec<[f32; 4]>) -> Vec<(f32, f32)> {
     let champion_box = |(x, y): (f32, f32)| {
         let (half_w, r) = (CHAMPION_BAR_W / 2.0, CHAMPION_R + 0.75);
         [x - half_w, y - r - HP_GAP - HP_HEIGHT, x + half_w, y + r]
@@ -469,28 +482,32 @@ fn hp_bar(s: &mut String, x: f32, top: f32, width: f32, frac: f32) {
     );
 }
 
-/// A ward: a diamond in its team's colour, outlined by kind, faded when `seen` is
-/// false (an enemy stealth ward is hidden even where Blue has vision).
-fn ward(s: &mut String, u: &Unit, kind: WardKind, seen: bool) {
+/// A ward: a diamond in its team's colour, outlined by kind. Returns the box it
+/// takes up.
+fn ward(s: &mut String, u: &Unit, kind: WardKind) -> [f32; 4] {
     let (x, y) = px(u.pos);
     let c = u.team.map_or(CAMP, team_color);
     let edge = match kind {
         WardKind::Stealth => STEALTH_WARD,
         WardKind::Sentry => SENTRY_WARD,
     };
-    let (r, opacity) = (WARD_R, if seen { 1.0 } else { 0.5 });
+    let r = WARD_R;
     let _ = writeln!(
         s,
-        r#"<polygon class="ward" points="{x:.1},{:.1} {:.1},{y:.1} {x:.1},{:.1} {:.1},{y:.1}" fill="{c}" stroke="{edge}" stroke-width="1.5" opacity="{opacity}"/>"#,
+        r#"<polygon class="ward" points="{x:.1},{:.1} {:.1},{y:.1} {x:.1},{:.1} {:.1},{y:.1}" fill="{c}" stroke="{edge}" stroke-width="1.5"/>"#,
         y - r,
         x + r,
         y + r,
         x - r
     );
+    // The outline's corners reach about a pixel past the diamond.
+    let r = r + 1.1;
+    [x - r, y - r, x + r, y + r]
 }
 
-/// A jungle monster or epic objective; buff and epic monsters get HP bars.
-fn monster(s: &mut String, u: &Unit, kind: MonsterKind) {
+/// A jungle monster or epic objective; buff and epic monsters get HP bars. Returns
+/// the box it takes up.
+fn monster(s: &mut String, u: &Unit, kind: MonsterKind) -> [f32; 4] {
     let (x, y) = px(u.pos);
     let (r, color, bar) = match kind {
         MonsterKind::HasteGuardian | MonsterKind::FuryGuardian => (6.0, CAMP, true),
@@ -502,9 +519,14 @@ fn monster(s: &mut String, u: &Unit, kind: MonsterKind) {
         s,
         r#"<circle cx="{x:.1}" cy="{y:.1}" r="{r}" fill="{color}" stroke="{HALO}" stroke-width="1"/>"#
     );
-    if bar {
-        hp_bar(s, x, y - r - 0.5, 2.0 * r + 8.0, hp_frac(u));
+    let edge = r + 0.5;
+    if !bar {
+        return [x - edge, y - edge, x + edge, y + edge];
     }
+    let width = 2.0 * r + 8.0;
+    hp_bar(s, x, y - edge, width, hp_frac(u));
+    let top = y - edge - HP_GAP - HP_HEIGHT;
+    [x - width / 2.0, top, x + width / 2.0, y + edge]
 }
 
 /// Shades every cell of the map `team` cannot see (by `vision::sees_point` at the
@@ -572,7 +594,96 @@ fn fog(s: &mut String, game: &Game, team: Team) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moba_core::{Game, GameConfig};
+    use moba_core::unit::{MinionState, WardState};
+    use moba_core::{Game, GameConfig, Lane, Seat, UnitId};
+
+    /// The number in attribute `name` of an SVG element written on one line.
+    fn attr(line: &str, name: &str) -> f32 {
+        let start = line.find(&format!(" {name}=\"")).unwrap() + name.len() + 3;
+        let len = line[start..].find('"').unwrap();
+        line[start..start + len].parse().unwrap()
+    }
+
+    /// Adds a copy of `like` as a new unit of another kind at `pos`.
+    fn add_unit(g: &mut Game, like: UnitId, kind: UnitKind, pos: Vec2) {
+        let mut u = g.unit(like).unwrap().clone();
+        u.id = UnitId(g.units.last().unwrap().id.0 + 1);
+        (u.kind, u.pos) = (kind, pos);
+        g.units.push(u);
+    }
+
+    /// A Blue stealth ward, and a stack of three Blue minions just below it, right
+    /// where Blue's top laner stands.
+    #[test]
+    fn champions_leave_wards_and_minions_in_sight() {
+        let mut g = Game::new(GameConfig::sandbox(0));
+        let gravel = g.champion_id(Seat(0));
+        let at = Vec2::new(6000.0, 6000.0);
+        g.units.iter_mut().find(|u| u.id == gravel).unwrap().pos = at;
+        let ward = WardState {
+            kind: WardKind::Stealth,
+            owner: Seat(0),
+            expires_at: None,
+        };
+        add_unit(&mut g, gravel, UnitKind::Ward(ward), at);
+        for _ in 0..3 {
+            let minion = MinionState::new(MinionKind::Melee, Lane::Mid);
+            add_unit(
+                &mut g,
+                gravel,
+                UnitKind::Minion(minion),
+                at + Vec2::new(0.0, -60.0),
+            );
+        }
+        let svg = render_state_svg(&g);
+        let mut others = Vec::new();
+        for line in svg.lines() {
+            if line.contains(r#"class="ward""#) {
+                let (x, y) = px(at);
+                others.push([x - WARD_R, y - WARD_R, x + WARD_R, y + WARD_R]);
+            } else if line.contains(r#"class="minion""#) {
+                let (x, y, r) = (attr(line, "cx"), attr(line, "cy"), attr(line, "r"));
+                assert_eq!(r, MINION_STACK_R);
+                others.push([x - r, y - r, x + r, y + r]);
+            }
+        }
+        assert_eq!(others.len(), 2, "one ward and one stack");
+        let champions: Vec<&str> = svg
+            .lines()
+            .filter(|l| l.contains(r#"class="champion""#))
+            .collect();
+        assert_eq!(champions.len(), 10);
+        for line in champions {
+            let (x, y) = (attr(line, "cx"), attr(line, "cy"));
+            let r = CHAMPION_R + 0.75;
+            let b = [
+                x - CHAMPION_BAR_W / 2.0,
+                y - r - HP_GAP - HP_HEIGHT,
+                x + CHAMPION_BAR_W / 2.0,
+                y + r,
+            ];
+            for o in &others {
+                let apart = b[2] <= o[0] || o[2] <= b[0] || b[3] <= o[1] || o[3] <= b[1];
+                assert!(apart, "champion at ({x}, {y}) covers {o:?}");
+            }
+        }
+    }
+
+    /// The fog lies under every unit, so units Blue sees are drawn crisp, and units
+    /// it does not see (Red's champions in their fountain) are faded instead.
+    #[test]
+    fn fog_lies_under_units_and_hidden_units_fade() {
+        let g = Game::new(GameConfig::sandbox(0));
+        let svg = render_state_svg(&g);
+        let fog = svg.find(r#"class="fog""#).unwrap();
+        let first_unit = svg.find(r#"class="champion""#).unwrap();
+        assert!(fog < first_unit);
+        assert_eq!(
+            svg.matches(&format!(r#"<g opacity="{HIDDEN_OPACITY}">"#))
+                .count(),
+            5
+        );
+    }
 
     #[test]
     fn state_svg_draws_champions_structures_and_fog() {

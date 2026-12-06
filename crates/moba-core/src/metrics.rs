@@ -12,7 +12,7 @@ use crate::events::Event;
 use crate::game::{EndReason, Game, GameConfig};
 use crate::map::{MAP_SIZE, StructureKind, TowerTier};
 use crate::math::Vec2;
-use crate::orders::{Command, StandingOrder};
+use crate::orders::{Action, CastTarget, Command, StandingOrder};
 use crate::types::{Role, Seat, Slot, TICKS_PER_SEC, Team, Tick, secs};
 use crate::unit::Unit;
 use crate::vision;
@@ -311,9 +311,16 @@ fn median_time(mut times: Vec<Option<f32>>) -> Option<f32> {
 /// Seconds until the first death when two copies of `champ` at `level` (no items,
 /// skill points spent by `default_level_order`) start 400 apart on open ground (the
 /// mid lane at the map's centre, as mirror images) in a sandbox game, each with
-/// `AttackUnit` on the other casting every learned ability it can aim at an enemy
-/// (ally-targeted ones cannot be). A duel with no death in 60 s reports 60.
+/// `AttackUnit` on the other casting every learned ability it can aim at an enemy,
+/// and casting each learned ability that may target the caster (Mend) on itself
+/// whenever it is hurt. Abilities that target another ally only (Bulwark) have no
+/// one to cast on. A duel with no death in 60 s reports 60.
 pub fn duel_ttk_secs(balance: &Balance, champ: ChampionKind, level: u8) -> f32 {
+    run_duel(balance, champ, level).0
+}
+
+/// `duel_ttk_secs`, with the game as the duel left it.
+fn run_duel(balance: &Balance, champ: ChampionKind, level: u8) -> (f32, Game) {
     let config = GameConfig {
         balance: Arc::new(balance.clone()),
         ..GameConfig::sandbox(0)
@@ -358,13 +365,30 @@ pub fn duel_ttk_secs(balance: &Balance, champ: ChampionKind, level: u8) -> f32 {
         )
         .expect("each duellist sees the other");
     }
+    // Ally-targeted abilities cannot be in a cast list; those that may target the
+    // caster (Mend) are cast on itself whenever it is hurt and they are ready.
+    let ranks = g.champion_state(seats[0]).ranks;
+    let self_casts: Vec<Slot> = [Slot::Q, Slot::W, Slot::E, Slot::R]
+        .into_iter()
+        .filter(|s| ranks[s.index()] > 0 && defs[s.index()].targeting == Targeting::AllyChampion)
+        .collect();
     for ticks in 1..=secs(DUEL_CAP_SECS) {
+        for seat in seats {
+            let me = g.champion(seat);
+            if me.hp < me.stats.max_hp {
+                let target = CastTarget::Unit(me.id);
+                for &slot in &self_casts {
+                    // Refused at no cost while on cooldown or short of mana.
+                    let _ = g.issue(seat, Command::Act(Action::Cast { slot, target }));
+                }
+            }
+        }
         g.tick();
         if seats.iter().any(|&s| !g.champion(s).alive) {
-            return ticks as f32 / TICKS_PER_SEC as f32;
+            return (ticks as f32 / TICKS_PER_SEC as f32, g);
         }
     }
-    DUEL_CAP_SECS
+    (DUEL_CAP_SECS, g)
 }
 
 /// Where the Blue and the Red duellist start: `DUEL_DISTANCE` apart on the mid lane,
@@ -653,6 +677,27 @@ mod tests {
         let b = Balance::default();
         let t = duel_ttk_secs(&b, ChampionKind::Gravel, 6);
         assert!(t > 0.0 && t <= 60.0, "{t}");
+    }
+
+    /// Mend (Mender's W, an ally-targeted heal that may target the caster) cannot be
+    /// in an `AttackUnit` cast list, yet the duel uses every ability Mender can use
+    /// alone: each Mender heals herself.
+    #[test]
+    fn mender_duel_casts_mend() {
+        let b = Balance::default();
+        let mend = &b.champion(ChampionKind::Mender).abilities[Slot::W.index()];
+        assert_eq!(mend.targeting, Targeting::AllyChampion);
+        let (secs, g) = run_duel(&b, ChampionKind::Mender, 6);
+        for seat in [Seat(4), Seat(9)] {
+            let c = g.champion_state(seat);
+            assert_eq!(c.champ, ChampionKind::Mender);
+            assert!(
+                c.ready_at[Slot::W.index()] > 0,
+                "{seat:?} never cast Mend in {secs} s"
+            );
+            // Bulwark targets another ally only: there is none to cast it on.
+            assert_eq!(c.ready_at[Slot::E.index()], 0);
+        }
     }
 
     #[test]
