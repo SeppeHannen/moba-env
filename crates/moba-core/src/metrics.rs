@@ -723,9 +723,10 @@ mod tests {
             max_game_secs: 600,
             ..GameConfig::default()
         };
+        let version = config.balance.version;
         let m = collect_metrics(config, 10);
         assert_eq!(m.seed, 3);
-        assert_eq!(m.balance_version, 1);
+        assert_eq!(m.balance_version, version);
         assert_eq!(m.reason, EndReason::TimeCap);
         assert_eq!(m.duration_secs, 600.0);
         assert!(m.gpm.iter().all(|&g| g > 0.0), "{:?}", m.gpm);

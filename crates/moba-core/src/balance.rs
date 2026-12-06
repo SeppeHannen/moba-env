@@ -157,9 +157,9 @@ impl Default for EconomyBalance {
     fn default() -> EconomyBalance {
         EconomyBalance {
             starting_gold: 500.0,
-            passive_gold_per_sec: 2.75,
+            passive_gold_per_sec: 3.0,
             passive_gold_start_secs: 60.0,
-            minion_gold: [26.0, 18.0, 75.0, 75.0],
+            minion_gold: [26.0, 16.0, 75.0, 80.0],
             kill_gold: 500.0,
             assist_pool: 150.0,
             assist_window_secs: 10.0,
@@ -686,7 +686,7 @@ fn default_items() -> [ItemDef; 17] {
 impl Default for Balance {
     fn default() -> Balance {
         Balance {
-            version: 1,
+            version: 2,
             champions: default_champions(),
             combat: CombatBalance {
                 champion_radius: 35.0,
@@ -1211,7 +1211,7 @@ mod tests {
     #[test]
     fn champion_defs_indexed_by_kind() {
         let b = Balance::default();
-        assert_eq!(b.version, 1);
+        assert_eq!(b.version, 2);
         let gravel = b.champion(ChampionKind::for_role(Role::Top));
         assert_eq!((gravel.base.max_hp, gravel.base.ad), (650.0, 64.0));
         assert!(!gravel.ranged);
