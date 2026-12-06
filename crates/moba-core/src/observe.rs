@@ -1098,6 +1098,47 @@ mod tests {
         assert_eq!(ended, Some(lose + 1));
     }
 
+    /// Blue's Gravel attacking a Red minion in sight that leaves Blue's sight during
+    /// the next tick: moved into fog after a tick, before the vision phase notices.
+    fn target_about_to_leave_sight() -> (Game, UnitId) {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, BLUE, p);
+        hold_fire(&mut g, BLUE);
+        let d = spawn_dummy(&mut g, Some(Team::Red), p + Vec2::new(600.0, 0.0), 1000.0);
+        let attack = StandingOrder::AttackUnit {
+            target: d,
+            cast: vec![],
+        };
+        g.issue(BLUE, Command::Order(attack)).unwrap();
+        g.tick();
+        g.unit_mut(d).unwrap().pos = landmark(&g, "red north jungle");
+        (g, d)
+    }
+
+    #[test]
+    fn target_dying_as_it_leaves_sight_changes_nothing_until_the_timer() {
+        let (mut alive, _) = target_about_to_leave_sight();
+        let (mut dead, d) = target_about_to_leave_sight();
+        // It dies in the tick it leaves sight, where Blue does not see it go.
+        dead.apply_damage(d, 1e6, DamageType::True, None);
+        let last_seen = alive.tick;
+        let lose = secs(alive.balance().vision.lose_target_secs);
+        let mut ended = None;
+        for _ in 0..lose + 5 {
+            alive.tick();
+            dead.tick();
+            let obs = alive.observe(BLUE, 0);
+            assert_eq!(obs, dead.observe(BLUE, 0), "tick {}", alive.tick);
+            if ended.is_none() && obs.me.order == StandingOrder::Hold {
+                ended = Some(alive.tick);
+            }
+        }
+        assert!(dead.unit(d).is_none(), "the minion died and was removed");
+        // Last seen as tick 1 began; the timer ends the order during tick 1 + `lose`.
+        assert_eq!(ended, Some(last_seen + lose + 1));
+    }
+
     /// Where Red's first mid wave is 50 s in, before Blue sees it.
     fn red_mid_wave(g: &Game) -> Vec<&Unit> {
         let mid = |u: &&Unit| matches!(&u.kind, UnitKind::Minion(m) if m.lane == Lane::Mid);

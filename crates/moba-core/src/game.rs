@@ -134,6 +134,10 @@ pub struct Game {
     pub(crate) sightings: [Sightings; 2],
     /// Each team's vision sources as the last vision phase found them.
     pub(crate) vision_sources: [Vec<vision::Source>; 2],
+    /// Per team, the units of others it saw go in the tick of the last vision phase
+    /// (died, or a ward that expired): in its sight as that tick began, and where its
+    /// vision reached them at the end of it. One that left its sight first is not here.
+    pub(crate) seen_going: [Vec<UnitId>; 2],
 }
 
 impl Game {
@@ -161,6 +165,7 @@ impl Game {
             pending_hits: Vec::new(),
             sightings: Default::default(),
             vision_sources: Default::default(),
+            seen_going: Default::default(),
         };
         let balance = Arc::clone(&g.config.balance);
         let map = Arc::clone(&g.map);

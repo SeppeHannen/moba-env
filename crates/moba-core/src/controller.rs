@@ -217,7 +217,8 @@ fn note_sighting(game: &mut Game, i: usize) {
 /// `lose_target_secs`, the order ends (see `note_sighting`). Whether a target out of
 /// sight lives makes no difference, so the order reveals nothing hidden. It ends at
 /// once when the team saw the target go: a structure seen destroyed, or a unit that
-/// was in sight when the tick it died (or expired, for a ward) began.
+/// died (or expired, for a ward) in the team's sight (`Game::seen_going`). A unit
+/// that left sight in the tick it went counts as out of sight.
 fn attack_unit(game: &mut Game, i: usize, target: UnitId, cast: &[Slot]) {
     let now = game.tick;
     let u = &game.units[i];
@@ -234,11 +235,12 @@ fn attack_unit(game: &mut Game, i: usize, target: UnitId, cast: &[Slot]) {
         }
         None => {}
     }
-    let gone = game.unit(target).is_none_or(|t| !t.alive);
+    let saw_go = u
+        .team
+        .is_some_and(|team| game.seen_going[team.index()].contains(&target));
     let lose_after = secs(game.balance().vision.lose_target_secs);
     match u.champion().and_then(|c| c.attack_seen) {
-        // `note_sighting` saw it at the start of the previous tick, the tick it went.
-        Some((at, _)) if gone && at + 1 >= now => finish(game, i),
+        Some(_) if saw_go => finish(game, i),
         Some((at, pos)) if now - at < lose_after => {
             // A windup already under way still lands; no new attack starts.
             if u.attack.windup_done_at.is_none() {

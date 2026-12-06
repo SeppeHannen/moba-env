@@ -116,10 +116,27 @@ pub fn sees_point(game: &Game, team: Team, p: Vec2) -> bool {
 /// (edge to edge) of one of its sources with a clear line between their centres,
 /// where a unit in a bush is seen only from inside the same bush and a stealth ward
 /// only by sentry wards. Every unit is judged from the same state, so unit order
-/// cannot matter.
+/// cannot matter. It also notes which units each team saw go this tick (see
+/// `Game::seen_going`).
 pub(crate) fn vision_phase(game: &mut Game) {
     let (grid, now) = (&game.map.grid, game.tick);
     let sources = Team::ALL.map(|team| sources(game, team));
+    // A unit of another team that the team saw as the tick began and that goes with
+    // it, judged where it went by the rule for one that stays.
+    game.seen_going = Team::ALL.map(|team| {
+        let t = team.index();
+        game.units
+            .iter()
+            .filter(|u| {
+                u.visible_to[t]
+                    && u.team != Some(team)
+                    && !matches!(u.kind, UnitKind::Structure(_))
+                    && !outlasts(u, now)
+                    && seen_by(grid, &sources[t], u)
+            })
+            .map(|u| u.id)
+            .collect()
+    });
     let seen: Vec<[bool; 2]> = game
         .units
         .iter()
