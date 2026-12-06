@@ -18,6 +18,7 @@ use crate::stats::{DamageType, StatMods, Stats, effective_stats};
 use crate::structures;
 use crate::types::{DT, Seat, TICKS_PER_SEC, Team, Tick, UnitId};
 use crate::unit::{AttackState, ChampionState, StatusKind, StructureState, Unit, UnitKind};
+use crate::vision;
 use std::sync::Arc;
 
 /// Offsets of each role's spawn point (in `Role::ALL` order) from its team's fountain.
@@ -166,6 +167,7 @@ impl Game {
             let mut state = ChampionState::new(seat);
             state.gold = balance.economy.starting_gold;
             state.skill_points = 1;
+            state.ward_charges = balance.vision.ward_charges;
             let base = balance.champion(state.champ).stats_at(state.level);
             g.champion_ids[seat.0 as usize] = g.spawn_unit(
                 Some(seat.team()),
@@ -175,6 +177,7 @@ impl Game {
                 base,
             );
         }
+        vision::vision_phase(&mut g);
         g
     }
 
@@ -195,7 +198,8 @@ impl Game {
         Some(&mut self.units[i])
     }
 
-    /// Adds a unit at full HP and mana with the next id.
+    /// Adds a unit at full HP and mana with the next id. Until the next vision phase
+    /// only its own team sees it (both teams, for a structure).
     pub(crate) fn spawn_unit(
         &mut self,
         team: Option<Team>,
@@ -207,6 +211,7 @@ impl Game {
         let id = UnitId(self.next_id);
         self.next_id += 1;
         let stats = effective_stats(&self.balance().combat, &base, &StatMods::default(), 0.0);
+        let visible_to = vision::initial_visibility(team, &kind);
         self.units.push(Unit {
             id,
             team,
@@ -224,7 +229,7 @@ impl Game {
             repath_at: 0,
             dash: None,
             alive: true,
-            visible_to: [true; 2],
+            visible_to,
         });
         id
     }
@@ -257,7 +262,7 @@ impl Game {
         self.movement_phase();
         combat::combat_phase(self);
         self.death_phase();
-        self.vision_phase();
+        vision::vision_phase(self);
         self.cleanup_phase();
     }
 
@@ -272,7 +277,8 @@ impl Game {
     }
 
     /// Fingerprint of the tick, every unit's id, position, HP, mana, liveness and
-    /// status count, and each champion's gold, experience, level, order kind, and items.
+    /// status count, each champion's gold, experience, level, order kind, items, and
+    /// ward charges, and each ward's owner, kind, and expiry.
     pub fn state_hash(&self) -> u64 {
         let mut h = StateHasher::new();
         h.u32(self.tick);
@@ -292,18 +298,26 @@ impl Game {
                 for slot in &c.items {
                     h.u32(slot.map_or(0, |s| (s.id.index() as u32 + 1) * 16 + u32::from(s.count)));
                 }
+                h.u32(u32::from(c.ward_charges));
+                h.u32(c.ward_recharge_at);
+            }
+            if let UnitKind::Ward(w) = &u.kind {
+                h.u32(u32::from(w.owner.0));
+                h.u32(w.kind as u32);
+                h.u32(w.expires_at.map_or(0, |t| t + 1));
             }
         }
         h.finish()
     }
 
-    /// Minion waves, passive income, champion respawns, barracks respawns, camps, and
-    /// epic objectives.
+    /// Minion waves, passive income, champion respawns, barracks respawns, camps,
+    /// epic objectives, and stealth ward charges.
     fn spawn_phase(&mut self) {
         minions::spawn_phase(self);
         economy::spawn_phase(self);
         structures::spawn_phase(self);
         jungle::spawn_phase(self);
+        vision::recharge_wards(self);
     }
 
     /// Expires statuses, applies burns and regeneration, and recomputes effective stats.
@@ -448,12 +462,10 @@ impl Game {
         structures::check_outcome(self);
     }
 
-    /// Recomputes `visible_to`; without fog of war every unit stays visible to both teams.
-    fn vision_phase(&mut self) {}
-
     fn cleanup_phase(&mut self) {
         minions::cleanup_phase(self);
         jungle::cleanup_phase(self);
+        vision::cleanup_phase(self);
         effects::cleanup_phase(self);
         self.tick += 1;
     }

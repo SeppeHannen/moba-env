@@ -4,6 +4,7 @@ use crate::items::{self, ItemId};
 use crate::map::{CampId, Objective};
 use crate::math::Vec2;
 use crate::types::{Lane, Seat, Slot, UnitId};
+use crate::vision;
 
 /// What a seat can tell its champion to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -117,12 +118,17 @@ impl Game {
             Command::Act(Action::Buy(item)) => items::buy(self, seat, item),
             Command::Act(Action::Sell(item)) => items::sell(self, seat, item),
             Command::Act(Action::UsePotion) => items::use_potion(self, seat),
+            Command::Act(Action::PlaceWard { pos, kind }) => {
+                vision::place_ward(self, seat, pos, kind)
+            }
             Command::Act(_) => Err(Reject::NotImplemented),
         }
     }
 
     /// Replacing the order cancels any attack windup and makes the controller plan a new
-    /// path on the next tick, regardless of the automatic re-path throttle.
+    /// path on the next tick, regardless of the automatic re-path throttle. An
+    /// `AttackUnit` target must be a living unit of another team (`InvalidTarget`)
+    /// that the seat's team sees (`NotVisible`).
     fn set_order(&mut self, seat: Seat, order: StandingOrder) -> Result<(), Reject> {
         let me = self.champion(seat);
         if !me.alive {
@@ -142,10 +148,17 @@ impl Game {
                 if !attackable {
                     return Err(Reject::InvalidTarget);
                 }
+                if !vision::is_visible(self, seat.team(), *target) {
+                    return Err(Reject::NotVisible);
+                }
             }
             _ => return Err(Reject::NotImplemented),
         }
         let (id, now) = (me.id, self.tick);
+        let seen = match &order {
+            StandingOrder::AttackUnit { target, .. } => self.unit(*target).map(|t| (now, t.pos)),
+            _ => None,
+        };
         let u = self.unit_mut(id).expect("champions are never removed");
         let c = u
             .champion_mut()
@@ -154,6 +167,7 @@ impl Game {
             return Ok(());
         }
         c.order = order;
+        c.attack_seen = seen;
         u.attack.cancel(now);
         u.path_goal = None;
         u.repath_at = now;
@@ -207,6 +221,10 @@ mod tests {
         for t in [me, ally, ally_tower] {
             assert_eq!(g.issue(Seat(0), attack(t)), Err(Reject::InvalidTarget));
         }
+        // An enemy in sight.
+        let p = open_point(0);
+        place(&mut g, Seat(0), p);
+        place(&mut g, Seat(5), p + Vec2::new(300.0, 0.0));
         let enemy = g.champion_id(Seat(5));
         assert_eq!(g.issue(Seat(0), attack(enemy)), Ok(()));
     }

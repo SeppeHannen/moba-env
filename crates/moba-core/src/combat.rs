@@ -5,6 +5,7 @@ use crate::math::Vec2;
 use crate::stats::{DamageType, mitigate};
 use crate::types::{DT, Team, UnitId, secs};
 use crate::unit::{StatusKind, Unit, UnitKind};
+use crate::vision;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Projectile {
@@ -374,7 +375,15 @@ fn heal_source(game: &mut Game, hit: &Hit) {
 
 /// A basic attack, projectile, zone pulse, or dash reaching its target. A status from
 /// `on_hit` counts its duration from the next tick, since this tick's actions are over.
+/// A ward takes neither damage nor statuses (see `vision::hit_ward`).
 fn land_hit(game: &mut Game, hit: &Hit) {
+    if game
+        .unit(hit.target)
+        .is_some_and(|t| matches!(t.kind, UnitKind::Ward(_)))
+    {
+        vision::hit_ward(game, hit.target, hit.source);
+        return;
+    }
     game.apply_damage(hit.target, hit.damage, hit.dtype, Some(hit.source));
     let statuses = match &hit.on_hit {
         OnHit::None | OnHit::HealSource { .. } => &[][..],
@@ -394,9 +403,11 @@ impl Game {
     /// resist, then absorbed by shields (soonest-expiring first) before reaching HP.
     /// Damage between enemy champions updates assist and aggro tracking and the
     /// source's damage log; a champion damaging a monster makes it and its campmates
-    /// ready to fight back. A unit at zero HP that the death phase has not yet
-    /// processed loses no more HP, but champion hits on it still register for credit.
-    /// Invulnerable structures and resetting monsters take nothing.
+    /// ready to fight back. A champion standing in a bush that damages an enemy
+    /// champion is revealed (`StatusKind::Revealed`) for the reveal time. A unit at
+    /// zero HP that the death phase has not yet processed loses no more HP, but
+    /// champion hits on it still register for credit. Invulnerable structures,
+    /// resetting monsters, and wards (see `vision::hit_ward`) take nothing.
     pub(crate) fn apply_damage(
         &mut self,
         target: UnitId,
@@ -408,7 +419,11 @@ impl Game {
             return 0.0;
         };
         let t = &self.units[ti];
-        if !t.alive || !crate::structures::can_be_damaged(self, t) || jungle::is_invulnerable(t) {
+        if !t.alive
+            || matches!(t.kind, UnitKind::Ward(_))
+            || !crate::structures::can_be_damaged(self, t)
+            || jungle::is_invulnerable(t)
+        {
             return 0.0;
         }
         let src = source.and_then(|s| self.unit(s));
@@ -422,6 +437,7 @@ impl Game {
         let champion_hit = src
             .filter(|s| t.champion().is_some() && s.team != t.team)
             .and_then(Unit::seat);
+        let from_bush = src.is_some_and(|s| self.map.grid.bush_at(s.pos).is_some());
 
         let now = self.tick;
         let t = &mut self.units[ti];
@@ -464,6 +480,13 @@ impl Game {
             {
                 c.last_champion_damage = Some((now, target));
                 c.log.damage_to_champions += dealt;
+            }
+            if let Some(source) = source
+                && from_bush
+            {
+                // Seen from this tick's vision phase for the reveal time.
+                let until = now + secs(self.config.balance.vision.reveal_secs);
+                effects::push_status(self, source, StatusKind::Revealed, until, None);
             }
         }
         if let Some(source) = source

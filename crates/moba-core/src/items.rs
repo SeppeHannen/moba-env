@@ -6,7 +6,7 @@ use crate::game::Game;
 use crate::orders::Reject;
 use crate::stats::{StatMods, effective_stats};
 use crate::types::{Seat, secs};
-use crate::unit::{Status, StatusKind, Unit};
+use crate::unit::{ChampionState, Status, StatusKind, Unit};
 
 /// Number of inventory slots.
 pub const SLOTS: usize = 6;
@@ -167,14 +167,7 @@ pub(crate) fn use_potion(game: &mut Game, seat: Seat) -> Result<(), Reject> {
     if !game.champion(seat).alive {
         return Err(Reject::Dead);
     }
-    let Some(index) = game
-        .champion_state(seat)
-        .items
-        .iter()
-        .position(|s| s.is_some_and(|s| s.id == ItemId::HealthPotion))
-    else {
-        return Err(Reject::NotOwned);
-    };
+    let index = slot_of(game.champion_state(seat), ItemId::HealthPotion).ok_or(Reject::NotOwned)?;
     let shop = &game.balance().shop;
     let (per_sec, duration) = (shop.potion_heal / shop.potion_secs, shop.potion_secs);
     let expires_at = game.tick + secs(duration);
@@ -185,22 +178,28 @@ pub(crate) fn use_potion(game: &mut Game, seat: Seat) -> Result<(), Reject> {
         expires_at,
         source: None,
     });
-    let c = u.champion_mut().expect("champion state");
-    let slot = c.items[index].as_mut().expect("slot found above");
+    take_one(u.champion_mut().expect("champion state"), index);
+    Ok(())
+}
+
+/// The first slot holding `item`.
+pub(crate) fn slot_of(c: &ChampionState, item: ItemId) -> Option<usize> {
+    c.items.iter().position(|s| s.is_some_and(|s| s.id == item))
+}
+
+/// Uses up one item of the stack in slot `index`, emptying the slot after the last.
+/// For consumables, which give no stats.
+pub(crate) fn take_one(c: &mut ChampionState, index: usize) {
+    let slot = c.items[index].as_mut().expect("an occupied slot");
     slot.count -= 1;
     if slot.count == 0 {
         c.items[index] = None;
     }
-    Ok(())
 }
 
 /// Applies `change` to the champion's state, then recomputes its effective stats.
 /// Health and mana the change adds to the maximum are gained at once.
-fn change_inventory(
-    game: &mut Game,
-    seat: Seat,
-    change: impl FnOnce(&mut crate::unit::ChampionState),
-) {
+fn change_inventory(game: &mut Game, seat: Seat, change: impl FnOnce(&mut ChampionState)) {
     let id = game.champion_id(seat);
     let balance = std::sync::Arc::clone(&game.config.balance);
     let u = game.unit_mut(id).expect("champions are never removed");

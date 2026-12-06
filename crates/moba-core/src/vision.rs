@@ -1,0 +1,1009 @@
+//! Fog of war (spec section 6.12): what each team sees, bushes, and wards.
+
+use crate::balance::VisionBalance;
+use crate::game::Game;
+use crate::items::{self, ItemId};
+use crate::map::{BushId, NavGrid, StructureKind};
+use crate::math::Vec2;
+use crate::orders::{Reject, WardKind};
+use crate::stats::Stats;
+use crate::types::{Seat, Team, UnitId, secs};
+use crate::unit::{StatusKind, Unit, UnitKind, WardState};
+use std::sync::Arc;
+
+/// Whether `team` sees unit `id` as of the last vision phase.
+pub fn is_visible(game: &Game, team: Team, id: UnitId) -> bool {
+    game.unit(id).is_some_and(|u| u.visible_to[team.index()])
+}
+
+/// What a team sees at once, before any vision phase has run: its own units, and
+/// every structure.
+pub(crate) fn initial_visibility(team: Option<Team>, kind: &UnitKind) -> [bool; 2] {
+    Team::ALL.map(|t| team == Some(t) || matches!(kind, UnitKind::Structure(_)))
+}
+
+/// A unit giving its team vision, as the vision phase found it.
+struct Source {
+    pos: Vec2,
+    /// Sight radius plus the source's own radius.
+    reach: f32,
+    bush: Option<BushId>,
+    /// Only sentry wards see stealth wards.
+    sentry: bool,
+}
+
+/// How far `u` sees, if it gives its team vision: living champions, minions, towers,
+/// and wards do; monsters, barracks, and cores do not.
+fn sight(b: &VisionBalance, u: &Unit) -> Option<f32> {
+    if !u.alive || u.team.is_none() {
+        return None;
+    }
+    match &u.kind {
+        UnitKind::Champion(_) => Some(b.champion_sight),
+        UnitKind::Minion(_) => Some(b.minion_sight),
+        UnitKind::Structure(s) => matches!(
+            s.kind,
+            StructureKind::Tower { .. } | StructureKind::CoreTower { .. }
+        )
+        .then_some(b.tower_sight),
+        UnitKind::Ward(w) => Some(match w.kind {
+            WardKind::Stealth => b.stealth_ward_sight,
+            WardKind::Sentry => b.sentry_ward_sight,
+        }),
+        UnitKind::Monster(_) => None,
+    }
+}
+
+/// Vision phase: sets every unit's `visible_to`. A team always sees its own units
+/// and every structure, alive or not. It sees another living unit that is revealed
+/// (`StatusKind::Revealed`), or that is within the sight radius (edge to edge) of
+/// one of its sources with a clear line between their centres, where a unit in a
+/// bush is seen only from inside the same bush and a stealth ward only by sentry
+/// wards. Every unit is judged from the same state, so unit order cannot matter.
+pub(crate) fn vision_phase(game: &mut Game) {
+    let b = &game.config.balance.vision;
+    let grid = &game.map.grid;
+    let mut sources: [Vec<Source>; 2] = [Vec::new(), Vec::new()];
+    for u in &game.units {
+        if let (Some(team), Some(sight)) = (u.team, sight(b, u)) {
+            sources[team.index()].push(Source {
+                pos: u.pos,
+                reach: sight + u.radius,
+                bush: grid.bush_at(u.pos),
+                sentry: matches!(&u.kind, UnitKind::Ward(w) if w.kind == WardKind::Sentry),
+            });
+        }
+    }
+    let seen: Vec<[bool; 2]> = game
+        .units
+        .iter()
+        .map(|u| {
+            if matches!(u.kind, UnitKind::Structure(_)) {
+                return [true; 2];
+            }
+            Team::ALL.map(|team| {
+                u.team == Some(team) || (u.alive && seen_by(grid, &sources[team.index()], u))
+            })
+        })
+        .collect();
+    for (u, v) in game.units.iter_mut().zip(seen) {
+        u.visible_to = v;
+    }
+}
+
+/// Whether a team with `sources` sees `u`, a living unit of another team or none.
+/// The cheap tests come first; line of sight is walked only for sources in reach.
+fn seen_by(grid: &NavGrid, sources: &[Source], u: &Unit) -> bool {
+    if u.statuses.iter().any(|s| s.kind == StatusKind::Revealed) {
+        return true;
+    }
+    let stealth = matches!(&u.kind, UnitKind::Ward(w) if w.kind == WardKind::Stealth);
+    let bush = grid.bush_at(u.pos);
+    sources.iter().any(|s| {
+        let reach = s.reach + u.radius;
+        (s.sentry || !stealth)
+            && s.pos.distance_sq(u.pos) <= reach * reach
+            && bush.is_none_or(|b| s.bush == Some(b))
+            && grid.line_of_sight(s.pos, u.pos)
+    })
+}
+
+/// Places a ward for `seat` at `pos`: a stealth ward uses one of the champion's
+/// charges, a sentry ward one Sentry Ward from its inventory. Checks in order:
+/// `Dead`; `OnCooldown` for a stealth ward with no charge left, `NotOwned` for a
+/// sentry ward with none held; `InvalidPoint` for a point that is not finite;
+/// `OutOfRange` beyond the place range from the champion's centre (the rule for
+/// point casts); `InvalidPoint` for a point that is not walkable. A rejected
+/// placement costs nothing. When the champion already has the most wards of the
+/// kind allowed on the map, its oldest of that kind is removed.
+pub(crate) fn place_ward(
+    game: &mut Game,
+    seat: Seat,
+    pos: Vec2,
+    kind: WardKind,
+) -> Result<(), Reject> {
+    let balance = Arc::clone(&game.config.balance);
+    let b = &balance.vision;
+    let me = game.champion(seat);
+    if !me.alive {
+        return Err(Reject::Dead);
+    }
+    let c = me.champion().expect("champion units hold champion state");
+    let sentry_slot = match kind {
+        WardKind::Stealth if c.ward_charges == 0 => return Err(Reject::OnCooldown),
+        WardKind::Stealth => None,
+        WardKind::Sentry => Some(items::slot_of(c, ItemId::SentryWard).ok_or(Reject::NotOwned)?),
+    };
+    if !(pos.x.is_finite() && pos.y.is_finite()) {
+        return Err(Reject::InvalidPoint);
+    }
+    if me.pos.distance(pos) > b.ward_place_range {
+        return Err(Reject::OutOfRange);
+    }
+    if !game.map.grid.is_walkable(pos) {
+        return Err(Reject::InvalidPoint);
+    }
+    let (id, now) = (me.id, game.tick);
+    let c = game
+        .unit_mut(id)
+        .and_then(Unit::champion_mut)
+        .expect("champion state");
+    match sentry_slot {
+        Some(index) => items::take_one(c, index),
+        None => {
+            // The recharge clock runs while the champion is below its charges.
+            if c.ward_charges >= b.ward_charges {
+                c.ward_recharge_at = now + secs(b.ward_recharge_secs);
+            }
+            c.ward_charges -= 1;
+        }
+    }
+    let limit = usize::from(match kind {
+        WardKind::Stealth => b.max_stealth_wards,
+        WardKind::Sentry => b.max_sentry_wards,
+    });
+    let mine: Vec<UnitId> = game
+        .units
+        .iter()
+        .filter(|u| matches!(&u.kind, UnitKind::Ward(w) if w.owner == seat && w.kind == kind))
+        .map(|u| u.id)
+        .collect();
+    // Ids grow with placement, so the first are the oldest.
+    let excess = (mine.len() + 1).saturating_sub(limit).min(mine.len());
+    game.units.retain(|u| !mine[..excess].contains(&u.id));
+    add_ward(game, seat, kind, pos);
+    Ok(())
+}
+
+/// Adds a ward of `seat`'s at `pos`, without the checks of `place_ward`. A stealth
+/// ward expires after its lifetime; a sentry ward lasts until killed.
+pub(crate) fn add_ward(game: &mut Game, seat: Seat, kind: WardKind, pos: Vec2) -> UnitId {
+    let b = Arc::clone(&game.config.balance);
+    let expires_at = match kind {
+        WardKind::Stealth => Some(game.tick + secs(b.vision.stealth_ward_secs)),
+        WardKind::Sentry => None,
+    };
+    let state = WardState {
+        kind,
+        owner: seat,
+        expires_at,
+    };
+    let base = Stats {
+        max_hp: b.vision.ward_hp,
+        ..Stats::default()
+    };
+    game.spawn_unit(
+        Some(seat.team()),
+        UnitKind::Ward(state),
+        pos,
+        b.combat.ward_radius,
+        base,
+    )
+}
+
+/// Spawn phase: a champion below its stealth ward charges gets one back on the tick
+/// that completes its recharge time, dead or alive; the next is due a full recharge
+/// time after that.
+pub(crate) fn recharge_wards(game: &mut Game) {
+    let balance = Arc::clone(&game.config.balance);
+    let b = &balance.vision;
+    let now = game.tick;
+    for u in &mut game.units {
+        if let Some(c) = u.champion_mut()
+            && c.ward_charges < b.ward_charges
+            && now + 1 >= c.ward_recharge_at
+        {
+            c.ward_charges += 1;
+            c.ward_recharge_at += secs(b.ward_recharge_secs);
+        }
+    }
+}
+
+/// A champion basic attack reaching a ward removes one HP, whatever its damage;
+/// nothing else harms a ward. (Abilities, Smite, minions, towers, and monsters
+/// never target or touch wards, so a champion's hit on a ward is a basic attack.)
+pub(crate) fn hit_ward(game: &mut Game, ward: UnitId, source: UnitId) {
+    if game.unit(source).is_none_or(|s| s.champion().is_none()) {
+        return;
+    }
+    let Some(w) = game.unit_mut(ward).filter(|w| w.alive && w.hp > 0.0) else {
+        return;
+    };
+    w.hp = (w.hp - 1.0).max(0.0);
+    if w.hp <= 0.0 {
+        game.record_killing_blow(ward, Some(source));
+    }
+}
+
+/// Cleanup phase: drops dead wards, and stealth wards whose lifetime ends with this tick.
+pub(crate) fn cleanup_phase(game: &mut Game) {
+    let next = game.tick + 1;
+    game.units.retain(|u| match &u.kind {
+        UnitKind::Ward(w) => u.alive && w.expires_at.is_none_or(|t| t > next),
+        _ => true,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::balance::Balance;
+    use crate::game::GameConfig;
+    use crate::items::ItemSlot;
+    use crate::map::{TowerTier, mirror};
+    use crate::minions::spawn_lane_minion;
+    use crate::orders::{Action, CastTarget, Command, StandingOrder};
+    use crate::stats::DamageType;
+    use crate::testkit::*;
+    use crate::types::{Lane, Role, Slot};
+    use crate::unit::MinionKind;
+
+    /// Blue and Red Gravel.
+    const BLUE: Seat = Seat(0);
+    const RED: Seat = Seat(5);
+
+    /// A stretch of Blue's bot lane with a clear sight line along y = 800 between
+    /// `lane(0)` and `lane(1250)`, far from every Red structure.
+    fn lane(dx: f32) -> Vec2 {
+        Vec2::new(6200.0 + dx, 800.0)
+    }
+
+    /// Walkable points on either side of the central wall block in Blue's west
+    /// jungle, 950 apart with the block between them.
+    const WEST_OF_BLOCK: Vec2 = Vec2 {
+        x: 2350.0,
+        y: 5800.0,
+    };
+    const EAST_OF_BLOCK: Vec2 = Vec2 {
+        x: 3300.0,
+        y: 5800.0,
+    };
+
+    /// Two points inside the bush at the west jungle's lane entrance, a point outside
+    /// it with a clear line into it, and a point in the next bush along the river
+    /// entrance.
+    const IN_BUSH: Vec2 = Vec2 {
+        x: 2150.0,
+        y: 6500.0,
+    };
+    const IN_BUSH_2: Vec2 = Vec2 {
+        x: 2300.0,
+        y: 6600.0,
+    };
+    const OUTSIDE_BUSH: Vec2 = Vec2 {
+        x: 2200.0,
+        y: 6100.0,
+    };
+    const OTHER_BUSH: Vec2 = Vec2 {
+        x: 3075.0,
+        y: 6750.0,
+    };
+
+    /// Walkable points on either side of the same wall block, 850 apart.
+    const BLOCK_WEST_EDGE: Vec2 = Vec2 {
+        x: 2400.0,
+        y: 5800.0,
+    };
+    const BLOCK_EAST_EDGE: Vec2 = Vec2 {
+        x: 3250.0,
+        y: 5800.0,
+    };
+
+    /// Sends a champion back to its fountain, out of everyone's way.
+    fn home(g: &mut Game, seat: Seat) {
+        let fountain = g.map.fountains[seat.team().index()];
+        place(g, seat, fountain);
+    }
+
+    fn sees(g: &Game, viewer: Seat, target: Seat) -> bool {
+        is_visible(g, viewer.team(), g.champion_id(target))
+    }
+
+    fn ward(g: &mut Game, seat: Seat, pos: Vec2, kind: WardKind) -> Result<(), Reject> {
+        g.issue(seat, Command::Act(Action::PlaceWard { pos, kind }))
+    }
+
+    /// `seat`'s wards of `kind` on the map, oldest first.
+    fn wards_of(g: &Game, seat: Seat, kind: WardKind) -> Vec<UnitId> {
+        g.units
+            .iter()
+            .filter(|u| matches!(&u.kind, UnitKind::Ward(w) if w.owner == seat && w.kind == kind))
+            .map(|u| u.id)
+            .collect()
+    }
+
+    fn give_sentries(g: &mut Game, seat: Seat, count: u8) {
+        let id = g.champion_id(seat);
+        g.unit_mut(id).unwrap().champion_mut().unwrap().items[0] = Some(ItemSlot {
+            id: ItemId::SentryWard,
+            count,
+        });
+    }
+
+    fn charges(g: &Game, seat: Seat) -> u8 {
+        g.champion_state(seat).ward_charges
+    }
+
+    fn attack(g: &mut Game, seat: Seat, target: UnitId) -> Result<(), Reject> {
+        let order = StandingOrder::AttackUnit {
+            target,
+            cast: vec![],
+        };
+        g.issue(seat, Command::Order(order))
+    }
+
+    fn vb() -> VisionBalance {
+        Balance::default().vision
+    }
+
+    #[test]
+    fn enemy_in_range_with_los_visible() {
+        let mut g = sandbox();
+        assert!(g.map.grid.line_of_sight(lane(0.0), lane(1250.0)));
+        let b = vb();
+        let champ = g.balance().combat.champion_radius;
+        let ward_r = g.balance().combat.ward_radius;
+        let minion_r = g.balance().combat.minion_radius;
+        // Red's champion sees Blue's 1,100 edge to edge.
+        place(&mut g, RED, lane(0.0));
+        let reach = b.champion_sight + 2.0 * champ;
+        place(&mut g, BLUE, lane(reach - 10.0));
+        assert!(sees(&g, RED, BLUE));
+        place(&mut g, BLUE, lane(reach + 10.0));
+        assert!(!sees(&g, RED, BLUE));
+
+        // A minion sees 800, a ward 900.
+        home(&mut g, RED);
+        let m = spawn_minion(
+            &mut g,
+            Some(Team::Red),
+            crate::unit::MinionKind::Melee,
+            lane(0.0),
+            100.0,
+        );
+        let reach = b.minion_sight + minion_r + champ;
+        place(&mut g, BLUE, lane(reach - 10.0));
+        assert!(sees(&g, RED, BLUE));
+        place(&mut g, BLUE, lane(reach + 10.0));
+        assert!(!sees(&g, RED, BLUE));
+        let far = g.map.fountains[1];
+        g.unit_mut(m).unwrap().pos = far;
+        for kind in [WardKind::Stealth, WardKind::Sentry] {
+            let w = spawn_ward(&mut g, RED, kind, lane(0.0));
+            let reach = 900.0 + ward_r + champ;
+            place(&mut g, BLUE, lane(reach - 10.0));
+            assert!(sees(&g, RED, BLUE), "{kind:?}");
+            place(&mut g, BLUE, lane(reach + 10.0));
+            assert!(!sees(&g, RED, BLUE), "{kind:?}");
+            g.units.retain(|u| u.id != w);
+        }
+    }
+
+    #[test]
+    fn wall_blocks_vision() {
+        let mut g = sandbox();
+        let grid = &g.map.grid;
+        assert!(grid.is_walkable(WEST_OF_BLOCK) && grid.is_walkable(EAST_OF_BLOCK));
+        assert!(!grid.line_of_sight(WEST_OF_BLOCK, EAST_OF_BLOCK));
+        assert!(WEST_OF_BLOCK.distance(EAST_OF_BLOCK) < vb().champion_sight);
+        place(&mut g, BLUE, WEST_OF_BLOCK);
+        place(&mut g, RED, EAST_OF_BLOCK);
+        g.tick();
+        assert!(!sees(&g, BLUE, RED) && !sees(&g, RED, BLUE));
+        // North of the champion, clear of the block, the line is clear.
+        let clear = Vec2::new(2350.0, 6300.0);
+        assert!(g.map.grid.line_of_sight(WEST_OF_BLOCK, clear));
+        place(&mut g, RED, clear);
+        g.tick();
+        assert!(sees(&g, BLUE, RED) && sees(&g, RED, BLUE));
+    }
+
+    #[test]
+    fn bush_hides_unless_viewer_in_same_bush() {
+        let mut g = sandbox();
+        let grid = &g.map.grid;
+        let bush = grid.bush_at(IN_BUSH).expect("in a bush");
+        assert_eq!(grid.bush_at(IN_BUSH_2), Some(bush));
+        assert_eq!(grid.bush_at(OUTSIDE_BUSH), None);
+        let other = grid.bush_at(OTHER_BUSH).expect("in a bush");
+        assert_ne!(other, bush);
+        for p in [OUTSIDE_BUSH, IN_BUSH_2, OTHER_BUSH] {
+            assert!(grid.line_of_sight(p, IN_BUSH), "{p:?}");
+        }
+        place(&mut g, RED, IN_BUSH);
+        place(&mut g, BLUE, OUTSIDE_BUSH);
+        assert!(!sees(&g, BLUE, RED), "hidden from outside");
+        assert!(sees(&g, RED, BLUE), "a unit in a bush sees out");
+        place(&mut g, BLUE, OTHER_BUSH);
+        assert!(!sees(&g, BLUE, RED), "hidden from another bush");
+        place(&mut g, BLUE, IN_BUSH_2);
+        assert!(sees(&g, BLUE, RED) && sees(&g, RED, BLUE), "same bush");
+        // Stays true through a tick.
+        g.tick();
+        assert!(sees(&g, BLUE, RED));
+    }
+
+    #[test]
+    fn ward_in_bush_reveals_bush() {
+        let mut g = sandbox();
+        place(&mut g, RED, IN_BUSH);
+        place(&mut g, BLUE, OUTSIDE_BUSH);
+        assert!(!sees(&g, BLUE, RED));
+        // A ward in another bush does not help.
+        spawn_ward(&mut g, BLUE, WardKind::Stealth, OTHER_BUSH);
+        assert!(!sees(&g, BLUE, RED));
+        ward(&mut g, BLUE, IN_BUSH_2, WardKind::Stealth).unwrap();
+        g.tick();
+        assert!(sees(&g, BLUE, RED));
+        // The ward keeps the bush in sight after the champion leaves.
+        home(&mut g, BLUE);
+        g.tick();
+        assert!(sees(&g, BLUE, RED));
+    }
+
+    #[test]
+    fn damage_from_bush_reveals_for_1s() {
+        let mut g = sandbox();
+        place(&mut g, RED, IN_BUSH);
+        place(&mut g, BLUE, OUTSIDE_BUSH);
+        let (blue, red) = (g.champion_id(BLUE), g.champion_id(RED));
+        // Damage from outside a bush, or to a minion, reveals nothing.
+        g.apply_damage(red, 10.0, DamageType::Physical, Some(blue));
+        let minion = spawn_dummy(&mut g, Some(Team::Blue), IN_BUSH_2, 1000.0);
+        g.apply_damage(minion, 10.0, DamageType::Physical, Some(red));
+        let revealed = |g: &Game, id| {
+            g.unit(id)
+                .unwrap()
+                .statuses
+                .iter()
+                .any(|s| s.kind == StatusKind::Revealed)
+        };
+        assert!(!revealed(&g, blue) && !revealed(&g, red));
+        g.units.retain(|u| u.id != minion);
+
+        g.apply_damage(blue, 10.0, DamageType::Physical, Some(red));
+        assert!(revealed(&g, red));
+        let reveal = secs(vb().reveal_secs);
+        g.advance(reveal);
+        assert!(sees(&g, BLUE, RED), "revealed for {reveal} ticks");
+        g.tick();
+        assert!(!sees(&g, BLUE, RED));
+        assert!(!revealed(&g, red));
+
+        // A real basic attack from the bush reveals the same way, once it lands.
+        let quill = Seat(8);
+        place(&mut g, quill, IN_BUSH_2);
+        attack(&mut g, quill, blue).unwrap();
+        for _ in 0..secs(3.0) {
+            g.tick();
+            if g.champion_state(BLUE).last_damaged_by[quill.0 as usize].is_some() {
+                break;
+            }
+            assert!(!sees(&g, BLUE, quill));
+        }
+        assert!(sees(&g, BLUE, quill), "revealed by its basic attack");
+    }
+
+    #[test]
+    fn monsters_give_no_vision() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        let m = spawn_monster(&mut g, p, 1000.0);
+        place(&mut g, RED, p + Vec2::new(200.0, 0.0));
+        g.tick();
+        // The monster shows nobody Red's champion and is seen only by Red.
+        assert_eq!(g.champion(RED).visible_to, [false, true]);
+        assert_eq!(g.unit(m).unwrap().visible_to, [false, true]);
+        place(&mut g, BLUE, p - Vec2::new(200.0, 0.0));
+        g.tick();
+        assert_eq!(g.unit(m).unwrap().visible_to, [true, true]);
+        home(&mut g, RED);
+        home(&mut g, BLUE);
+        g.tick();
+        assert_eq!(g.unit(m).unwrap().visible_to, [false, false]);
+    }
+
+    #[test]
+    fn structures_always_visible() {
+        let mut g = sandbox();
+        g.tick();
+        let structures: Vec<UnitId> = g
+            .units
+            .iter()
+            .filter(|u| matches!(u.kind, UnitKind::Structure(_)))
+            .map(|u| u.id)
+            .collect();
+        assert_eq!(structures.len(), 30);
+        for &id in &structures {
+            assert_eq!(g.unit(id).unwrap().visible_to, [true, true]);
+        }
+        let first = structures[0];
+        g.apply_damage(first, 1.0e6, DamageType::True, None);
+        g.tick();
+        let u = g.unit(first).unwrap();
+        assert!(!u.alive);
+        assert_eq!(u.visible_to, [true, true]);
+        // Champions in their fountains see only their own team.
+        assert_eq!(g.champion(BLUE).visible_to, [true, false]);
+        assert_eq!(g.champion(RED).visible_to, [false, true]);
+    }
+
+    #[test]
+    fn stealth_ward_hidden_unless_enemy_sentry_near() {
+        let mut g = sandbox();
+        let reach = vb().sentry_ward_sight + 2.0 * g.balance().combat.ward_radius;
+        let stealth = spawn_ward(&mut g, BLUE, WardKind::Stealth, lane(0.0));
+        // Red's champion stands on it and still cannot see it.
+        place(&mut g, RED, lane(50.0));
+        assert!(!is_visible(&g, Team::Red, stealth));
+        let far = spawn_ward(&mut g, RED, WardKind::Sentry, lane(reach + 10.0));
+        assert!(!is_visible(&g, Team::Red, stealth), "sentry out of range");
+        g.units.retain(|u| u.id != far);
+        let sentry = spawn_ward(&mut g, RED, WardKind::Sentry, lane(reach - 10.0));
+        assert!(is_visible(&g, Team::Red, stealth));
+        // Sentry wards are seen like any unit: here by the stealth ward.
+        assert!(is_visible(&g, Team::Blue, sentry));
+        // A wall blocks the sentry.
+        g.units.retain(|u| u.id != sentry && u.id != stealth);
+        let grid = &g.map.grid;
+        assert!(BLOCK_WEST_EDGE.distance(BLOCK_EAST_EDGE) < reach);
+        assert!(grid.is_walkable(BLOCK_WEST_EDGE) && grid.is_walkable(BLOCK_EAST_EDGE));
+        assert!(!grid.line_of_sight(BLOCK_EAST_EDGE, BLOCK_WEST_EDGE));
+        let stealth = spawn_ward(&mut g, BLUE, WardKind::Stealth, BLOCK_WEST_EDGE);
+        spawn_ward(&mut g, RED, WardKind::Sentry, BLOCK_EAST_EDGE);
+        assert!(!is_visible(&g, Team::Red, stealth));
+    }
+
+    #[test]
+    fn ward_charges_and_recharge() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, BLUE, p);
+        let b = vb();
+        assert_eq!(charges(&g, BLUE), b.ward_charges);
+        let at = |i: usize| p + Vec2::new(100.0 * i as f32, 0.0);
+        for i in 0..2 {
+            ward(&mut g, BLUE, at(i), WardKind::Stealth).unwrap();
+        }
+        assert_eq!(charges(&g, BLUE), 0);
+        assert_eq!(
+            ward(&mut g, BLUE, at(2), WardKind::Stealth),
+            Err(Reject::OnCooldown)
+        );
+        let recharge = secs(b.ward_recharge_secs);
+        g.advance(recharge - 1);
+        assert_eq!(charges(&g, BLUE), 0);
+        g.advance(1);
+        assert_eq!(charges(&g, BLUE), 1);
+        ward(&mut g, BLUE, at(2), WardKind::Stealth).unwrap();
+        assert_eq!(charges(&g, BLUE), 0);
+        // The next charge keeps its own schedule: one per 120 s since the first use.
+        g.advance(recharge);
+        assert_eq!(charges(&g, BLUE), 1);
+        g.advance(recharge);
+        assert_eq!(charges(&g, BLUE), 2);
+        g.advance(2 * recharge);
+        assert_eq!(charges(&g, BLUE), 2, "capped");
+        // Charges recharge while dead too.
+        ward(&mut g, BLUE, at(3), WardKind::Stealth).unwrap();
+        g.advance(recharge - 10);
+        let id = g.champion_id(BLUE);
+        g.apply_damage(id, 1.0e6, DamageType::True, None);
+        g.advance(10);
+        assert!(!g.champion(BLUE).alive);
+        assert_eq!(charges(&g, BLUE), 2);
+    }
+
+    #[test]
+    fn third_stealth_ward_limit_removes_oldest() {
+        let balance = Balance {
+            vision: VisionBalance {
+                ward_charges: 5,
+                ..vb()
+            },
+            ..Balance::default()
+        };
+        let mut g = Game::new(GameConfig {
+            balance: Arc::new(balance),
+            ..GameConfig::sandbox(0)
+        });
+        let p = open_point(0);
+        place(&mut g, BLUE, p);
+        place(&mut g, Seat(1), p);
+        let at = |i: usize| p + Vec2::new(100.0 * i as f32, 0.0);
+        for i in 0..3 {
+            ward(&mut g, BLUE, at(i), WardKind::Stealth).unwrap();
+        }
+        // Another champion's ward does not count toward Blue's limit.
+        ward(&mut g, Seat(1), at(3), WardKind::Stealth).unwrap();
+        let first = wards_of(&g, BLUE, WardKind::Stealth);
+        assert_eq!(first.len(), 3);
+        ward(&mut g, BLUE, at(4), WardKind::Stealth).unwrap();
+        let now = wards_of(&g, BLUE, WardKind::Stealth);
+        assert_eq!(now.len(), 3);
+        assert!(g.unit(first[0]).is_none(), "the oldest is gone");
+        assert_eq!(now[..2], first[1..]);
+        assert_eq!(g.unit(now[2]).unwrap().pos, at(4));
+        assert_eq!(wards_of(&g, Seat(1), WardKind::Stealth).len(), 1);
+    }
+
+    #[test]
+    fn one_sentry_per_champion() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, BLUE, p);
+        assert_eq!(
+            ward(&mut g, BLUE, p, WardKind::Sentry),
+            Err(Reject::NotOwned)
+        );
+        give_sentries(&mut g, BLUE, 2);
+        ward(&mut g, BLUE, p + Vec2::new(100.0, 0.0), WardKind::Sentry).unwrap();
+        let first = wards_of(&g, BLUE, WardKind::Sentry);
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            g.champion_state(BLUE).items[0].map(|s| s.count),
+            Some(1),
+            "one used"
+        );
+        ward(&mut g, BLUE, p + Vec2::new(200.0, 0.0), WardKind::Sentry).unwrap();
+        let second = wards_of(&g, BLUE, WardKind::Sentry);
+        assert_eq!(second.len(), 1);
+        assert_ne!(second, first);
+        assert_eq!(g.champion_state(BLUE).items[0], None, "slot emptied");
+        assert_eq!(
+            charges(&g, BLUE),
+            vb().ward_charges,
+            "no stealth charge used"
+        );
+        // Sentry wards do not expire.
+        g.advance(secs(vb().stealth_ward_secs) * 3);
+        assert_eq!(wards_of(&g, BLUE, WardKind::Sentry), second);
+    }
+
+    #[test]
+    fn ward_dies_after_3_attacks() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, BLUE, p);
+        give_sentries(&mut g, BLUE, 1);
+        ward(&mut g, BLUE, p + Vec2::new(100.0, 0.0), WardKind::Sentry).unwrap();
+        let w = wards_of(&g, BLUE, WardKind::Sentry)[0];
+        home(&mut g, BLUE);
+        place(&mut g, RED, p);
+        let gold = g.champion_state(RED).gold;
+        // Abilities and Smite cannot touch a ward.
+        learn_all(&mut g, Seat(6));
+        place(&mut g, Seat(6), p);
+        let thorn_q = issue_cast(&mut g, Seat(6), Slot::Q, CastTarget::Unit(w));
+        assert_eq!(thorn_q, Err(Reject::InvalidTarget));
+        let smite = g.issue(Seat(6), Command::Act(Action::Smite(w)));
+        assert_eq!(smite, Err(Reject::InvalidTarget));
+        home(&mut g, Seat(6));
+
+        attack(&mut g, RED, w).unwrap();
+        let mut hp = vec![g.unit(w).unwrap().hp];
+        for _ in 0..secs(10.0) {
+            g.tick();
+            let now = g.unit(w).map_or(0.0, |u| u.hp);
+            if now != *hp.last().unwrap() {
+                hp.push(now);
+            }
+        }
+        assert_eq!(hp, vec![3.0, 2.0, 1.0, 0.0]);
+        assert!(g.unit(w).is_none(), "removed");
+        assert_eq!(g.champion_state(RED).order, StandingOrder::Hold);
+        assert_eq!(g.champion_state(RED).gold, gold, "no gold for a ward");
+    }
+
+    #[test]
+    fn stealth_ward_expires_after_90s() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, BLUE, p);
+        ward(&mut g, BLUE, p, WardKind::Stealth).unwrap();
+        let w = wards_of(&g, BLUE, WardKind::Stealth)[0];
+        let life = secs(vb().stealth_ward_secs);
+        g.advance(life - 1);
+        assert!(g.unit(w).is_some());
+        g.advance(1);
+        assert!(g.unit(w).is_none());
+    }
+
+    #[test]
+    fn place_ward_out_of_range_rejected() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, BLUE, p);
+        let range = vb().ward_place_range;
+        let too_far = p + Vec2::new(range + 1.0, 0.0);
+        assert!(g.map.grid.is_walkable(too_far));
+        assert_eq!(
+            ward(&mut g, BLUE, too_far, WardKind::Stealth),
+            Err(Reject::OutOfRange)
+        );
+        // Measured from the champion's centre, like point casts.
+        ward(&mut g, BLUE, p + Vec2::new(range, 0.0), WardKind::Stealth).unwrap();
+        assert_eq!(charges(&g, BLUE), vb().ward_charges - 1);
+        // Inside a wall, or not a point at all.
+        place(&mut g, BLUE, WEST_OF_BLOCK);
+        let wall = Vec2::new(2800.0, 5800.0);
+        assert!(!g.map.grid.is_walkable(wall));
+        for bad in [wall, Vec2::new(f32::NAN, 0.0)] {
+            assert_eq!(
+                ward(&mut g, BLUE, bad, WardKind::Stealth),
+                Err(Reject::InvalidPoint)
+            );
+        }
+        assert_eq!(
+            charges(&g, BLUE),
+            vb().ward_charges - 1,
+            "rejects cost nothing"
+        );
+        let id = g.champion_id(BLUE);
+        g.apply_damage(id, 1.0e6, DamageType::True, None);
+        g.tick();
+        assert_eq!(
+            ward(&mut g, BLUE, WEST_OF_BLOCK, WardKind::Stealth),
+            Err(Reject::Dead)
+        );
+    }
+
+    #[test]
+    fn attack_not_visible_rejected() {
+        let mut g = sandbox();
+        let thorn = Seat(1);
+        place(&mut g, thorn, WEST_OF_BLOCK);
+        place(&mut g, RED, EAST_OF_BLOCK);
+        let red = g.champion_id(RED);
+        assert_eq!(attack(&mut g, thorn, red), Err(Reject::NotVisible));
+        assert_eq!(g.champion_state(thorn).order, StandingOrder::Hold);
+        // Unit-targeted abilities, in range or not, and Smite.
+        learn_all(&mut g, thorn);
+        for slot in [Slot::Q, Slot::R] {
+            let cast = issue_cast(&mut g, thorn, slot, CastTarget::Unit(red));
+            assert_eq!(cast, Err(Reject::NotVisible), "{slot:?}");
+        }
+        let monster = spawn_monster(&mut g, EAST_OF_BLOCK + Vec2::new(0.0, 100.0), 1000.0);
+        let smite = g.issue(thorn, Command::Act(Action::Smite(monster)));
+        assert_eq!(smite, Err(Reject::NotVisible));
+        assert_eq!(g.champion_state(thorn).ready_at, [0; 4], "nothing paid");
+        // Seen, the same orders go through.
+        place(&mut g, thorn, EAST_OF_BLOCK + Vec2::new(100.0, -200.0));
+        assert_eq!(attack(&mut g, thorn, red), Ok(()));
+        assert_eq!(g.issue(thorn, Command::Act(Action::Smite(monster))), Ok(()));
+    }
+
+    #[test]
+    fn attack_order_drops_after_target_hidden_1s() {
+        let mut g = sandbox();
+        let start = Vec2::new(2200.0, 6000.0);
+        let target = Vec2::new(2200.0, 6300.0);
+        assert!(g.map.grid.line_of_sight(start, target));
+        place(&mut g, BLUE, start);
+        place(&mut g, RED, target);
+        let red = g.champion_id(RED);
+        attack(&mut g, BLUE, red).unwrap();
+        g.tick();
+        let order = g.champion_state(BLUE).order.clone();
+        let drop = secs(vb().lose_target_secs);
+
+        // Into the bush: the chaser heads for where it last saw Red, and in range
+        // of a target it cannot see it does not attack.
+        place(&mut g, RED, IN_BUSH);
+        assert!(!sees(&g, BLUE, RED));
+        let hp = g.champion(RED).hp;
+        g.advance(drop - 1);
+        assert_eq!(g.champion_state(BLUE).order, order);
+        let me = g.champion(BLUE);
+        assert!(me.pos.distance(target) < 1.0, "at the last sighting");
+        assert!(me.in_range(g.champion(RED), me.stats.attack_range));
+        g.tick();
+        assert_eq!(g.champion_state(BLUE).order, StandingOrder::Hold);
+        assert_eq!(g.champion(RED).hp, hp);
+
+        // Back in sight before the limit, the order stands.
+        place(&mut g, RED, target);
+        attack(&mut g, BLUE, red).unwrap();
+        g.tick();
+        place(&mut g, RED, IN_BUSH);
+        g.advance(drop - 1);
+        place(&mut g, RED, target);
+        g.advance(drop);
+        assert_eq!(g.champion_state(BLUE).order, order);
+    }
+
+    #[test]
+    fn minions_and_towers_target_only_what_their_team_sees() {
+        let mut g = sandbox();
+        // Beside Blue's top outer tower: a bush in its range and open lane ground.
+        let (in_bush, open) = (Vec2::new(1300.0, 7700.0), Vec2::new(1000.0, 7700.0));
+        assert!(g.map.grid.bush_at(in_bush).is_some());
+        assert!(g.map.grid.bush_at(open).is_none());
+        let kind = StructureKind::Tower {
+            lane: Lane::Top,
+            tier: TowerTier::Outer,
+        };
+        let tower = crate::structures::structure_id(&g, Team::Blue, kind).unwrap();
+        let at = Vec2::new(900.0, 7700.0);
+        let minion = spawn_lane_minion(&mut g, Team::Blue, Lane::Top, MinionKind::Melee, at);
+        let targets = |g: &Game| {
+            let m = match &g.unit(minion).unwrap().kind {
+                UnitKind::Minion(m) => m.aggro_target,
+                _ => unreachable!(),
+            };
+            let t = match &g.unit(tower).unwrap().kind {
+                UnitKind::Structure(s) => s.last_target,
+                _ => unreachable!(),
+            };
+            (m, t)
+        };
+        place(&mut g, RED, in_bush);
+        let red = g.champion_id(RED);
+        for _ in 0..5 {
+            g.tick();
+            assert_eq!(targets(&g), (None, None), "hidden in the bush");
+        }
+        place(&mut g, RED, open);
+        g.tick();
+        assert_eq!(targets(&g), (Some(red), Some(red)));
+        // Back in the bush: both let go.
+        place(&mut g, RED, in_bush);
+        g.tick();
+        assert_eq!(targets(&g), (None, None));
+    }
+
+    #[test]
+    fn state_hash_covers_wards_and_charges() {
+        let p = open_point(0);
+        let with_ward = |seat: Seat, kind: WardKind| {
+            let mut g = sandbox();
+            add_ward(&mut g, seat, kind, p);
+            g
+        };
+        let base = with_ward(BLUE, WardKind::Stealth);
+        let hash = base.state_hash();
+        assert_eq!(with_ward(BLUE, WardKind::Stealth).state_hash(), hash);
+        assert_ne!(with_ward(BLUE, WardKind::Sentry).state_hash(), hash);
+        assert_ne!(with_ward(Seat(1), WardKind::Stealth).state_hash(), hash);
+        let mut g = base.clone();
+        let w = g.units.last().unwrap().id;
+        if let UnitKind::Ward(state) = &mut g.unit_mut(w).unwrap().kind {
+            state.expires_at = state.expires_at.map(|t| t + 1);
+        }
+        assert_ne!(g.state_hash(), hash);
+        let mut g = base.clone();
+        let id = g.champion_id(BLUE);
+        g.unit_mut(id).unwrap().champion_mut().unwrap().ward_charges -= 1;
+        assert_ne!(g.state_hash(), hash);
+    }
+
+    /// Wall-clock benchmark, kept out of CI. Run locally with `cargo test --release -p moba-core -- --ignored bench_ --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_vision_phase() {
+        // A mid-game state: waves have met in every lane, camps are up, every
+        // champion stands at its lane's front or in its jungle, and each champion
+        // has a stealth ward and each support a sentry ward out.
+        let mut g = Game::new(GameConfig::default());
+        g.advance(secs(210.0));
+        let map = Arc::clone(&g.map);
+        for seat in Seat::ALL {
+            let team = seat.team().index();
+            let pos = match seat.role() {
+                Role::Top => map.lanes[team][0][3],
+                Role::Mid => map.lanes[team][1][1],
+                Role::Bot | Role::Support => map.lanes[team][2][3],
+                Role::Jungle => map.camps[team * 6].pos,
+            };
+            let pos = map.grid.nearest_walkable(pos);
+            place(&mut g, seat, pos);
+            add_ward(
+                &mut g,
+                seat,
+                WardKind::Stealth,
+                pos + Vec2::new(150.0, 150.0),
+            );
+            if seat.role() == Role::Support {
+                add_ward(
+                    &mut g,
+                    seat,
+                    WardKind::Sentry,
+                    pos + Vec2::new(-150.0, 150.0),
+                );
+            }
+        }
+        let count = |f: fn(&UnitKind) -> bool| g.units.iter().filter(|u| f(&u.kind)).count();
+        let minions = count(|k| matches!(k, UnitKind::Minion(_)));
+        let wards = count(|k| matches!(k, UnitKind::Ward(_)));
+        let iters = 2000;
+        let start = std::time::Instant::now();
+        for _ in 0..iters {
+            vision_phase(&mut g);
+        }
+        let us = start.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        println!(
+            "vision_phase: {} units ({minions} minions, {wards} wards): {us:.1} us per tick",
+            g.units.len()
+        );
+        let ticks = 200;
+        let start = std::time::Instant::now();
+        g.advance(ticks);
+        let tick_us = start.elapsed().as_secs_f64() * 1e6 / f64::from(ticks);
+        println!("whole tick in the same state: {tick_us:.1} us");
+        assert!(us < 500.0, "{us} us");
+    }
+
+    /// `team`'s champion at `champ` with a sentry ward at `sentry`, and the other
+    /// team's champion and a stealth ward at `q`. Whether each unit is seen by the
+    /// team it does not belong to: the other team's champion and stealth ward, then
+    /// `team`'s champion and sentry ward.
+    fn mirror_case(team: Team, champ: Vec2, sentry: Vec2, q: Vec2) -> [bool; 4] {
+        let mut g = sandbox();
+        let (me, them) = match team {
+            Team::Blue => (BLUE, RED),
+            Team::Red => (RED, BLUE),
+        };
+        place(&mut g, me, champ);
+        place(&mut g, them, q);
+        let s = spawn_ward(&mut g, me, WardKind::Sentry, sentry);
+        let w = spawn_ward(&mut g, them, WardKind::Stealth, q);
+        [
+            sees(&g, me, them),
+            is_visible(&g, team, w),
+            sees(&g, them, me),
+            is_visible(&g, team.other(), s),
+        ]
+    }
+
+    #[test]
+    fn vision_is_mirror_symmetric() {
+        // Around the west jungle's lane-entrance bush (walls, bushes, a tower) and in
+        // the open river; cell centres, so no point sits on a cell boundary.
+        let grid = &crate::map::MapData::standard().grid;
+        let centres = [Vec2::new(2225.0, 6325.0), Vec2::new(5025.0, 5525.0)];
+        let mut seen = [0; 4];
+        let mut cases = 0;
+        for c in centres {
+            let sentry = c + Vec2::new(50.0, 250.0);
+            for dy in -8..=8 {
+                for dx in -8..=8 {
+                    let q = c + Vec2::new(dx as f32, dy as f32) * 150.0;
+                    if !grid.is_walkable(q) {
+                        continue;
+                    }
+                    let blue = mirror_case(Team::Blue, c, sentry, q);
+                    let red = mirror_case(Team::Red, mirror(c), mirror(sentry), mirror(q));
+                    assert_eq!(blue, red, "{c:?} {q:?}");
+                    for (n, v) in seen.iter_mut().zip(blue) {
+                        *n += usize::from(v);
+                    }
+                    cases += 1;
+                }
+            }
+        }
+        // Each unit is seen in some cases and hidden in others, so the sweep tests something.
+        for n in seen {
+            assert!(n > 0 && n < cases, "{seen:?} of {cases}");
+        }
+    }
+}

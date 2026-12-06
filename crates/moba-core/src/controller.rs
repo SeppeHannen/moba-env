@@ -5,7 +5,7 @@ use crate::game::Game;
 use crate::map::find_path;
 use crate::math::Vec2;
 use crate::orders::StandingOrder;
-use crate::types::{Tick, UnitId};
+use crate::types::{Tick, UnitId, secs};
 
 /// Path-finding is expensive, so automatic re-paths (a chase target moving) happen at
 /// most once per this many ticks per unit. A new order plans its path at once.
@@ -51,6 +51,7 @@ fn finish(game: &mut Game, i: usize) {
     u.attack.cancel(now);
     if let Some(c) = u.champion_mut() {
         c.order = StandingOrder::Hold;
+        c.attack_seen = None;
     }
 }
 
@@ -69,20 +70,38 @@ fn move_to(game: &mut Game, i: usize, dest: Vec2) {
     }
 }
 
-/// Attacks the target when in range, otherwise chases it. With a clear line to the
-/// target the chaser heads straight for it; otherwise it follows a planned path,
-/// re-planned (throttled) when the target has moved more than `CHASE_REPATH_DIST`
-/// from where that path was aimed. Ends when the target dies or disappears.
+/// Attacks the target while the team sees it (see `engage`). Out of sight, the
+/// champion starts no attack and heads for where it last saw the target; once that
+/// has lasted `lose_target_secs`, the order ends. It also ends when the target dies
+/// or disappears.
 fn attack_unit(game: &mut Game, i: usize, target: UnitId) {
-    if game.unit(target).is_none_or(|t| !t.alive) {
+    let Some(t) = game.unit(target).filter(|t| t.alive) else {
         finish(game, i);
         return;
+    };
+    let (now, target_pos) = (game.tick, t.pos);
+    let u = &game.units[i];
+    if u.team.is_some_and(|team| t.visible_to[team.index()]) {
+        if let Some(c) = game.units[i].champion_mut() {
+            c.attack_seen = Some((now, target_pos));
+        }
+        engage(game, i, target);
+        return;
     }
-    engage(game, i, target);
+    let lose_after = secs(game.balance().vision.lose_target_secs);
+    match u.champion().and_then(|c| c.attack_seen) {
+        Some((at, pos)) if now - at < lose_after => {
+            // A windup already under way still lands; no new attack starts.
+            if u.attack.windup_done_at.is_none() {
+                chase(game, i, pos);
+            }
+        }
+        _ => finish(game, i),
+    }
 }
 
 /// One tick of fighting a living `target`: wait out a windup, attack when in range,
-/// otherwise chase as described for `attack_unit`.
+/// otherwise chase it (see `chase`).
 pub(crate) fn engage(game: &mut Game, i: usize, target: UnitId) {
     let Some(t) = game.unit(target) else {
         return;
@@ -98,6 +117,14 @@ pub(crate) fn engage(game: &mut Game, i: usize, target: UnitId) {
         begin_attack(game, id, target);
         return;
     }
+    chase(game, i, target_pos);
+}
+
+/// Heads for `target_pos`: straight when the line to it is clear, otherwise along a
+/// planned path, re-planned (throttled) when `target_pos` is more than
+/// `CHASE_REPATH_DIST` from where that path was aimed.
+fn chase(game: &mut Game, i: usize, target_pos: Vec2) {
+    let u = &game.units[i];
     if game.map.grid.line_of_sight(u.pos, target_pos) {
         let u = &mut game.units[i];
         u.path.clear();
@@ -129,7 +156,7 @@ pub(crate) fn plan_path(game: &mut Game, i: usize, dest: Vec2) -> bool {
 mod tests {
     use super::*;
     use crate::math::Vec2;
-    use crate::orders::{Command, StandingOrder};
+    use crate::orders::{Command, StandingOrder, WardKind};
     use crate::testkit::*;
     use crate::types::{Seat, secs};
     use crate::unit::{AttackState, Status, StatusKind};
@@ -211,6 +238,12 @@ mod tests {
         p
     }
 
+    /// An allied ward east of the block, so that Blue sees the `hidden` points the
+    /// chaser cannot.
+    fn ward_east_of_block(g: &mut Game) {
+        spawn_ward(g, Seat(4), WardKind::Sentry, Vec2::new(3600.0, 5650.0));
+    }
+
     fn attack(target: UnitId) -> StandingOrder {
         StandingOrder::AttackUnit {
             target,
@@ -243,6 +276,7 @@ mod tests {
     fn new_attack_target_plans_at_once() {
         let mut g = sandbox();
         place(&mut g, Seat(0), west_of_block());
+        ward_east_of_block(&mut g);
         let north = spawn_dummy(&mut g, None, hidden(0.0), 1000.0);
         let south_pos = hidden(-300.0);
         let south = spawn_dummy(&mut g, None, south_pos, 1000.0);
@@ -267,6 +301,7 @@ mod tests {
         place(&mut g, Seat(0), west_of_block());
         // Rooted, so the chaser plans paths but never moves and the wall stays between them.
         with_status(&mut g, Seat(0), StatusKind::Root);
+        ward_east_of_block(&mut g);
         let d0 = hidden(0.0);
         let d = spawn_dummy(&mut g, None, d0, 1000.0);
         order(&mut g, Seat(0), attack(d));

@@ -190,8 +190,9 @@ pub fn heal_amount(b: &SummonerBalance, level: u8) -> f32 {
 /// rooted); `OnCooldown`; `Disabled` again for a Flash when the caster already has a
 /// move pending this tick; then the target: a finite point for Flash (else
 /// `InvalidPoint`), pulled to within range and into the map; for Smite a living
-/// enemy or neutral minion or monster (else `InvalidTarget`) within range (else
-/// `OutOfRange`); nothing for Heal. A rejected spell costs nothing.
+/// enemy or neutral minion or monster (else `InvalidTarget`) in sight (else
+/// `NotVisible`) and within range (else `OutOfRange`); nothing for Heal. A rejected
+/// spell costs nothing.
 pub(crate) fn cast_summoner(
     game: &mut Game,
     seat: Seat,
@@ -348,9 +349,10 @@ pub fn max_rank(slot: Slot, level: u8) -> u8 {
 /// dashing, or rooted for an ability that moves the caster); `NotLearned`;
 /// `OnCooldown`; `NotEnoughMana`; `Disabled` again for an ability that moves the
 /// caster when it already has a move pending (see `move_pending`); then the target,
-/// with `InvalidTarget` for the wrong kind of target, team, or unit, `InvalidPoint`
-/// for a point that is not finite or, for a directional ability, on the caster, and
-/// `OutOfRange` for a unit beyond range. A rejected cast costs nothing.
+/// with `InvalidTarget` for the wrong kind of target, team, or unit, `NotVisible`
+/// for a unit the caster's team does not see, `InvalidPoint` for a point that is not
+/// finite or, for a directional ability, on the caster, and `OutOfRange` for a unit
+/// beyond range. A rejected cast costs nothing.
 pub(crate) fn cast(
     game: &mut Game,
     seat: Seat,
@@ -479,7 +481,9 @@ fn aim(game: &Game, me: &Unit, def: &AbilityDef, target: CastTarget) -> Result<C
     }
 }
 
-/// A unit target that can act and passes `valid`, then edge-to-edge within `range`.
+/// A unit target that can act and passes `valid` (else `InvalidTarget`), that the
+/// caster's team sees (else `NotVisible`), then edge-to-edge within `range` (else
+/// `OutOfRange`).
 fn unit_in_range(
     game: &Game,
     me: &Unit,
@@ -491,6 +495,9 @@ fn unit_in_range(
         .unit(id)
         .filter(|t| t.can_act() && valid(t))
         .ok_or(Reject::InvalidTarget)?;
+    if !me.team.is_some_and(|team| t.visible_to[team.index()]) {
+        return Err(Reject::NotVisible);
+    }
     if me.in_range(t, range) {
         Ok(CastTarget::Unit(id))
     } else {
@@ -860,7 +867,13 @@ mod tests {
         let minion = spawn_dummy(&mut g, Some(Team::Red), p + Vec2::new(300.0, 0.0), 100.0);
         place(&mut g, Seat(3), p + Vec2::new(0.0, 300.0));
         place(&mut g, Seat(7), p + Vec2::new(-600.0, 0.0));
-        place(&mut g, Seat(8), p + Vec2::new(0.0, -1000.0));
+        // Beyond range but in sight along the bot lane.
+        place(&mut g, Seat(8), p + Vec2::new(1000.0, 0.0));
+        assert!(crate::vision::is_visible(
+            &g,
+            Team::Blue,
+            g.champion_id(Seat(8))
+        ));
         let id = |g: &Game, s: u8| CastTarget::Unit(g.champion_id(Seat(s)));
         for bad in [
             CastTarget::Unit(minion),

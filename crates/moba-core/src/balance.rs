@@ -27,6 +27,7 @@ pub struct Balance {
     /// Indexed by `ItemId::index()`.
     pub items: [ItemDef; 17],
     pub shop: ShopBalance,
+    pub vision: VisionBalance,
 }
 
 impl Balance {
@@ -92,7 +93,6 @@ pub struct StructureBalance {
     pub barracks: Stats,
     pub core: Stats,
     pub tower_projectile_speed: f32,
-    pub tower_sight: f32,
     /// Tower damage to a minion as a fraction of that minion's max HP.
     pub tower_minion_damage_frac: [f32; 4],
     /// Tower damage to a champion at ramp 0.
@@ -439,6 +439,58 @@ impl Default for ShopBalance {
     }
 }
 
+/// Sight, wards, and fog of war (spec section 6.12). Sight radii are edge to edge,
+/// like every range.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VisionBalance {
+    pub champion_sight: f32,
+    pub minion_sight: f32,
+    /// Lane towers and core towers; barracks and cores give no vision.
+    pub tower_sight: f32,
+    pub stealth_ward_sight: f32,
+    /// Sentry wards are also the only sources that see enemy stealth wards.
+    pub sentry_ward_sight: f32,
+    /// Each champion basic attack on a ward removes one.
+    pub ward_hp: f32,
+    pub stealth_ward_secs: f32,
+    /// Stealth ward charges each champion starts with and recharges up to.
+    pub ward_charges: u8,
+    /// One charge comes back this often while below `ward_charges`.
+    pub ward_recharge_secs: f32,
+    /// Farthest a ward is placed from its champion's centre.
+    pub ward_place_range: f32,
+    /// Stealth wards per champion on the map; another removes the oldest.
+    pub max_stealth_wards: u8,
+    /// Sentry wards per champion on the map; another removes the oldest.
+    pub max_sentry_wards: u8,
+    /// How long a champion in a bush that damages an enemy champion stays revealed.
+    pub reveal_secs: f32,
+    /// An `AttackUnit` order ends once its target has been out of the team's vision
+    /// this long.
+    pub lose_target_secs: f32,
+}
+
+impl Default for VisionBalance {
+    fn default() -> VisionBalance {
+        VisionBalance {
+            champion_sight: 1100.0,
+            minion_sight: 800.0,
+            tower_sight: 1200.0,
+            stealth_ward_sight: 900.0,
+            sentry_ward_sight: 900.0,
+            ward_hp: 3.0,
+            stealth_ward_secs: 90.0,
+            ward_charges: 2,
+            ward_recharge_secs: 120.0,
+            ward_place_range: 600.0,
+            max_stealth_wards: 3,
+            max_sentry_wards: 1,
+            reveal_secs: 1.0,
+            lose_target_secs: 1.0,
+        }
+    }
+}
+
 fn item(name: &'static str, cost: f32, max_stack: u8, flat: Stats, mods: StatMods) -> ItemDef {
     ItemDef {
         name,
@@ -621,7 +673,6 @@ impl Default for Balance {
                 barracks: hp_only(3000.0),
                 core: hp_only(5000.0),
                 tower_projectile_speed: 1200.0,
-                tower_sight: 1200.0,
                 tower_minion_damage_frac: [0.45, 0.45, 0.14, 0.07],
                 tower_champion_damage: 160.0,
                 tower_ramp_step: 0.4,
@@ -637,6 +688,7 @@ impl Default for Balance {
             jungle: JungleBalance::default(),
             items: default_items(),
             shop: ShopBalance::default(),
+            vision: VisionBalance::default(),
         }
     }
 }

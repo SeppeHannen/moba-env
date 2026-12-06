@@ -92,6 +92,7 @@ fn nearest<'a>(from: &Unit, units: impl Iterator<Item = &'a Unit>) -> Option<&'a
 /// Spec section 6.3 targeting for the tower at `units[tower]`: an enemy champion that
 /// hit an allied champion inside range in the last seconds, else the current target
 /// while still valid, else the nearest enemy minion, else the nearest enemy champion.
+/// Only enemies the tower's team sees are valid.
 fn choose_target(game: &Game, tower: usize, current: Option<UnitId>) -> Option<UnitId> {
     let t = &game.units[tower];
     let team = t.team?;
@@ -102,6 +103,7 @@ fn choose_target(game: &Game, tower: usize, current: Option<UnitId>) -> Option<U
         game.units.iter().filter(|e| {
             e.team == Some(team.other())
                 && e.can_act()
+                && e.visible_to[team.index()]
                 && matches!(e.kind, UnitKind::Champion(_) | UnitKind::Minion(_))
                 && t.in_range(e, range)
         })

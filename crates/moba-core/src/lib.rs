@@ -21,6 +21,7 @@ pub mod structures;
 mod testkit;
 pub mod types;
 pub mod unit;
+pub mod vision;
 
 pub use balance::Balance;
 pub use events::Event;

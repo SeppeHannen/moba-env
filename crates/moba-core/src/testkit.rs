@@ -3,7 +3,7 @@
 use crate::game::{Game, GameConfig};
 use crate::map::{CELL, MAP_SIZE, MapData};
 use crate::math::Vec2;
-use crate::orders::{Action, CastTarget, Command, Reject};
+use crate::orders::{Action, CastTarget, Command, Reject, WardKind};
 use crate::stats::Stats;
 use crate::types::{DT, Lane, Seat, Slot, Team, Tick, UnitId, secs};
 use crate::unit::{MinionKind, MinionState, MonsterKind, MonsterState, UnitKind};
@@ -19,13 +19,15 @@ pub fn sandbox() -> Game {
     Game::new(GameConfig::sandbox(0))
 }
 
-/// Teleports a champion and drops its current path.
+/// Teleports a champion, drops its current path, and recomputes vision so that
+/// what each team sees matches the new positions.
 pub fn place(g: &mut Game, seat: Seat, pos: Vec2) {
     let id = g.champion_id(seat);
     let u = g.unit_mut(id).expect("champions are never removed");
     u.pos = pos;
     u.path.clear();
     u.path_goal = None;
+    crate::vision::vision_phase(g);
 }
 
 /// A stationary minion-kind unit with only HP (no armor, no attack) that never acts.
@@ -33,7 +35,8 @@ pub fn spawn_dummy(g: &mut Game, team: Option<Team>, pos: Vec2, hp: f32) -> Unit
     spawn_minion(g, team, MinionKind::Melee, pos, hp)
 }
 
-/// Like `spawn_dummy`, with a chosen minion kind (which decides its rewards).
+/// Like `spawn_dummy`, with a chosen minion kind (which decides its rewards). Like
+/// every spawn helper here, it recomputes vision afterwards.
 pub fn spawn_minion(
     g: &mut Game,
     team: Option<Team>,
@@ -46,13 +49,15 @@ pub fn spawn_minion(
         max_hp: hp,
         ..Stats::default()
     };
-    g.spawn_unit(
+    let id = g.spawn_unit(
         team,
         UnitKind::Minion(MinionState::new(kind, Lane::Mid)),
         pos,
         radius,
         base,
-    )
+    );
+    crate::vision::vision_phase(g);
+    id
 }
 
 /// A stationary neutral monster with only HP (no attack, no move speed), at home at `pos`.
@@ -63,7 +68,16 @@ pub fn spawn_monster(g: &mut Game, pos: Vec2, hp: f32) -> UnitId {
         ..Stats::default()
     };
     let monster = UnitKind::Monster(MonsterState::new(MonsterKind::Golem, None, pos));
-    g.spawn_unit(None, monster, pos, radius, base)
+    let id = g.spawn_unit(None, monster, pos, radius, base);
+    crate::vision::vision_phase(g);
+    id
+}
+
+/// A ward of `seat`'s at `pos`, placed without the checks of `PlaceWard`.
+pub fn spawn_ward(g: &mut Game, seat: Seat, kind: WardKind, pos: Vec2) -> UnitId {
+    let id = crate::vision::add_ward(g, seat, kind, pos);
+    crate::vision::vision_phase(g);
+    id
 }
 
 /// Sets every ability of `seat`'s champion to rank 1.

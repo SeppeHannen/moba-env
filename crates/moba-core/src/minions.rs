@@ -124,9 +124,11 @@ const MINION: Priority = 1;
 const CHAMPION: Priority = 2;
 const STRUCTURE: Priority = 3;
 
-/// Whether `e` is a legal target for the minion `m` and how much `m` wants it, ignoring distance.
+/// Whether `e` is a legal target for the minion `m` and how much `m` wants it, ignoring
+/// distance. Only enemies that `m`'s team sees are legal.
 fn priority(game: &Game, m: &Unit, e: &Unit) -> Option<Priority> {
-    if e.team != m.team.map(Team::other) || !e.can_act() {
+    let team = m.team?;
+    if e.team != Some(team.other()) || !e.can_act() || !e.visible_to[team.index()] {
         return None;
     }
     match &e.kind {

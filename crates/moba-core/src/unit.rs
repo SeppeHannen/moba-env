@@ -3,7 +3,7 @@ use crate::effects::Dash;
 use crate::items::ItemSlot;
 use crate::map::{CampId, CampKind, Objective, StructureKind};
 use crate::math::Vec2;
-use crate::orders::StandingOrder;
+use crate::orders::{StandingOrder, WardKind};
 use crate::stats::{StatMods, Stats};
 use crate::types::{Lane, Seat, Team, Tick, UnitId};
 
@@ -62,9 +62,14 @@ pub struct ChampionState {
     /// Tick the role summoner spell (Smite or Heal) is next ready.
     pub spell_ready_at: Tick,
     pub items: [Option<ItemSlot>; 6],
+    /// Stealth ward charges left.
     pub ward_charges: u8,
+    /// While below the maximum charges: the tick the next charge is back.
     pub ward_recharge_at: Tick,
     pub order: StandingOrder,
+    /// While the order is `AttackUnit`: the last tick its target was in the team's
+    /// vision, and where it stood then.
+    pub attack_seen: Option<(Tick, Vec2)>,
     pub respawn_at: Option<Tick>,
     pub recall_done_at: Option<Tick>,
     /// Indexed by seat: the last tick an enemy champion in that seat damaged this champion.
@@ -95,6 +100,7 @@ impl ChampionState {
             ward_charges: 0,
             ward_recharge_at: 0,
             order: StandingOrder::Hold,
+            attack_seen: None,
             respawn_at: None,
             recall_done_at: None,
             last_damaged_by: [None; 10],
@@ -263,9 +269,14 @@ impl MonsterState {
     }
 }
 
-/// Filled by Task 12.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct WardState {}
+#[derive(Clone, Debug, PartialEq)]
+pub struct WardState {
+    pub kind: WardKind,
+    /// The champion that placed it.
+    pub owner: Seat,
+    /// The ward is removed at the end of the tick before this one; `None` lasts until killed.
+    pub expires_at: Option<Tick>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Status {
