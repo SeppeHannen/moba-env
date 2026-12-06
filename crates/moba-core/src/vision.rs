@@ -93,7 +93,7 @@ fn reaches(grid: &NavGrid, s: &Source, pos: Vec2, radius: f32, bush: Option<Bush
 /// Whether `team` sees the point `p`, by the rule for a unit of no size standing there
 /// (bushes and walls included). Like `Unit::visible_to`, it is as of the last vision
 /// phase, so it never runs ahead of what the team's observations show.
-pub(crate) fn sees_point(game: &Game, team: Team, p: Vec2) -> bool {
+pub fn sees_point(game: &Game, team: Team, p: Vec2) -> bool {
     let grid = &game.map.grid;
     let bush = grid.bush_at(p);
     game.vision_sources[team.index()]

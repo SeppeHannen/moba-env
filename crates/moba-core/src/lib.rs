@@ -13,6 +13,7 @@ pub mod items;
 pub mod jungle;
 pub mod map;
 pub mod math;
+pub mod metrics;
 pub mod minions;
 mod obs_id;
 pub mod observe;

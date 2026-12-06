@@ -852,11 +852,21 @@ fn ward_spots(map: &MapData, seat: Seat) -> Vec<(BushId, Vec2)> {
 /// Plays a match with every seat a `ScriptedBot` until it has an outcome (at the
 /// latest the time cap). Each seat decides every `decide_every_ticks` ticks.
 pub fn run_bot_match(config: GameConfig, decide_every_ticks: u32) -> Game {
+    run_bot_match_with(config, decide_every_ticks, &mut |_| {})
+}
+
+/// Like `run_bot_match`, showing the game to `on_tick` after every tick.
+pub fn run_bot_match_with(
+    config: GameConfig,
+    decide_every_ticks: u32,
+    on_tick: &mut dyn FnMut(&Game),
+) -> Game {
     let mut game = Game::new(config);
     let mut seats = BotSeats::new(&game, decide_every_ticks);
     while game.outcome.is_none() {
         seats.decide(&mut game);
         game.tick();
+        on_tick(&game);
     }
     game
 }
@@ -1260,6 +1270,19 @@ mod tests {
         assert_eq!(a.tick, secs(120.0));
         assert_eq!(a.state_hash(), b.state_hash());
         assert_eq!(a.events, b.events);
+    }
+
+    #[test]
+    fn on_tick_sees_every_tick() {
+        let config = GameConfig {
+            seed: 1,
+            max_game_secs: 5,
+            ..GameConfig::default()
+        };
+        let mut ticks = Vec::new();
+        let g = run_bot_match_with(config, EVERY, &mut |g| ticks.push(g.tick));
+        assert_eq!(g.tick, secs(5.0));
+        assert_eq!(ticks, (1..=g.tick).collect::<Vec<_>>());
     }
 
     #[test]
