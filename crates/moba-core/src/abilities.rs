@@ -22,6 +22,8 @@ pub enum Targeting {
     SelfCast,
     /// A living enemy or neutral champion, minion, or monster within range.
     EnemyUnit,
+    /// A living enemy champion within range.
+    EnemyChampion,
     /// A living allied champion within range, the caster included.
     AllyChampion,
     /// Any point; one beyond range is pulled back to range, then into the map.
@@ -55,6 +57,20 @@ pub enum AbilityEffect {
     Unimplemented,
 }
 
+impl AbilityEffect {
+    /// Whether the ability dashes or teleports its caster. A rooted caster cannot
+    /// cast these, and a caster moves at most once as the casts of a tick resolve.
+    pub fn moves_caster(&self) -> bool {
+        match self {
+            AbilityEffect::Blink => true,
+            AbilityEffect::ArcBolt(_)
+            | AbilityEffect::GravityWell(_)
+            | AbilityEffect::Starfall(_)
+            | AbilityEffect::Unimplemented => false,
+        }
+    }
+}
+
 /// A validated, paid-for cast waiting to resolve at the start of the next tick.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PendingCast {
@@ -84,7 +100,8 @@ pub fn max_rank(slot: Slot, level: u8) -> u8 {
 /// Validates a cast for `seat` and pays for it: the mana is spent and the hasted
 /// cooldown starts now. The cast resolves at the start of the next tick (see
 /// `champions::resolve_casts`). Checks in order: `Dead`; `Disabled` (stunned or
-/// dashing); `NotLearned`; `OnCooldown`; `NotEnoughMana`; then the target, with
+/// dashing, or for an ability that moves the caster, `can_move_now` fails);
+/// `NotLearned`; `OnCooldown`; `NotEnoughMana`; then the target, with
 /// `InvalidTarget` for the wrong kind of target, team, or unit, `InvalidPoint` for a
 /// point that is not finite, and `OutOfRange` for a unit beyond range. A rejected
 /// cast costs nothing.
@@ -101,7 +118,8 @@ pub(crate) fn cast(
     if !me.can_act() {
         return Err(Reject::Dead);
     }
-    if stunned_during(me, game.tick) || me.dash.is_some() {
+    let moves = def.effect.moves_caster();
+    if stunned_during(me, game.tick) || me.dash.is_some() || (moves && !can_move_now(game, me)) {
         return Err(Reject::Disabled);
     }
     let rank = c.ranks[slot.index()];
@@ -141,6 +159,33 @@ fn stunned_during(u: &Unit, now: Tick) -> bool {
         .any(|s| s.kind == StatusKind::Stun && s.expires_at > now)
 }
 
+/// Whether champion `u` may start a dash or teleport as the next tick's casts
+/// resolve: not rooted or stunned then, and no other cast that moves it pending.
+/// Flash follows the same rule.
+pub(crate) fn can_move_now(game: &Game, u: &Unit) -> bool {
+    let immobile = u
+        .statuses
+        .iter()
+        .any(|s| matches!(s.kind, StatusKind::Root | StatusKind::Stun) && s.expires_at > game.tick);
+    let abilities = u
+        .champion()
+        .map(|c| &game.balance().champion(c.champ).abilities);
+    let moving = game.casts.iter().any(|c| {
+        c.caster == u.id && abilities.is_some_and(|a| a[c.slot.index()].effect.moves_caster())
+    });
+    !immobile && !moving
+}
+
+/// Where a resolving cast is aimed: its point, or where its target unit stands as
+/// resolution starts.
+pub(crate) fn cast_point(game: &Game, target: CastTarget) -> Option<Vec2> {
+    match target {
+        CastTarget::Point(p) => Some(p),
+        CastTarget::Unit(id) => game.unit(id).map(|u| u.pos),
+        CastTarget::None => None,
+    }
+}
+
 /// Checks `target` against the ability's targeting; points come back pulled into
 /// range along the same direction, then into the map.
 fn aim(game: &Game, me: &Unit, def: &AbilityDef, target: CastTarget) -> Result<CastTarget, Reject> {
@@ -149,6 +194,11 @@ fn aim(game: &Game, me: &Unit, def: &AbilityDef, target: CastTarget) -> Result<C
         (Targeting::EnemyUnit, CastTarget::Unit(id)) => {
             unit_in_range(game, me, def.range, id, |t| {
                 t.team != me.team && t.ability_targetable()
+            })
+        }
+        (Targeting::EnemyChampion, CastTarget::Unit(id)) => {
+            unit_in_range(game, me, def.range, id, |t| {
+                t.team != me.team && t.champion().is_some()
             })
         }
         (Targeting::AllyChampion, CastTarget::Unit(id)) => {
@@ -214,7 +264,7 @@ mod tests {
     use crate::balance::Balance;
     use crate::champions::ChampionKind;
     use crate::economy::{grant_xp, xp_to_next};
-    use crate::effects::{DashEnd, apply_status, start_dash};
+    use crate::effects::{Dash, DashDest, apply_status, start_dash};
     use crate::game::GameConfig;
     use crate::orders::{Action, Command};
     use crate::stats::{DamageType, StatMods, Stats};
@@ -382,12 +432,60 @@ mod tests {
         let mut g = vesper_ready(GameConfig::sandbox(0));
         let id = g.champion_id(VESPER);
         let to = g.champion(VESPER).pos + Vec2::new(0.0, 300.0);
-        start_dash(&mut g, id, to, 600.0, DashEnd::None);
+        let dash = Dash {
+            dest: DashDest::Point { to, stop_at: None },
+            speed: 600.0,
+            strike: None,
+        };
+        start_dash(&mut g, id, dash);
         let target = ahead(&g, 500.0);
         assert_eq!(cast(&mut g, Slot::Q, target), Err(Reject::Disabled));
         run_secs(&mut g, 0.5);
         assert!(g.champion(VESPER).dash.is_none());
         let target = ahead(&g, 500.0);
+        assert_eq!(cast(&mut g, Slot::Q, target), Ok(()));
+    }
+
+    #[test]
+    fn rooted_cannot_blink() {
+        let mut g = vesper_ready(GameConfig::sandbox(0));
+        assert!(AbilityEffect::Blink.moves_caster() && !q_def(&g).effect.moves_caster());
+        let id = g.champion_id(VESPER);
+        apply_status(&mut g, id, StatusKind::Root, 1.0, None);
+        let mana = g.champion(VESPER).mana;
+        let target = ahead(&g, 300.0);
+        assert_eq!(cast(&mut g, Slot::E, target), Err(Reject::Disabled));
+        assert!(paid_nothing(&g, mana));
+        // A rooted caster still casts what does not move it.
+        let target = ahead(&g, 500.0);
+        assert_eq!(cast(&mut g, Slot::Q, target), Ok(()));
+        g.advance(secs(1.0) - 1);
+        let target = ahead(&g, 300.0);
+        assert_eq!(cast(&mut g, Slot::E, target), Err(Reject::Disabled));
+        // The root is over by the tick this cast would resolve on.
+        g.tick();
+        assert_eq!(cast(&mut g, Slot::E, target), Ok(()));
+    }
+
+    #[test]
+    fn one_move_per_caster_each_tick() {
+        let mut b = Balance::default();
+        b.champions[ChampionKind::Vesper.index()].abilities[0].effect = AbilityEffect::Blink;
+        let mut g = vesper_ready(GameConfig {
+            balance: Arc::new(b),
+            ..GameConfig::sandbox(0)
+        });
+        let start = g.champion(VESPER).pos;
+        let target = ahead(&g, 300.0);
+        assert_eq!(cast(&mut g, Slot::E, target), Ok(()));
+        let mana = g.champion(VESPER).mana;
+        let target = ahead(&g, 200.0);
+        assert_eq!(cast(&mut g, Slot::Q, target), Err(Reject::Disabled));
+        assert_eq!(g.champion(VESPER).mana, mana);
+        assert_eq!(g.champion_state(VESPER).ready_at[Slot::Q.index()], 0);
+        g.tick();
+        assert_eq!(g.champion(VESPER).pos, start + Vec2::new(300.0, 0.0));
+        let target = ahead(&g, 200.0);
         assert_eq!(cast(&mut g, Slot::Q, target), Ok(()));
     }
 
@@ -493,6 +591,31 @@ mod tests {
             g.unit_mut(me).unwrap().champion_mut().unwrap().ready_at = [0; 4];
             assert_eq!(cast(&mut g, Slot::Q, ok), Ok(()));
         }
+    }
+
+    #[test]
+    fn enemy_champion_target_checks() {
+        let mut g = q_targeting(Targeting::EnemyChampion, 900.0);
+        let p = g.champion(VESPER).pos;
+        let minion = spawn_dummy(&mut g, Some(Team::Red), p + Vec2::new(300.0, 0.0), 100.0);
+        place(&mut g, Seat(3), p + Vec2::new(0.0, 300.0));
+        place(&mut g, Seat(7), p + Vec2::new(-600.0, 0.0));
+        place(&mut g, Seat(8), p + Vec2::new(0.0, -1000.0));
+        let id = |g: &Game, s: u8| CastTarget::Unit(g.champion_id(Seat(s)));
+        for bad in [
+            CastTarget::Unit(minion),
+            id(&g, 3),
+            id(&g, 2),
+            ahead(&g, 100.0),
+        ] {
+            assert_eq!(cast(&mut g, Slot::Q, bad), Err(Reject::InvalidTarget));
+        }
+        let far = id(&g, 8);
+        assert_eq!(cast(&mut g, Slot::Q, far), Err(Reject::OutOfRange));
+        let near = id(&g, 7);
+        assert_eq!(cast(&mut g, Slot::Q, near), Ok(()));
+        let hunt = &g.balance().champion(ChampionKind::Thorn).abilities[Slot::R.index()];
+        assert_eq!(hunt.targeting, Targeting::EnemyChampion);
     }
 
     #[test]

@@ -540,8 +540,7 @@ fn thorn_abilities() -> [AbilityDef; 4] {
         unbuilt("Lunge", Targeting::EnemyUnit, 500.0),
         unbuilt("Bramble", Targeting::SelfCast, 0.0),
         unbuilt("Hamstring", Targeting::EnemyUnit, 300.0),
-        // Hunt targets enemy champions only; Task 9 adds that targeting.
-        unbuilt("Hunt", Targeting::EnemyUnit, 900.0),
+        unbuilt("Hunt", Targeting::EnemyChampion, 900.0),
     ]
 }
 

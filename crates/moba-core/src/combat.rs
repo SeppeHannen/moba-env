@@ -46,6 +46,12 @@ pub enum OnHit {
         kind: StatusKind,
         secs: f32,
     },
+    /// Heals the hit's source by `base`, or by `champion_or_monster` when the unit
+    /// hit is a champion or monster. Lands before any of the phase's damage.
+    HealSource {
+        base: f32,
+        champion_or_monster: f32,
+    },
 }
 
 /// Damage, and its on-hit effect, landing in the combat phase.
@@ -117,24 +123,29 @@ pub(crate) fn begin_attack(game: &mut Game, attacker: UnitId, target: UnitId) ->
     true
 }
 
-/// Combat phase: hits queued by dash arrivals, projectiles in flight, and zone
-/// pulses land, then finished windups land (melee) or launch a projectile (ranged).
+/// Combat phase: hits queued by casts and dashes, projectiles in flight, zone
+/// pulses, and finished melee windups land; finished ranged windups launch a
+/// projectile.
 ///
 /// Everything that lands is decided at the start of the phase: every windup
 /// finishing this tick whose attacker can act then, and every unit a projectile or
 /// zone strikes, chosen before any damage of the phase is dealt. Hits within the
 /// phase are simultaneous, so a unit brought to zero HP this phase still lands its
 /// own windup and still stops a line projectile, and unit id order (Blue before
-/// Red) gives no side an edge. Zone heals land before any of the damage.
+/// Red) gives no side an edge. Heals from zones and from `OnHit::HealSource` land
+/// before any of the damage.
 pub(crate) fn combat_phase(game: &mut Game) {
     let landing = take_finished_windups(game);
     let mut hits = std::mem::take(&mut game.pending_hits);
     hits.extend(advance_projectiles(game));
     hits.extend(effects::advance_zones(game));
-    for h in hits {
-        land_hit(game, h.source, h.target, h.damage, h.dtype, &h.on_hit);
+    hits.extend(land_windups(game, landing));
+    for h in &hits {
+        heal_source(game, h);
     }
-    land_windups(game, landing);
+    for h in &hits {
+        land_hit(game, h);
+    }
 }
 
 /// Moves every projectile and returns the hits of those that strike this tick;
@@ -213,11 +224,13 @@ struct Landing {
     team: Option<Team>,
     pos: Vec2,
     damage: f32,
+    on_hit: OnHit,
     /// `None` for melee attacks.
     projectile_speed: Option<f32>,
 }
 
-/// Clears every windup that finishes this tick and returns those whose attacker can act.
+/// Clears every windup that finishes this tick and returns those whose attacker can
+/// act, each using up its attacker's `EmpoweredAttack` (the strongest, if several).
 fn take_finished_windups(game: &mut Game) -> Vec<Landing> {
     let now = game.tick;
     let mut landing = Vec::new();
@@ -232,21 +245,55 @@ fn take_finished_windups(game: &mut Game) -> Vec<Landing> {
             continue;
         }
         if u.can_act() {
+            let (bonus, on_hit) = empowerment(u);
             landing.push(Landing {
                 attacker: u.id,
                 target,
                 team: u.team,
                 pos: u.pos,
-                damage: u.stats.ad,
+                damage: u.stats.ad + bonus,
+                on_hit,
                 projectile_speed: attack_profile(game, u).and_then(|p| p.projectile_speed),
             });
+            game.units[i]
+                .statuses
+                .retain(|s| !matches!(s.kind, StatusKind::EmpoweredAttack { .. }));
         }
         game.units[i].attack.windup_done_at = None;
     }
     landing
 }
 
-fn land_windups(game: &mut Game, landing: Vec<Landing>) {
+/// The bonus damage and on-hit effect of `u`'s strongest `EmpoweredAttack`, if any.
+fn empowerment(u: &Unit) -> (f32, OnHit) {
+    let strongest = u
+        .statuses
+        .iter()
+        .filter_map(|s| match s.kind {
+            StatusKind::EmpoweredAttack {
+                bonus,
+                slow,
+                slow_secs,
+            } => Some((bonus, slow, slow_secs)),
+            _ => None,
+        })
+        .reduce(|a, b| if b.0 > a.0 { b } else { a });
+    match strongest {
+        Some((bonus, slow, slow_secs)) if slow > 0.0 => (
+            bonus,
+            OnHit::Status {
+                kind: StatusKind::Slow(slow),
+                secs: slow_secs,
+            },
+        ),
+        Some((bonus, ..)) => (bonus, OnHit::None),
+        None => (0.0, OnHit::None),
+    }
+}
+
+/// Ranged windups launch their projectiles; melee ones are returned as hits.
+fn land_windups(game: &mut Game, landing: Vec<Landing>) -> Vec<Hit> {
+    let mut hits = Vec::new();
     for l in landing {
         if !game.unit(l.target).is_some_and(|t| t.alive) {
             continue;
@@ -261,40 +308,49 @@ fn land_windups(game: &mut Game, landing: Vec<Landing>) {
                     target: l.target,
                     damage: l.damage,
                     dtype: DamageType::Physical,
-                    on_hit: OnHit::None,
+                    on_hit: l.on_hit,
                 },
             }),
-            _ => land_hit(
-                game,
-                l.attacker,
-                l.target,
-                l.damage,
-                DamageType::Physical,
-                &OnHit::None,
-            ),
+            _ => hits.push(Hit {
+                source: l.attacker,
+                target: l.target,
+                damage: l.damage,
+                dtype: DamageType::Physical,
+                on_hit: l.on_hit,
+            }),
         }
     }
+    hits
+}
+
+/// The heal `OnHit::HealSource` gives the source of `hit`.
+fn heal_source(game: &mut Game, hit: &Hit) {
+    let OnHit::HealSource {
+        base,
+        champion_or_monster,
+    } = hit.on_hit
+    else {
+        return;
+    };
+    let major = game
+        .unit(hit.target)
+        .is_some_and(|t| matches!(t.kind, UnitKind::Champion(_) | UnitKind::Monster(_)));
+    let amount = if major { champion_or_monster } else { base };
+    game.heal(hit.source, amount);
 }
 
 /// A basic attack, projectile, zone pulse, or dash reaching its target. A status from
 /// `on_hit` counts its duration from the next tick, since this tick's actions are over.
-fn land_hit(
-    game: &mut Game,
-    owner: UnitId,
-    target: UnitId,
-    damage: f32,
-    dtype: DamageType,
-    on_hit: &OnHit,
-) {
-    game.apply_damage(target, damage, dtype, Some(owner));
-    match *on_hit {
-        OnHit::None => {}
+fn land_hit(game: &mut Game, hit: &Hit) {
+    game.apply_damage(hit.target, hit.damage, hit.dtype, Some(hit.source));
+    match hit.on_hit {
+        OnHit::None | OnHit::HealSource { .. } => {}
         OnHit::Status {
             kind,
             secs: duration,
         } => {
             let expires_at = game.tick + 1 + secs(duration);
-            effects::push_status(game, target, kind, expires_at, Some(owner));
+            effects::push_status(game, hit.target, kind, expires_at, Some(hit.source));
         }
     }
 }
@@ -386,12 +442,13 @@ impl Game {
 mod tests {
     use super::*;
     use crate::champions::ChampionKind;
+    use crate::effects::{Area, Zone, ZoneEffect};
     use crate::events::Event;
     use crate::orders::{Command, StandingOrder};
     use crate::stats::{StatMods, Stats};
     use crate::testkit::*;
-    use crate::types::{Seat, secs};
-    use crate::unit::{Status, StatusKind};
+    use crate::types::{DT, Seat, Team, secs};
+    use crate::unit::{MonsterState, Status, StatusKind};
 
     fn windup_ticks(g: &Game, kind: ChampionKind) -> u32 {
         let def = g.balance().champion(kind);
@@ -504,6 +561,102 @@ mod tests {
         run_secs(&mut g, 0.5);
         assert!(g.projectiles.is_empty());
         assert_eq!(hp(&g, d), 1000.0 - 60.0);
+    }
+
+    const EMPOWERED: StatusKind = StatusKind::EmpoweredAttack {
+        bonus: 40.0,
+        slow: 0.3,
+        slow_secs: 1.5,
+    };
+
+    #[test]
+    fn empowered_attack_adds_bonus_and_slows_once() {
+        let (mut g, d) = gravel_vs_dummy(1000.0);
+        let me = g.champion_id(Seat(0));
+        add_status(&mut g, me, EMPOWERED);
+        g.advance(windup_ticks(&g, ChampionKind::Gravel));
+        let landed = g.tick - 1;
+        assert_eq!(hp(&g, d), 1000.0 - 64.0 - 40.0);
+        let slow = Status {
+            kind: StatusKind::Slow(0.3),
+            expires_at: landed + 1 + secs(1.5),
+            source: Some(me),
+        };
+        assert_eq!(g.unit(d).unwrap().statuses, vec![slow]);
+        assert!(g.champion(Seat(0)).statuses.is_empty(), "used up");
+        g.advance(secs(1.0 / g.champion(Seat(0)).stats.attack_speed));
+        assert_eq!(hp(&g, d), 1000.0 - 2.0 * 64.0 - 40.0);
+    }
+
+    #[test]
+    fn empowered_ranged_attack_carries_it_on_its_projectile() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(3), p - Vec2::new(250.0, 0.0));
+        let d = spawn_dummy(&mut g, None, p + Vec2::new(250.0, 0.0), 1000.0);
+        let me = g.champion_id(Seat(3));
+        add_status(&mut g, me, EMPOWERED);
+        attack(&mut g, Seat(3), d);
+        g.advance(windup_ticks(&g, ChampionKind::Quill));
+        assert_eq!(g.projectiles.len(), 1);
+        assert!(g.champion(Seat(3)).statuses.is_empty(), "used up at launch");
+        run_secs(&mut g, 0.5);
+        let t = g.unit(d).unwrap();
+        assert_eq!(t.hp, 1000.0 - 60.0 - 40.0);
+        assert!(t.strongest_slow() == 0.3);
+    }
+
+    #[test]
+    fn heal_source_heals_per_unit_hit_before_the_damage_lands() {
+        let mut g = sandbox();
+        let c = open_point(0);
+        place(&mut g, Seat(1), c);
+        place(&mut g, Seat(5), c - Vec2::new(100.0, 0.0));
+        let (me, enemy) = (g.champion_id(Seat(1)), g.champion_id(Seat(5)));
+        spawn_dummy(&mut g, Some(Team::Red), c + Vec2::new(100.0, 0.0), 1000.0);
+        let base = Stats {
+            max_hp: 1000.0,
+            ..Stats::default()
+        };
+        let monster = UnitKind::Monster(MonsterState::default());
+        g.spawn_unit(None, monster, c + Vec2::new(0.0, 100.0), 40.0, base);
+        // Out of reach: not hit, so no heal for it.
+        spawn_dummy(&mut g, Some(Team::Red), c + Vec2::new(0.0, -400.0), 1000.0);
+        // On 50 HP and about to take 100 in the same combat phase as the heals.
+        g.unit_mut(me).unwrap().hp = 50.0;
+        g.pending_hits.push(Hit {
+            source: enemy,
+            target: me,
+            damage: 100.0,
+            dtype: DamageType::True,
+            on_hit: OnHit::None,
+        });
+        let now = g.tick;
+        g.zones.push(Zone {
+            team: Team::Blue,
+            area: Area::Circle {
+                center: c,
+                radius: 200.0,
+            },
+            starts_at: now,
+            ends_at: now + 1,
+            pulse_every: 1,
+            next_pulse: now,
+            effect: ZoneEffect::Damage {
+                amount: 10.0,
+                dtype: DamageType::True,
+                on_hit: OnHit::HealSource {
+                    base: 15.0,
+                    champion_or_monster: 40.0,
+                },
+            },
+            source: me,
+        });
+        g.tick();
+        let u = g.champion(Seat(1));
+        let regen = u.stats.hp_regen * DT;
+        assert!(u.alive, "healed before the damage landed");
+        assert!((u.hp - (50.0 + regen + 15.0 + 2.0 * 40.0 - 100.0)).abs() < 1e-3);
     }
 
     #[test]

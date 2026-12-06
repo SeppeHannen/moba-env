@@ -111,7 +111,7 @@ pub struct Game {
     killing_blows: Vec<(UnitId, Option<UnitId>)>,
     /// Casts paid for since the last tick, in the order they were issued.
     pub(crate) casts: Vec<PendingCast>,
-    /// Hits that land in this tick's combat phase (dash arrivals, instant hits of casts).
+    /// Hits that land in this tick's combat phase (dash strikes, instant hits of casts).
     pub(crate) pending_hits: Vec<Hit>,
 }
 

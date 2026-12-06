@@ -1,44 +1,146 @@
 //! Effect primitives that abilities are built from: dashes, teleports, line
-//! projectiles (`combat::ProjectileKind::Line`), zones, statuses, and shields.
+//! projectiles (`combat::ProjectileKind::Line`), zones, statuses, shields, and heals.
+//!
+//! Casts resolve in two steps (see `champions::resolve_casts`): first every cast
+//! works out its `Effect`s from the same state, reading the game and changing
+//! nothing; then all of them apply. No cast sees what another did, so a caster that
+//! teleports is still where it started for every other cast of that tick.
 //!
 //! Casts deal no damage while they resolve. Damage reaches its targets in the combat
-//! phase, through projectiles, zones, dash arrivals, and hits queued in
+//! phase, through projectiles, zones, dash strikes, and hits queued in
 //! `Game::pending_hits`, and every hit of a tick is chosen from the same state before
-//! any of them lands. So neither the order casts were issued in nor unit id order
-//! favors a side. Kits keep it that way: an instant hit on a unit is queued in
-//! `pending_hits`, an instant hit on an area is a zone with a single pulse.
+//! any of them lands. Every dash of a tick likewise moves from the same state. So
+//! neither the order casts were issued in nor unit id order favors a side, and a tie
+//! that must be broken goes to the game's seeded `Rng`. Kits keep it that way: an
+//! instant hit on a unit is an `Effect::Hit`, an instant hit on an area is a zone
+//! with a single pulse.
 
-use crate::combat::{Hit, OnHit};
+use crate::combat::{Hit, OnHit, Projectile};
 use crate::game::Game;
 use crate::math::Vec2;
+use crate::rng::Rng;
 use crate::stats::{DamageType, StatMods};
 use crate::types::{DT, Team, Tick, UnitId, secs};
 use crate::unit::{Status, StatusKind, Unit};
 
-/// A unit moving straight to a point at a fixed speed. A dashing unit cannot attack,
-/// cast, or carry out its standing order until it arrives.
+/// One change a resolving cast makes, worked out from the state at the start of
+/// resolution.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Dash {
-    /// Where the dash ends, short of any wall in the way.
-    pub to: Vec2,
-    pub speed: f32,
-    pub on_arrive: DashEnd,
-}
-
-/// What happens when a dash ends.
-#[derive(Clone, Debug, PartialEq)]
-pub enum DashEnd {
-    None,
-    /// Strikes `target` in the combat phase of the tick the dash arrives.
-    Hit {
+pub(crate) enum Effect {
+    Projectile(Projectile),
+    Zone(Zone),
+    /// Lands in this tick's combat phase.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first built by the kits of Task 9")
+    )]
+    Hit(Hit),
+    /// See `apply_status`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first built by the kits of Task 9")
+    )]
+    Status {
         target: UnitId,
-        damage: f32,
-        dtype: DamageType,
-        on_hit: OnHit,
+        kind: StatusKind,
+        secs: f32,
+        source: Option<UnitId>,
+    },
+    /// See `add_shield`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first built by the kits of Task 9")
+    )]
+    Shield {
+        target: UnitId,
+        amount: f32,
+        secs: f32,
+    },
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first built by the kits of Task 9")
+    )]
+    Heal {
+        target: UnitId,
+        amount: f32,
+    },
+    /// See `start_dash`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first built by the kits of Task 9")
+    )]
+    Dash {
+        unit: UnitId,
+        dash: Dash,
+    },
+    /// See `teleport`.
+    Teleport {
+        unit: UnitId,
+        to: Vec2,
     },
 }
 
-/// Which units stop a line projectile.
+/// Applies the effects of the casts resolving this tick. All of them were worked out
+/// before any applies, so none depends on another.
+pub(crate) fn apply_effects(game: &mut Game, effects: Vec<Effect>) {
+    for e in effects {
+        match e {
+            Effect::Projectile(p) => game.projectiles.push(p),
+            Effect::Zone(z) => game.zones.push(z),
+            Effect::Hit(h) => game.pending_hits.push(h),
+            Effect::Status {
+                target,
+                kind,
+                secs,
+                source,
+            } => apply_status(game, target, kind, secs, source),
+            Effect::Shield {
+                target,
+                amount,
+                secs,
+            } => add_shield(game, target, amount, secs),
+            Effect::Heal { target, amount } => game.heal(target, amount),
+            Effect::Dash { unit, dash } => start_dash(game, unit, dash),
+            Effect::Teleport { unit, to } => teleport(game, unit, to),
+        }
+    }
+}
+
+/// A unit moving at a fixed speed, straight to a point or after a unit. A dashing
+/// unit cannot attack, cast, or carry out its standing order until the dash ends.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dash {
+    pub dest: DashDest,
+    pub speed: f32,
+    /// Lands on the unit the dash ends on, if it ends on one; `None` for a dash that
+    /// only moves.
+    pub strike: Option<Strike>,
+}
+
+/// Where a dash goes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DashDest {
+    /// Straight to `to`, which `start_dash` pulls back short of the first wall on the
+    /// way. With `stop_at`, the dash ends early on the first unit it allows that the
+    /// dasher's body touches.
+    Point { to: Vec2, stop_at: Option<LineHits> },
+    /// After a unit: each tick toward wherever it stands, ending when the two touch.
+    /// Ends where it is, with no strike, once the target dies or can no longer be
+    /// targeted, or when a wall is in the way.
+    Unit(UnitId),
+}
+
+/// Damage a dash deals to the unit it ends on, worked out on contact.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Strike {
+    pub damage: f32,
+    /// Extra damage per point of HP the target is missing on contact.
+    pub missing_hp_ratio: f32,
+    pub dtype: DamageType,
+    pub on_hit: OnHit,
+}
+
+/// Which units stop a line projectile or a dash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineHits {
     /// The first enemy or neutral champion, minion, or monster.
@@ -47,14 +149,51 @@ pub enum LineHits {
     FirstEnemyChampion,
 }
 
-/// A circle on the ground that pulses at `next_pulse` and then every `pulse_every`
-/// ticks, while `starts_at <= tick < ends_at`. A unit is inside when its circle
-/// touches the zone's.
+/// The ground a zone covers. A unit is inside when its circle touches the area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Area {
+    Circle {
+        center: Vec2,
+        radius: f32,
+    },
+    /// Starts at `from` and runs `length` along `dir` (a unit vector), `width` across
+    /// and centred on that line.
+    Rect {
+        from: Vec2,
+        dir: Vec2,
+        length: f32,
+        width: f32,
+    },
+}
+
+impl Area {
+    /// Whether a circle at `pos` with `radius` touches the area.
+    pub fn touches(&self, pos: Vec2, radius: f32) -> bool {
+        match *self {
+            Area::Circle { center, radius: r } => pos.distance(center) <= r + radius,
+            Area::Rect {
+                from,
+                dir,
+                length,
+                width,
+            } => {
+                let d = pos - from;
+                let along = d.dot(dir);
+                let across = (d.y * dir.x - d.x * dir.y).abs();
+                let out_along = (-along).max(along - length).max(0.0);
+                let out_across = (across - width / 2.0).max(0.0);
+                out_along * out_along + out_across * out_across <= radius * radius
+            }
+        }
+    }
+}
+
+/// An area on the ground that pulses at `next_pulse` and then every `pulse_every`
+/// ticks, while `starts_at <= tick < ends_at`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Zone {
     pub team: Team,
-    pub center: Vec2,
-    pub radius: f32,
+    pub area: Area,
     pub starts_at: Tick,
     pub ends_at: Tick,
     pub pulse_every: Tick,
@@ -78,71 +217,120 @@ pub enum ZoneEffect {
     Heal { amount: f32, damage_reduction: f32 },
 }
 
-/// Starts a dash of `unit` toward `to`, stopping short of the first wall on the way.
-/// Cancels any windup and the current path; the controller plans a new path once
-/// the dash is over.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the kits of Task 9")
-)]
-pub(crate) fn start_dash(game: &mut Game, unit: UnitId, to: Vec2, speed: f32, on_arrive: DashEnd) {
+/// Starts a dash of `unit`, pulling a point dash back short of the first wall on the
+/// way. Cancels any windup and the current path; the controller plans a new path
+/// once the dash is over.
+pub(crate) fn start_dash(game: &mut Game, unit: UnitId, mut dash: Dash) {
     let Some(i) = game.index_of(unit) else {
         return;
     };
-    let to = game.map.grid.advance_until_wall(game.units[i].pos, to);
+    if let DashDest::Point { to, .. } = &mut dash.dest {
+        *to = game.map.grid.advance_until_wall(game.units[i].pos, *to);
+    }
     let now = game.tick;
     let u = &mut game.units[i];
     u.attack.cancel(now);
     u.path.clear();
     u.path_goal = None;
     u.repath_at = now;
-    u.dash = Some(Dash {
-        to,
-        speed,
-        on_arrive,
-    });
+    u.dash = Some(dash);
 }
 
-/// Movement phase: dashing units that can act move along their dashes. An arrival
-/// that strikes someone queues the hit for this tick's combat phase. Roots and stuns
-/// do not stop a dash under way.
+/// Where a dashing unit gets to this tick.
+struct DashStep {
+    index: usize,
+    pos: Vec2,
+    ends: bool,
+    /// The units the dash ends on: one, or several tied for first touched.
+    struck: Vec<UnitId>,
+}
+
+/// Movement phase: dashing units that can act move along their dashes, every step
+/// worked out from where all units stand as the phase starts. A dash that ends on a
+/// unit queues its strike for this tick's combat phase. Roots and stuns do not stop
+/// a dash under way.
 pub(crate) fn advance_dashes(game: &mut Game) {
-    for i in 0..game.units.len() {
-        let u = &mut game.units[i];
-        let Some(dash) = &u.dash else {
-            continue;
-        };
-        if !u.can_act() {
-            continue;
-        }
-        let step = if dash.speed > 0.0 {
-            dash.speed * DT
-        } else {
-            f32::INFINITY
-        };
-        u.pos = u.pos.move_towards(dash.to, step);
-        if u.pos != dash.to {
+    let steps: Vec<DashStep> = (0..game.units.len())
+        .filter_map(|i| dash_step(game, i))
+        .collect();
+    for step in steps {
+        let u = &mut game.units[step.index];
+        u.pos = step.pos;
+        if !step.ends {
             continue;
         }
         let source = u.id;
-        if let Some(Dash {
-            on_arrive:
-                DashEnd::Hit {
-                    target,
-                    damage,
-                    dtype,
-                    on_hit,
-                },
-            ..
-        }) = u.dash.take()
-        {
-            game.pending_hits.push(Hit {
-                source,
-                target,
-                damage,
-                dtype,
-                on_hit,
-            });
+        let strike = u.dash.take().and_then(|d| d.strike);
+        let (Some(strike), false) = (strike, step.struck.is_empty()) else {
+            continue;
+        };
+        let target = pick(&mut game.rng, &step.struck);
+        let missing = game.unit(target).map_or(0.0, |t| t.stats.max_hp - t.hp);
+        game.pending_hits.push(Hit {
+            source,
+            target,
+            damage: strike.damage + strike.missing_hp_ratio * missing,
+            dtype: strike.dtype,
+            on_hit: strike.on_hit,
+        });
+    }
+}
+
+fn dash_step(game: &Game, index: usize) -> Option<DashStep> {
+    let u = &game.units[index];
+    let dash = u.dash.as_ref().filter(|_| u.can_act())?;
+    let step = if dash.speed > 0.0 {
+        dash.speed * DT
+    } else {
+        f32::INFINITY
+    };
+    let end = |pos: Vec2, struck: Vec<UnitId>| DashStep {
+        index,
+        pos,
+        ends: true,
+        struck,
+    };
+    match dash.dest {
+        DashDest::Point { to, stop_at } => {
+            let next = u.pos.move_towards(to, step);
+            if let Some(hits) = stop_at
+                && let Some((along, struck)) =
+                    first_touched(game, u.team, u.pos, next, 2.0 * u.radius, hits)
+            {
+                return Some(end(u.pos.move_towards(next, along.max(0.0)), struck));
+            }
+            if next == to {
+                return Some(end(next, Vec::new()));
+            }
+            Some(DashStep {
+                index,
+                pos: next,
+                ends: false,
+                struck: Vec::new(),
+            })
+        }
+        DashDest::Unit(target) => {
+            let Some(t) = game
+                .unit(target)
+                .filter(|t| t.can_act() && t.ability_targetable())
+            else {
+                return Some(end(u.pos, Vec::new()));
+            };
+            let gap = (u.pos.distance(t.pos) - u.radius - t.radius).max(0.0);
+            let next = u.pos.move_towards(t.pos, step.min(gap));
+            let short = game.map.grid.advance_until_wall(u.pos, next);
+            if short != next {
+                return Some(end(short, Vec::new()));
+            }
+            if step >= gap {
+                return Some(end(next, vec![target]));
+            }
+            Some(DashStep {
+                index,
+                pos: next,
+                ends: false,
+                struck: Vec::new(),
+            })
         }
     }
 }
@@ -164,37 +352,67 @@ pub(crate) fn teleport(game: &mut Game, unit: UnitId, to: Vec2) {
     u.repath_at = now;
 }
 
-/// The unit a line projectile of `team` touches first while flying from `a` to `b`.
-/// Candidates are living enemy or neutral units that `hits` allows and whose distance
-/// to the segment is at most `width / 2` plus their radius; the one whose edge the
-/// projectile reaches earliest along the way wins (ties: lower id).
-pub(crate) fn line_contact(
+/// The units a body of `team` sweeping from `a` to `b` touches first, and how far
+/// along the way it touches them (negative if they already overlap at `a`).
+/// Candidates are living enemy or neutral units that `hits` allows and whose
+/// distance to the segment is at most `width / 2` plus their radius. More than one
+/// only on an exact tie.
+fn first_touched(
     game: &Game,
+    team: Option<Team>,
+    a: Vec2,
+    b: Vec2,
+    width: f32,
+    hits: LineHits,
+) -> Option<(f32, Vec<UnitId>)> {
+    let dir = (b - a).normalized();
+    let mut first: Option<(f32, Vec<UnitId>)> = None;
+    let candidates = game
+        .units
+        .iter()
+        .filter(|u| u.can_act() && u.team != team && u.ability_targetable())
+        .filter(|u| match hits {
+            LineHits::FirstEnemy => true,
+            LineHits::FirstEnemyChampion => u.champion().is_some(),
+        });
+    for u in candidates {
+        let reach = width / 2.0 + u.radius;
+        if u.pos.distance_to_segment(a, b) > reach {
+            continue;
+        }
+        let along = (u.pos - a).dot(dir);
+        let off_sq = (u.pos - a).length_sq() - along * along;
+        let at = along - (reach * reach - off_sq).max(0.0).sqrt();
+        match &mut first {
+            Some((best, ids)) if at == *best => ids.push(u.id),
+            Some((best, _)) if at > *best => {}
+            _ => first = Some((at, vec![u.id])),
+        }
+    }
+    first
+}
+
+/// The unit a line projectile of `team` flying from `a` to `b` strikes: the first
+/// it touches (see `first_touched`), a tie going to the game's seeded `Rng`.
+pub(crate) fn line_contact(
+    game: &mut Game,
     team: Team,
     a: Vec2,
     b: Vec2,
     width: f32,
     hits: LineHits,
 ) -> Option<UnitId> {
-    let dir = (b - a).normalized();
-    game.units
-        .iter()
-        .filter(|u| u.can_act() && u.team != Some(team) && u.ability_targetable())
-        .filter(|u| match hits {
-            LineHits::FirstEnemy => true,
-            LineHits::FirstEnemyChampion => u.champion().is_some(),
-        })
-        .filter_map(|u| {
-            let reach = width / 2.0 + u.radius;
-            if u.pos.distance_to_segment(a, b) > reach {
-                return None;
-            }
-            let along = (u.pos - a).dot(dir);
-            let off_sq = (u.pos - a).length_sq() - along * along;
-            Some((along - (reach * reach - off_sq).max(0.0).sqrt(), u.id))
-        })
-        .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)))
-        .map(|(_, id)| id)
+    let (_, tied) = first_touched(game, Some(team), a, b, width, hits)?;
+    Some(pick(&mut game.rng, &tied))
+}
+
+/// One of `ids`, which is not empty: the only one, or on a tie one the seeded `Rng`
+/// picks.
+fn pick(rng: &mut Rng, ids: &[UnitId]) -> UnitId {
+    match ids {
+        [only] => *only,
+        _ => ids[rng.range_u32(0, ids.len() as u32) as usize],
+    }
 }
 
 /// Combat phase: zones whose pulse is due pulse. Heals land at once; damage is
@@ -210,7 +428,7 @@ pub(crate) fn advance_zones(game: &mut Game) -> Vec<Hit> {
         let inside: Vec<UnitId> = game
             .units
             .iter()
-            .filter(|u| u.can_act() && u.pos.distance(z.center) <= z.radius + u.radius)
+            .filter(|u| u.can_act() && z.area.touches(u.pos, u.radius))
             .filter(|u| affects(&z.effect, z.team, u))
             .map(|u| u.id)
             .collect();
@@ -263,10 +481,6 @@ pub(crate) fn cleanup_phase(game: &mut Game) {
 /// tick: the timing of effects applied as casts resolve, before the tick's phases
 /// run. Statuses from hits in the combat phase count from the next tick instead
 /// (see `combat::land_hit`).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the kits of Task 9")
-)]
 pub(crate) fn apply_status(
     game: &mut Game,
     target: UnitId,
@@ -306,10 +520,6 @@ pub(crate) fn push_status(
 
 /// Gives `target` a shield absorbing `amount` damage for `duration` seconds, timed
 /// like `apply_status`. Shields stack; damage drains the oldest first.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first used by the kits of Task 9")
-)]
 pub(crate) fn add_shield(game: &mut Game, target: UnitId, amount: f32, duration: f32) {
     let expires_at = game.tick + secs(duration);
     if let Some(u) = game.unit_mut(target).filter(|u| u.alive) {
@@ -325,6 +535,7 @@ pub(crate) fn add_shield(game: &mut Game, target: UnitId, amount: f32, duration:
 mod tests {
     use super::*;
     use crate::combat::{Projectile, ProjectileKind};
+    use crate::game::GameConfig;
     use crate::orders::{Command, StandingOrder};
     use crate::testkit::*;
     use crate::types::Seat;
@@ -369,12 +580,39 @@ mod tests {
         g.champion_id(Seat(2))
     }
 
+    fn dash_to(to: Vec2, speed: f32) -> Dash {
+        Dash {
+            dest: DashDest::Point { to, stop_at: None },
+            speed,
+            strike: None,
+        }
+    }
+
+    fn strike(damage: f32, on_hit: OnHit) -> Option<Strike> {
+        Some(Strike {
+            damage,
+            missing_hp_ratio: 0.0,
+            dtype: DamageType::True,
+            on_hit,
+        })
+    }
+
+    /// Ticks until `id`'s dash is over; returns the tick it ended on.
+    fn finish_dash(g: &mut Game, id: UnitId) -> Tick {
+        for _ in 0..100 {
+            g.tick();
+            if g.unit(id).unwrap().dash.is_none() {
+                return g.tick - 1;
+            }
+        }
+        panic!("the dash never ended");
+    }
+
     /// A Blue zone pulsing at ticks 5, 15, and 25.
     fn zone(g: &Game, center: Vec2, radius: f32, effect: ZoneEffect) -> Zone {
         Zone {
             team: Team::Blue,
-            center,
-            radius,
+            area: Area::Circle { center, radius },
             starts_at: 5,
             ends_at: 35,
             pulse_every: 10,
@@ -390,7 +628,7 @@ mod tests {
         let p = open_point(0);
         place(&mut g, Seat(0), p);
         let id = g.champion_id(Seat(0));
-        start_dash(&mut g, id, p + east(400.0), 800.0, DashEnd::None);
+        start_dash(&mut g, id, dash_to(p + east(400.0), 800.0));
         g.advance(5);
         assert_eq!(g.unit(id).unwrap().pos, p + east(200.0));
         assert!(g.unit(id).unwrap().dash.is_some());
@@ -400,7 +638,7 @@ mod tests {
 
         let west = west_of_block(&g);
         place(&mut g, Seat(0), west);
-        start_dash(&mut g, id, west + east(600.0), 800.0, DashEnd::None);
+        start_dash(&mut g, id, dash_to(west + east(600.0), 800.0));
         run_secs(&mut g, 1.0);
         let u = g.unit(id).unwrap();
         assert!(u.dash.is_none());
@@ -424,7 +662,7 @@ mod tests {
         };
         g.issue(Seat(0), Command::Order(attack)).unwrap();
         // 30 units a tick: arrives on the tenth tick.
-        start_dash(&mut g, id, p - east(300.0), 600.0, DashEnd::None);
+        start_dash(&mut g, id, dash_to(p - east(300.0), 600.0));
         for _ in 0..8 {
             g.tick();
             let u = g.unit(id).unwrap();
@@ -447,35 +685,132 @@ mod tests {
     }
 
     #[test]
-    fn dash_hit_lands_on_arrival_with_on_hit() {
+    fn point_dash_stops_on_the_first_enemy_champion_touched() {
+        let mut g = sandbox();
+        let p = open_point(0) - east(200.0);
+        place(&mut g, Seat(0), p);
+        let id = g.champion_id(Seat(0));
+        let minion = spawn_dummy(&mut g, Some(Team::Red), p + east(100.0), 1000.0);
+        place(&mut g, Seat(1), p + east(170.0));
+        place(&mut g, Seat(5), p + east(300.0));
+        place(&mut g, Seat(6), p + east(400.0));
+        let ids = [1, 5, 6].map(|s| g.champion_id(Seat(s)));
+        let full = ids.map(|c| hp(&g, c));
+        let stun = OnHit::Status {
+            kind: StatusKind::Stun,
+            secs: 0.75,
+        };
+        let charge = Dash {
+            dest: DashDest::Point {
+                to: p + east(450.0),
+                stop_at: Some(LineHits::FirstEnemyChampion),
+            },
+            speed: 1200.0,
+            strike: strike(50.0, stun),
+        };
+        start_dash(&mut g, id, charge);
+        finish_dash(&mut g, id);
+        // Stops where its body first touches Red's champion, passing the minion and the ally.
+        let r = g.balance().combat.champion_radius;
+        let at = g.unit(id).unwrap().pos;
+        assert!(at.distance(p + east(300.0 - 2.0 * r)) < 1e-3, "{at:?}");
+        assert_eq!(hp(&g, minion), 1000.0);
+        let [ally, first, behind] = ids;
+        assert_eq!(hp(&g, ally), full[0]);
+        assert_eq!(hp(&g, first), full[1] - 50.0);
+        assert!(g.unit(first).unwrap().is_stunned());
+        assert_eq!(hp(&g, behind), full[2]);
+        assert!(!g.unit(behind).unwrap().is_stunned());
+    }
+
+    #[test]
+    fn unit_dash_follows_its_target_and_lands_on_contact() {
         let mut g = sandbox();
         let p = open_point(0);
-        place(&mut g, Seat(1), p);
+        place(&mut g, Seat(1), p - east(300.0));
         let id = g.champion_id(Seat(1));
         let d = spawn_dummy(&mut g, Some(Team::Red), p + east(300.0), 1000.0);
-        let on_hit = OnHit::Status {
+        let slow = OnHit::Status {
             kind: StatusKind::Slow(0.5),
             secs: 1.0,
         };
-        let strike = DashEnd::Hit {
-            target: d,
-            damage: 50.0,
-            dtype: DamageType::True,
-            on_hit,
+        let lunge = Dash {
+            dest: DashDest::Unit(d),
+            speed: 1200.0,
+            strike: strike(50.0, slow),
         };
-        start_dash(&mut g, id, p + east(240.0), 1200.0, strike);
+        start_dash(&mut g, id, lunge);
         g.advance(3);
         assert_eq!(hp(&g, d), 1000.0);
-        let arrival = g.tick;
-        g.tick();
-        let t = g.unit(d).unwrap();
+        // The target jumps away mid-dash; the dash turns after it.
+        let moved = p + Vec2::new(200.0, 300.0);
+        g.unit_mut(d).unwrap().pos = moved;
+        let landed = finish_dash(&mut g, id);
+        let (u, t) = (g.unit(id).unwrap(), g.unit(d).unwrap());
+        assert!((u.pos.distance(moved) - (u.radius + t.radius)).abs() < 1e-2);
         assert_eq!(t.hp, 950.0);
         let slow = Status {
             kind: StatusKind::Slow(0.5),
-            expires_at: arrival + 1 + secs(1.0),
+            expires_at: landed + 1 + secs(1.0),
             source: Some(id),
         };
         assert_eq!(t.statuses, vec![slow]);
+    }
+
+    #[test]
+    fn unit_dash_ends_without_a_hit_if_its_target_dies_or_a_wall_intervenes() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(1), p - east(300.0));
+        let id = g.champion_id(Seat(1));
+        let d = spawn_dummy(&mut g, Some(Team::Red), p + east(300.0), 1000.0);
+        let lunge = |target| Dash {
+            dest: DashDest::Unit(target),
+            speed: 1200.0,
+            strike: strike(50.0, OnHit::None),
+        };
+        start_dash(&mut g, id, lunge(d));
+        g.advance(3);
+        g.apply_damage(d, 10_000.0, DamageType::True, None);
+        g.tick();
+        let u = g.unit(id).unwrap();
+        assert_eq!((u.dash.as_ref(), u.pos), (None, p - east(120.0)));
+
+        let west = west_of_block(&g);
+        place(&mut g, Seat(1), west);
+        let beyond = spawn_dummy(&mut g, Some(Team::Red), west + east(1150.0), 1000.0);
+        start_dash(&mut g, id, lunge(beyond));
+        finish_dash(&mut g, id);
+        let at = g.unit(id).unwrap().pos;
+        assert!(
+            g.map.grid.is_walkable(at) && at.x > west.x && at.x < 2450.0,
+            "{at:?}"
+        );
+        assert_eq!(hp(&g, beyond), 1000.0);
+    }
+
+    #[test]
+    fn dash_strike_reads_missing_hp_on_contact() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(1), p - east(300.0));
+        let id = g.champion_id(Seat(1));
+        let d = spawn_dummy(&mut g, Some(Team::Red), p + east(300.0), 1000.0);
+        let hunt = Dash {
+            dest: DashDest::Unit(d),
+            speed: 1200.0,
+            strike: Some(Strike {
+                damage: 100.0,
+                missing_hp_ratio: 0.5,
+                dtype: DamageType::True,
+                on_hit: OnHit::None,
+            }),
+        };
+        start_dash(&mut g, id, hunt);
+        g.advance(2);
+        g.apply_damage(d, 400.0, DamageType::True, None);
+        finish_dash(&mut g, id);
+        assert_eq!(hp(&g, d), 600.0 - (100.0 + 0.5 * 400.0));
     }
 
     #[test]
@@ -535,6 +870,23 @@ mod tests {
     }
 
     #[test]
+    fn contact_ties_are_broken_by_the_seeded_rng() {
+        let mut struck = [false; 2];
+        for seed in 0..16 {
+            let mut g = Game::new(GameConfig::sandbox(seed));
+            let p = open_point(0);
+            let mirrored = [20.0, -20.0]
+                .map(|y| spawn_dummy(&mut g, Some(Team::Red), p + Vec2::new(300.0, y), 100.0));
+            line(&mut g, Seat(2), p, LineHits::FirstEnemy, 40.0);
+            run_secs(&mut g, 1.0);
+            let left = mirrored.map(|d| hp(&g, d));
+            assert_eq!(left[0] + left[1], 160.0, "exactly one is hit");
+            struck[usize::from(left[1] < 100.0)] = true;
+        }
+        assert_eq!(struck, [true, true], "the tie goes either way across seeds");
+    }
+
+    #[test]
     fn same_tick_line_hits_choose_from_the_same_state() {
         let mut g = sandbox();
         let p = open_point(0);
@@ -587,6 +939,52 @@ mod tests {
     }
 
     #[test]
+    fn rect_zone_hits_every_enemy_inside_only() {
+        let mut g = sandbox();
+        let c = open_point(0);
+        let r = g.balance().combat.minion_radius;
+        let (dir, across) = (Vec2::new(0.6, 0.8), Vec2::new(-0.8, 0.6));
+        let from = c - dir * 300.0;
+        let at = |along: f32, off: f32| from + dir * along + across * off;
+        let inside = [
+            at(300.0, 0.0),
+            at(0.5 - r, 0.0),
+            at(599.5 + r, 0.0),
+            at(300.0, 124.5 + r),
+            at(300.0, -124.5 - r),
+            at(-0.6 * r, 125.0 + 0.6 * r),
+        ];
+        let outside = [
+            at(-0.5 - r, 0.0),
+            at(600.5 + r, 0.0),
+            at(300.0, 125.5 + r),
+            at(300.0, -125.5 - r),
+            at(-0.8 * r, 125.0 + 0.8 * r),
+        ];
+        let spawn = |g: &mut Game, team, p| spawn_dummy(g, Some(team), p, 1000.0);
+        let inside = inside.map(|p| spawn(&mut g, Team::Red, p));
+        let outside = outside.map(|p| spawn(&mut g, Team::Red, p));
+        let ally = spawn(&mut g, Team::Blue, c);
+        let effect = ZoneEffect::Damage {
+            amount: 30.0,
+            dtype: DamageType::True,
+            on_hit: OnHit::None,
+        };
+        let mut z = zone(&g, c, 0.0, effect);
+        z.area = Area::Rect {
+            from,
+            dir,
+            length: 600.0,
+            width: 250.0,
+        };
+        g.zones.push(z);
+        g.advance(6);
+        assert_eq!(inside.map(|d| hp(&g, d)), [970.0; 6]);
+        assert_eq!(outside.map(|d| hp(&g, d)), [1000.0; 5]);
+        assert_eq!(hp(&g, ally), 1000.0);
+    }
+
+    #[test]
     fn heal_zone_heals_allies_and_reduces_damage() {
         let mut g = sandbox();
         let c = open_point(0);
@@ -612,6 +1010,94 @@ mod tests {
         g.advance(30);
         assert!(g.zones.is_empty());
         assert_eq!(g.apply_damage(ally, 100.0, DamageType::True, None), 100.0);
+    }
+
+    #[test]
+    fn cast_effects_apply() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(2), p);
+        place(&mut g, Seat(3), p + Vec2::new(0.0, 200.0));
+        let (me, mate) = (g.champion_id(Seat(2)), g.champion_id(Seat(3)));
+        let d = spawn_dummy(&mut g, Some(Team::Red), p + east(300.0), 1000.0);
+        g.unit_mut(me).unwrap().hp = 100.0;
+        let bolt = Projectile {
+            owner: me,
+            team: Team::Blue,
+            pos: p,
+            speed: 1000.0,
+            kind: ProjectileKind::Homing {
+                target: d,
+                damage: 1.0,
+                dtype: DamageType::True,
+                on_hit: OnHit::None,
+            },
+        };
+        let well = zone(
+            &g,
+            p,
+            100.0,
+            ZoneEffect::Heal {
+                amount: 1.0,
+                damage_reduction: 0.0,
+            },
+        );
+        let hit = Hit {
+            source: me,
+            target: d,
+            damage: 10.0,
+            dtype: DamageType::True,
+            on_hit: OnHit::None,
+        };
+        let effects = vec![
+            Effect::Projectile(bolt.clone()),
+            Effect::Zone(well.clone()),
+            Effect::Hit(hit.clone()),
+            Effect::Status {
+                target: d,
+                kind: StatusKind::Root,
+                secs: 1.0,
+                source: Some(me),
+            },
+            Effect::Shield {
+                target: me,
+                amount: 30.0,
+                secs: 2.0,
+            },
+            Effect::Heal {
+                target: me,
+                amount: 50.0,
+            },
+            Effect::Dash {
+                unit: mate,
+                dash: dash_to(p + Vec2::new(0.0, 400.0), 1000.0),
+            },
+            Effect::Teleport {
+                unit: me,
+                to: p - east(200.0),
+            },
+        ];
+        apply_effects(&mut g, effects);
+        assert_eq!(
+            (g.projectiles.clone(), g.zones.clone()),
+            (vec![bolt], vec![well])
+        );
+        assert_eq!(g.pending_hits, vec![hit]);
+        let root = Status {
+            kind: StatusKind::Root,
+            expires_at: secs(1.0),
+            source: Some(me),
+        };
+        assert_eq!(g.unit(d).unwrap().statuses, vec![root]);
+        let u = g.unit(me).unwrap();
+        assert_eq!((u.hp, u.pos), (150.0, p - east(200.0)));
+        let shield = Status {
+            kind: StatusKind::Shield(30.0),
+            expires_at: secs(2.0),
+            source: None,
+        };
+        assert_eq!(u.statuses, vec![shield]);
+        assert!(g.unit(mate).unwrap().dash.is_some());
     }
 
     #[test]

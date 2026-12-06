@@ -207,6 +207,14 @@ pub enum StatusKind {
         dps: f32,
     },
     Revealed,
+    /// The next basic attack deals `bonus` more physical damage and slows its target
+    /// by `slow` (a fraction) for `slow_secs` seconds. Used up when that attack's
+    /// windup finishes (see `combat::combat_phase`).
+    EmpoweredAttack {
+        bonus: f32,
+        slow: f32,
+        slow_secs: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

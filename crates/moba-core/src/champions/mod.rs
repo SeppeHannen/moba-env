@@ -1,6 +1,7 @@
 pub mod vesper;
 
 use crate::abilities::{AbilityDef, AbilityEffect};
+use crate::effects;
 use crate::game::Game;
 use crate::stats::Stats;
 use crate::types::Role;
@@ -64,12 +65,15 @@ impl ChampionDef {
     }
 }
 
-/// Start of a tick: resolves the casts paid for since the last tick, in the order
-/// they were issued, each from a caster that can still act. Resolving deals no
-/// damage (see `effects`), so no cast stops another from resolving and issue order
-/// favors no side.
+/// Start of a tick: resolves the casts paid for since the last tick, from casters
+/// that can still act, in two steps. First every cast works out its effects from
+/// the same state, reading the game and changing nothing; then all the effects
+/// apply (see `effects`). No cast sees what another did, so neither issue order nor
+/// unit id order favors a side, and a caster that teleports is still where it
+/// started for every cast of that tick, its own other casts included.
 pub(crate) fn resolve_casts(game: &mut Game) {
     let balance = Arc::clone(&game.config.balance);
+    let mut planned = Vec::new();
     for cast in std::mem::take(&mut game.casts) {
         let Some(champ) = game
             .unit(cast.caster)
@@ -80,14 +84,16 @@ pub(crate) fn resolve_casts(game: &mut Game) {
             continue;
         };
         let def = &balance.champion(champ).abilities[cast.slot.index()];
+        let out = &mut planned;
         match &def.effect {
-            AbilityEffect::ArcBolt(p) => vesper::arc_bolt(game, &cast, def, p),
-            AbilityEffect::GravityWell(p) => vesper::gravity_well(game, &cast, p),
-            AbilityEffect::Blink => vesper::blink(game, &cast),
-            AbilityEffect::Starfall(p) => vesper::starfall(game, &cast, p),
+            AbilityEffect::ArcBolt(p) => vesper::arc_bolt(game, &cast, def, p, out),
+            AbilityEffect::GravityWell(p) => vesper::gravity_well(game, &cast, p, out),
+            AbilityEffect::Blink => vesper::blink(game, &cast, out),
+            AbilityEffect::Starfall(p) => vesper::starfall(game, &cast, p, out),
             AbilityEffect::Unimplemented => {}
         }
     }
+    effects::apply_effects(game, planned);
 }
 
 #[cfg(test)]
