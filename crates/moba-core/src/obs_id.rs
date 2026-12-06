@@ -139,10 +139,12 @@ pub(crate) fn map_command(cmd: Command, f: impl Fn(UnitId) -> UnitId) -> Command
             target: CastTarget::Unit(f(id)),
         }),
         Command::Act(Action::Smite(id)) => Command::Act(Action::Smite(f(id))),
+        // Every field is bound by name, so a field added later fails to compile here
+        // until it is mapped or listed.
         Command::Act(
             Action::Cast {
+                slot: _,
                 target: CastTarget::None | CastTarget::Point(_),
-                ..
             }
             | Action::Flash(_)
             | Action::Heal
@@ -151,21 +153,33 @@ pub(crate) fn map_command(cmd: Command, f: impl Fn(UnitId) -> UnitId) -> Command
             | Action::Sell(_)
             | Action::UsePotion
             | Action::LevelUp(_)
-            | Action::PlaceWard { .. }
-            | Action::Ping { .. },
+            | Action::PlaceWard { pos: _, kind: _ }
+            | Action::Ping { pos: _, kind: _ },
         ) => cmd,
     }
 }
 
 /// An announcement as observed. No event names a unit today; one that does must map
-/// its ids here.
+/// its ids here. Fields are bound by name, as in `map_command`.
 pub(crate) fn observed_event(e: &Event) -> Event {
     match e {
-        Event::ChampionKilled { .. }
-        | Event::StructureDestroyed { .. }
+        Event::ChampionKilled {
+            victim: _,
+            killer: _,
+            assists: _,
+        }
+        | Event::StructureDestroyed {
+            team: _,
+            kind: _,
+            by: _,
+        }
         | Event::ObjectiveSpawned(_)
-        | Event::ObjectiveKilled { .. }
-        | Event::BarracksRespawned { .. }
+        | Event::ObjectiveKilled {
+            objective: _,
+            team: _,
+            by: _,
+        }
+        | Event::BarracksRespawned { team: _, lane: _ }
         | Event::GameOver(_) => e.clone(),
     }
 }
