@@ -28,21 +28,21 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     }
     padded.extend_from_slice(&(data.len() as u64 * 8).to_be_bytes());
     let mut h = H0;
-    for block in padded.chunks_exact(64) {
+    for block in padded.as_chunks::<64>().0 {
         compress(&mut h, block);
     }
     let mut digest = [0; 32];
-    for (out, word) in digest.chunks_exact_mut(4).zip(h) {
-        out.copy_from_slice(&word.to_be_bytes());
+    for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(h) {
+        *out = word.to_be_bytes();
     }
     digest
 }
 
 /// Folds one 64-byte block into the hash state `h`.
-fn compress(h: &mut [u32; 8], block: &[u8]) {
+fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0u32; 64];
-    for (t, bytes) in block.chunks_exact(4).enumerate() {
-        w[t] = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    for (t, bytes) in block.as_chunks::<4>().0.iter().enumerate() {
+        w[t] = u32::from_be_bytes(*bytes);
     }
     for t in 16..64 {
         let s0 = w[t - 15].rotate_right(7) ^ w[t - 15].rotate_right(18) ^ (w[t - 15] >> 3);
