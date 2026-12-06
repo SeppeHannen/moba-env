@@ -127,8 +127,9 @@ impl Game {
 
     /// Replacing the order cancels any attack windup and makes the controller plan a new
     /// path on the next tick, regardless of the automatic re-path throttle. An
-    /// `AttackUnit` target must be a living unit of another team (`InvalidTarget`)
-    /// that the seat's team sees (`NotVisible`).
+    /// `AttackUnit` target must be one the seat's team sees (`NotVisible`, whether it
+    /// is hidden, dead, removed or never existed), then a living unit of another team
+    /// (`InvalidTarget`).
     fn set_order(&mut self, seat: Seat, order: StandingOrder) -> Result<(), Reject> {
         let me = self.champion(seat);
         if !me.alive {
@@ -142,14 +143,9 @@ impl Game {
                 }
             }
             StandingOrder::AttackUnit { target, .. } => {
-                let attackable = self
-                    .unit(*target)
-                    .is_some_and(|t| t.alive && t.team != me.team);
-                if !attackable {
+                let t = vision::visible_unit(self, seat.team(), *target)?;
+                if !t.alive || t.team == me.team {
                     return Err(Reject::InvalidTarget);
-                }
-                if !vision::is_visible(self, seat.team(), *target) {
-                    return Err(Reject::NotVisible);
                 }
             }
             _ => return Err(Reject::NotImplemented),
@@ -181,7 +177,7 @@ mod tests {
     use crate::champions::ChampionKind;
     use crate::stats::DamageType;
     use crate::testkit::*;
-    use crate::types::secs;
+    use crate::types::{Team, secs};
 
     fn attack(target: UnitId) -> Command {
         Command::Order(StandingOrder::AttackUnit {
@@ -191,23 +187,20 @@ mod tests {
     }
 
     #[test]
-    fn attack_unknown_or_dead_target_rejected() {
+    fn attack_unknown_dead_or_hidden_target_rejected_alike() {
         let mut g = sandbox();
-        assert_eq!(
-            g.issue(
-                Seat(0),
-                Command::Order(StandingOrder::AttackUnit {
-                    target: UnitId(999_999),
-                    cast: vec![]
-                })
-            ),
-            Err(Reject::InvalidTarget)
-        );
+        let hidden = spawn_dummy(&mut g, Some(Team::Red), open_point(1), 10.0);
+        assert!(!vision::is_visible(&g, Team::Blue, hidden));
         let d = spawn_dummy(&mut g, None, open_point(0), 10.0);
         g.apply_damage(d, 100.0, DamageType::True, None);
         g.tick();
         assert!(g.unit(d).is_none(), "dead minions are removed");
-        assert_eq!(g.issue(Seat(0), attack(d)), Err(Reject::InvalidTarget));
+        // Blue learns nothing from the reject: a live unit it cannot see, a removed
+        // one, and an id that never existed all answer alike.
+        for target in [hidden, d, UnitId(999_999)] {
+            let got = g.issue(Seat(0), attack(target));
+            assert_eq!(got, Err(Reject::NotVisible), "{target:?}");
+        }
         assert_eq!(g.champion_state(Seat(0)).order, StandingOrder::Hold);
     }
 

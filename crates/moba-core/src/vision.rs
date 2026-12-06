@@ -16,6 +16,15 @@ pub fn is_visible(game: &Game, team: Team, id: UnitId) -> bool {
     game.unit(id).is_some_and(|u| u.visible_to[team.index()])
 }
 
+/// Unit `id` if `team` sees it. A unit the team cannot see answers `NotVisible`
+/// whether it lives, died, was removed or never existed, so a rejected order or cast
+/// tells a team nothing its vision does not.
+pub(crate) fn visible_unit(game: &Game, team: Team, id: UnitId) -> Result<&Unit, Reject> {
+    game.unit(id)
+        .filter(|u| u.visible_to[team.index()])
+        .ok_or(Reject::NotVisible)
+}
+
 /// What a team sees at once, before any vision phase has run: its own units, and
 /// every structure.
 pub(crate) fn initial_visibility(team: Option<Team>, kind: &UnitKind) -> [bool; 2] {
@@ -791,6 +800,116 @@ mod tests {
         place(&mut g, thorn, EAST_OF_BLOCK + Vec2::new(100.0, -200.0));
         assert_eq!(attack(&mut g, thorn, red), Ok(()));
         assert_eq!(g.issue(thorn, Command::Act(Action::Smite(monster))), Ok(()));
+    }
+
+    /// Every command that names a unit answers `NotVisible` for any id the team
+    /// cannot see, whether the unit is alive, dead, removed, or never existed, so a
+    /// reject never tells a seat anything about units out of its sight.
+    #[test]
+    fn hidden_targets_reject_alike() {
+        let mut g = sandbox();
+        let thorn = Seat(6);
+        learn_all(&mut g, thorn);
+        let p = open_point(0);
+        place(&mut g, RED, p);
+        place(&mut g, thorn, p + Vec2::new(0.0, 100.0));
+        // A hidden live stealth ward, one that is gone, and an id never used.
+        let live = spawn_ward(&mut g, BLUE, WardKind::Stealth, p + Vec2::new(100.0, 0.0));
+        let gone = spawn_ward(&mut g, BLUE, WardKind::Stealth, p + Vec2::new(150.0, 0.0));
+        g.units.retain(|u| u.id != gone);
+        let never = UnitId(999_999);
+        for id in [live, gone, never] {
+            assert_eq!(attack(&mut g, RED, id), Err(Reject::NotVisible), "{id:?}");
+        }
+        // A dead enemy champion is out of sight too.
+        let blue = g.champion_id(BLUE);
+        place(&mut g, BLUE, p + Vec2::new(-200.0, 0.0));
+        g.apply_damage(blue, 1.0e6, DamageType::True, None);
+        g.tick();
+        assert!(!g.champion(BLUE).alive);
+        assert_eq!(attack(&mut g, RED, blue), Err(Reject::NotVisible));
+
+        // A camp out of sight, alive or cleared, answers the same to Smite and to a
+        // unit-targeted ability (Thorn's Q).
+        let camp = EAST_OF_BLOCK;
+        place(&mut g, thorn, WEST_OF_BLOCK);
+        place(&mut g, RED, WEST_OF_BLOCK);
+        let monster = spawn_monster(&mut g, camp, 1000.0);
+        let cleared = spawn_monster(&mut g, camp + Vec2::new(0.0, 100.0), 10.0);
+        g.apply_damage(cleared, 100.0, DamageType::True, None);
+        g.tick();
+        assert!(g.unit(cleared).is_none());
+        for id in [monster, cleared, never] {
+            let smite = g.issue(thorn, Command::Act(Action::Smite(id)));
+            assert_eq!(smite, Err(Reject::NotVisible), "{id:?}");
+            let q = issue_cast(&mut g, thorn, Slot::Q, CastTarget::Unit(id));
+            assert_eq!(q, Err(Reject::NotVisible), "{id:?}");
+            assert_eq!(attack(&mut g, thorn, id), Err(Reject::NotVisible), "{id:?}");
+        }
+
+        // Units the team sees but may not target are still `InvalidTarget`.
+        let ally = g.champion_id(RED);
+        assert_eq!(attack(&mut g, thorn, ally), Err(Reject::InvalidTarget));
+        let smite_ally = g.issue(thorn, Command::Act(Action::Smite(ally)));
+        assert_eq!(smite_ally, Err(Reject::InvalidTarget));
+        let tower = g
+            .units
+            .iter()
+            .find(|u| u.team == Some(Team::Blue))
+            .unwrap()
+            .id;
+        let smite_tower = g.issue(thorn, Command::Act(Action::Smite(tower)));
+        assert_eq!(smite_tower, Err(Reject::InvalidTarget));
+        assert_eq!(g.champion_state(thorn).ready_at, [0; 4], "nothing paid");
+        assert_eq!(g.champion_state(thorn).spell_ready_at, 0, "nothing paid");
+    }
+
+    /// The last sighting stays current while the chaser cannot act: stunned through
+    /// a target's escape into a bush, it keeps the order for the time actually lost
+    /// and heads for where it last saw the target.
+    #[test]
+    fn out_of_sight_clock_runs_while_chaser_is_stunned() {
+        let mut g = sandbox();
+        let start = Vec2::new(2200.0, 6000.0);
+        let first = Vec2::new(2200.0, 6300.0);
+        let later = Vec2::new(2350.0, 6300.0);
+        assert!(g.map.grid.bush_at(later).is_none());
+        place(&mut g, BLUE, start);
+        place(&mut g, RED, first);
+        let red = g.champion_id(RED);
+        attack(&mut g, BLUE, red).unwrap();
+        let order = g.champion_state(BLUE).order.clone();
+        let stun = secs(1.0);
+        let (me, expires_at) = (g.champion_id(BLUE), g.tick + stun);
+        g.unit_mut(me).unwrap().statuses.push(crate::unit::Status {
+            kind: StatusKind::Stun,
+            expires_at,
+            source: Some(red),
+        });
+        // Red steps aside in sight, then into the bush near the end of the stun.
+        g.advance(5);
+        place(&mut g, RED, later);
+        assert!(sees(&g, BLUE, RED));
+        g.advance(5);
+        place(&mut g, RED, IN_BUSH);
+        let hidden_at = g.tick;
+        g.advance(stun - 10);
+        // The stun is over and Red has been hidden for less than `lose_target_secs`,
+        // so the order stands and the chaser makes for Red's last position in sight.
+        g.tick();
+        assert!(!g.champion(BLUE).is_stunned());
+        assert_eq!(g.champion_state(BLUE).order, order);
+        assert_eq!(
+            g.champion_state(BLUE).attack_seen,
+            Some((hidden_at - 1, later))
+        );
+        assert_eq!(g.champion(BLUE).path.last(), Some(&later));
+        // It ends on the tick Red has been out of sight for the full time.
+        let drop = secs(vb().lose_target_secs);
+        g.advance(hidden_at + drop - 1 - g.tick);
+        assert_eq!(g.champion_state(BLUE).order, order);
+        g.tick();
+        assert_eq!(g.champion_state(BLUE).order, StandingOrder::Hold);
     }
 
     #[test]

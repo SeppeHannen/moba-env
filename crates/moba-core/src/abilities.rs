@@ -15,6 +15,7 @@ use crate::orders::{CastTarget, Reject};
 use crate::stats::{DamageType, hasted_cooldown};
 use crate::types::{Role, Seat, Slot, Tick, UnitId, secs};
 use crate::unit::{StatusKind, Unit, UnitKind};
+use crate::vision;
 use std::sync::Arc;
 
 /// Highest rank of Q, W, and E (a fixed rule of the game).
@@ -189,10 +190,10 @@ pub fn heal_amount(b: &SummonerBalance, level: u8) -> f32 {
 /// jungle seat, Heal in it); `Dead`; `Disabled` (stunned or dashing, or for Flash
 /// rooted); `OnCooldown`; `Disabled` again for a Flash when the caster already has a
 /// move pending this tick; then the target: a finite point for Flash (else
-/// `InvalidPoint`), pulled to within range and into the map; for Smite a living
-/// enemy or neutral minion or monster (else `InvalidTarget`) in sight (else
-/// `NotVisible`) and within range (else `OutOfRange`); nothing for Heal. A rejected
-/// spell costs nothing.
+/// `InvalidPoint`), pulled to within range and into the map; for Smite a unit in
+/// sight (else `NotVisible`, whether it is hidden, dead, removed or never existed)
+/// that is a living enemy or neutral minion or monster (else `InvalidTarget`) within
+/// range (else `OutOfRange`); nothing for Heal. A rejected spell costs nothing.
 pub(crate) fn cast_summoner(
     game: &mut Game,
     seat: Seat,
@@ -348,11 +349,12 @@ pub fn max_rank(slot: Slot, level: u8) -> u8 {
 /// `champions::resolve_casts`). Checks in order: `Dead`; `Disabled` (stunned or
 /// dashing, or rooted for an ability that moves the caster); `NotLearned`;
 /// `OnCooldown`; `NotEnoughMana`; `Disabled` again for an ability that moves the
-/// caster when it already has a move pending (see `move_pending`); then the target,
-/// with `InvalidTarget` for the wrong kind of target, team, or unit, `NotVisible`
-/// for a unit the caster's team does not see, `InvalidPoint` for a point that is not
-/// finite or, for a directional ability, on the caster, and `OutOfRange` for a unit
-/// beyond range. A rejected cast costs nothing.
+/// caster when it already has a move pending (see `move_pending`); then the target:
+/// `InvalidTarget` for the wrong kind of target; for a unit, `NotVisible` when the
+/// caster's team does not see it (whether it is hidden, dead, removed or never
+/// existed), then `InvalidTarget` for the wrong team or kind of unit and
+/// `OutOfRange` beyond range; for a point, `InvalidPoint` when it is not finite or,
+/// for a directional ability, on the caster. A rejected cast costs nothing.
 pub(crate) fn cast(
     game: &mut Game,
     seat: Seat,
@@ -481,9 +483,9 @@ fn aim(game: &Game, me: &Unit, def: &AbilityDef, target: CastTarget) -> Result<C
     }
 }
 
-/// A unit target that can act and passes `valid` (else `InvalidTarget`), that the
-/// caster's team sees (else `NotVisible`), then edge-to-edge within `range` (else
-/// `OutOfRange`).
+/// A unit target the caster's team sees (else `NotVisible`, see
+/// `vision::visible_unit`), that can act and passes `valid` (else `InvalidTarget`),
+/// then edge-to-edge within `range` (else `OutOfRange`).
 fn unit_in_range(
     game: &Game,
     me: &Unit,
@@ -491,12 +493,10 @@ fn unit_in_range(
     id: UnitId,
     valid: impl Fn(&Unit) -> bool,
 ) -> Result<CastTarget, Reject> {
-    let t = game
-        .unit(id)
-        .filter(|t| t.can_act() && valid(t))
-        .ok_or(Reject::InvalidTarget)?;
-    if !me.team.is_some_and(|team| t.visible_to[team.index()]) {
-        return Err(Reject::NotVisible);
+    let team = me.team.expect("champions have a team");
+    let t = vision::visible_unit(game, team, id)?;
+    if !(t.can_act() && valid(t)) {
+        return Err(Reject::InvalidTarget);
     }
     if me.in_range(t, range) {
         Ok(CastTarget::Unit(id))
@@ -532,7 +532,7 @@ mod tests {
     use crate::economy::{grant_xp, xp_to_next};
     use crate::effects::{Dash, DashDest, apply_status, start_dash};
     use crate::game::GameConfig;
-    use crate::orders::{Action, Command};
+    use crate::orders::{Action, Command, WardKind};
     use crate::stats::{DamageType, StatMods, Stats};
     use crate::testkit::*;
     use crate::types::{Team, secs};
@@ -825,11 +825,30 @@ mod tests {
             .unwrap()
             .id;
         g.unit_mut(tower).unwrap().pos = p + Vec2::new(-200.0, 0.0);
+        // Red's wards: Blue sees a sentry, but not a stealth ward without a sentry.
+        let sentry = spawn_ward(&mut g, Seat(5), WardKind::Sentry, p + Vec2::new(150.0, 0.0));
+        let stealth = spawn_ward(
+            &mut g,
+            Seat(5),
+            WardKind::Stealth,
+            p + Vec2::new(150.0, 150.0),
+        );
+        let gone = spawn_ward(
+            &mut g,
+            Seat(5),
+            WardKind::Stealth,
+            p + Vec2::new(150.0, -150.0),
+        );
+        g.units.retain(|u| u.id != gone);
         let me = g.champion_id(VESPER);
         let unit = CastTarget::Unit;
         let point = CastTarget::Point(p);
-        for bad in [me, ally, tower, dying, UnitId(999_999)] {
+        for bad in [me, ally, tower, dying, sentry] {
             assert_eq!(cast(&mut g, Slot::Q, unit(bad)), Err(Reject::InvalidTarget));
+        }
+        for unseen in [stealth, gone, UnitId(999_999)] {
+            let got = cast(&mut g, Slot::Q, unit(unseen));
+            assert_eq!(got, Err(Reject::NotVisible), "{unseen:?}");
         }
         assert_eq!(cast(&mut g, Slot::Q, point), Err(Reject::InvalidTarget));
         assert_eq!(cast(&mut g, Slot::Q, unit(far)), Err(Reject::OutOfRange));
@@ -1084,9 +1103,11 @@ mod tests {
         }
         let enemy = g.champion_id(Seat(6));
         let me = g.champion_id(thorn);
-        for bad in [enemy, tower, ally, me, UnitId(999_999)] {
+        for bad in [enemy, tower, ally, me] {
             assert_eq!(smite(&mut g, thorn, bad), Err(Reject::InvalidTarget));
         }
+        let unknown = smite(&mut g, thorn, UnitId(999_999));
+        assert_eq!(unknown, Err(Reject::NotVisible));
         assert_eq!(smite(&mut g, thorn, far), Err(Reject::OutOfRange));
         assert_eq!(g.champion_state(thorn).spell_ready_at, 0);
         assert_eq!(smite(&mut g, thorn, minion), Ok(()));

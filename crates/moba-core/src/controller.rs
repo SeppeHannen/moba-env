@@ -14,11 +14,13 @@ pub(crate) const REPATH_TICKS: Tick = 10;
 const CHASE_REPATH_DIST: f32 = 100.0;
 
 /// Runs one tick of a champion's standing order. Champions that cannot act
-/// (dead or at zero HP), stunned champions, and dashing champions do nothing.
+/// (dead or at zero HP), stunned champions, and dashing champions do nothing
+/// beyond noting where they see their attack target (see `note_sighting`).
 pub(crate) fn run_champion(game: &mut Game, id: UnitId) {
     let Some(i) = game.index_of(id) else {
         return;
     };
+    note_sighting(game, i);
     let u = &game.units[i];
     if !u.can_act() || u.is_stunned() || u.dash.is_some() {
         return;
@@ -70,6 +72,23 @@ fn move_to(game: &mut Game, i: usize, dest: Vec2) {
     }
 }
 
+/// Records the tick and position at which an `AttackUnit` holder's team sees its
+/// target, whether or not the holder can act, so the out-of-sight clock in
+/// `attack_unit` counts only the time the target has really been hidden.
+fn note_sighting(game: &mut Game, i: usize) {
+    let u = &game.units[i];
+    let Some(StandingOrder::AttackUnit { target, .. }) = u.champion().map(|c| &c.order) else {
+        return;
+    };
+    let seen = game
+        .unit(*target)
+        .filter(|t| u.team.is_some_and(|team| t.visible_to[team.index()]))
+        .map(|t| (game.tick, t.pos));
+    if let (Some(seen), Some(c)) = (seen, game.units[i].champion_mut()) {
+        c.attack_seen = Some(seen);
+    }
+}
+
 /// Attacks the target while the team sees it (see `engage`). Out of sight, the
 /// champion starts no attack and heads for where it last saw the target; once that
 /// has lasted `lose_target_secs`, the order ends. It also ends when the target dies
@@ -79,12 +98,9 @@ fn attack_unit(game: &mut Game, i: usize, target: UnitId) {
         finish(game, i);
         return;
     };
-    let (now, target_pos) = (game.tick, t.pos);
+    let now = game.tick;
     let u = &game.units[i];
     if u.team.is_some_and(|team| t.visible_to[team.index()]) {
-        if let Some(c) = game.units[i].champion_mut() {
-            c.attack_seen = Some((now, target_pos));
-        }
         engage(game, i, target);
         return;
     }
@@ -155,10 +171,11 @@ pub(crate) fn plan_path(game: &mut Game, i: usize, dest: Vec2) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effects::{Dash, DashDest, start_dash};
     use crate::math::Vec2;
     use crate::orders::{Command, StandingOrder, WardKind};
     use crate::testkit::*;
-    use crate::types::{Seat, secs};
+    use crate::types::{Seat, Team, secs};
     use crate::unit::{AttackState, Status, StatusKind};
 
     fn order(g: &mut Game, seat: Seat, o: StandingOrder) {
@@ -240,8 +257,8 @@ mod tests {
 
     /// An allied ward east of the block, so that Blue sees the `hidden` points the
     /// chaser cannot.
-    fn ward_east_of_block(g: &mut Game) {
-        spawn_ward(g, Seat(4), WardKind::Sentry, Vec2::new(3600.0, 5650.0));
+    fn ward_east_of_block(g: &mut Game) -> UnitId {
+        spawn_ward(g, Seat(4), WardKind::Sentry, Vec2::new(3600.0, 5650.0))
     }
 
     fn attack(target: UnitId) -> StandingOrder {
@@ -342,6 +359,45 @@ mod tests {
         let c = g.champion(Seat(0));
         assert!(c.pos.x > p.x, "chaser moved toward the target");
         assert_eq!(c.repath_at, throttled_until, "no path was planned");
+    }
+
+    #[test]
+    fn out_of_sight_clock_runs_while_chaser_is_dashing() {
+        let mut g = sandbox();
+        place(&mut g, Seat(0), west_of_block());
+        let ward = ward_east_of_block(&mut g);
+        let target = hidden(0.0);
+        let d = spawn_dummy(&mut g, None, target, 1000.0);
+        order(&mut g, Seat(0), attack(d));
+        // A slow two-second dash west, away from the target.
+        let me = g.champion_id(Seat(0));
+        let dash = Dash {
+            dest: DashDest::Point {
+                to: west_of_block() - Vec2::new(150.0, 0.0),
+                stop_at: None,
+            },
+            speed: 75.0,
+            strike: None,
+        };
+        start_dash(&mut g, me, dash);
+        g.advance(secs(1.5));
+        assert!(crate::vision::is_visible(&g, Team::Blue, d));
+        // The ward goes, and with it Blue's sight of the target, near the dash's end.
+        g.units.retain(|u| u.id != ward);
+        crate::vision::vision_phase(&mut g);
+        assert!(!crate::vision::is_visible(&g, Team::Blue, d));
+        let hidden_at = g.tick;
+        while g.champion(Seat(0)).dash.is_some() {
+            g.tick();
+        }
+        // Out of sight for well under `lose_target_secs`: the order stands.
+        assert!(g.tick - hidden_at < secs(1.0));
+        g.tick();
+        assert_eq!(g.champion_state(Seat(0)).order, attack(d));
+        assert_eq!(
+            g.champion_state(Seat(0)).attack_seen,
+            Some((hidden_at - 1, target))
+        );
     }
 
     #[test]

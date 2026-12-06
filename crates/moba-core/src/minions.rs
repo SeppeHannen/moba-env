@@ -576,7 +576,7 @@ mod tests {
         };
         assert_eq!(
             g.issue(Seat(0), Command::Order(order)),
-            Err(Reject::InvalidTarget)
+            Err(Reject::NotVisible)
         );
     }
 
