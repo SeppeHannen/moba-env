@@ -695,7 +695,7 @@ fn default_items() -> [ItemDef; 17] {
 impl Default for Balance {
     fn default() -> Balance {
         Balance {
-            version: 4,
+            version: 5,
             champions: default_champions(),
             combat: CombatBalance {
                 champion_radius: 35.0,
@@ -713,7 +713,7 @@ impl Default for Balance {
                 max_attack_speed: 2.5,
             },
             structures: StructureBalance {
-                tower: tower_stats(3000.0),
+                tower: tower_stats(2700.0),
                 core_tower: tower_stats(3750.0),
                 barracks: hp_only(3750.0),
                 core: hp_only(6000.0),
@@ -1216,7 +1216,7 @@ mod tests {
     #[test]
     fn champion_defs_indexed_by_kind() {
         let b = Balance::default();
-        assert_eq!(b.version, 4);
+        assert_eq!(b.version, 5);
         let gravel = b.champion(ChampionKind::for_role(Role::Top));
         assert_eq!((gravel.base.max_hp, gravel.base.ad), (650.0, 64.0));
         assert!(!gravel.ranged);
