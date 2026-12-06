@@ -88,14 +88,14 @@ const SETTLE_TICKS: Tick = 10;
 /// Range checks keep this margin, so positions measured between ticks still pass.
 const RANGE_MARGIN: f32 = 15.0;
 /// An objective ping within this distance of a pit calls the team there for
-/// `CALL_SECS`; the call starts the objective once `CALLED` allies (Ember, then Titan)
-/// stand within `GATHER_RADIUS` of the pit, counting bots within `JOIN_RADIUS` that
-/// are above `JOIN_HP`.
+/// `CALL_SECS`, and for as long as a bot fights the objective after that. Bots at or
+/// above `JOIN_HP` (every role for Titan, all but top for Ember) gather at the pit,
+/// and start the objective once `CALLED` allies (Ember, then Titan) stand within
+/// `GATHER_RADIUS` of it; when too few allies can come, nobody waits there.
 const CALL_PIT_RADIUS: f32 = 1000.0;
 const CALL_SECS: f32 = 45.0;
 const CALLED: [usize; 2] = [3, 4];
 const GATHER_RADIUS: f32 = 1000.0;
-const JOIN_RADIUS: f32 = 6000.0;
 const JOIN_HP: f32 = 0.5;
 
 /// What one seat's bot remembers between decisions.
@@ -111,7 +111,8 @@ pub struct ScriptedBot {
     last_hp: f32,
     /// Casts and recall wait until this tick (see `SETTLE_TICKS`).
     settled_at: Tick,
-    /// The epic objective the team was called to, and the game second the call lapses.
+    /// The epic objective the team was called to, and the game second the call lapses
+    /// unless the bot is fighting it.
     call: Option<(Objective, f32)>,
     /// The bushes this bot wards, each with a walkable point inside it; found from the
     /// map on the first decision.
@@ -350,7 +351,8 @@ impl ScriptedBot {
         self.seat.role() != Role::Support || support::carry_near(cx).is_none()
     }
 
-    /// Follows the team's latest objective ping until it lapses or the objective dies.
+    /// Follows the team's latest objective ping until the objective dies, or until the
+    /// call lapses while the bot is not fighting it.
     fn hear_calls(&mut self, cx: &Ctx) {
         for p in cx
             .obs
@@ -365,31 +367,44 @@ impl ScriptedBot {
                 self.call = Some((o, p.tick as f32 / TICKS_PER_SEC as f32 + CALL_SECS));
             }
         }
-        if let Some((o, until)) = self.call
-            && (cx.now > until || !cx.objective_alive(o))
-        {
-            self.call = None;
+        if let Some((o, until)) = self.call {
+            let fighting = cx.obs.me.order == StandingOrder::TakeObjective(o);
+            if !cx.objective_alive(o) || (cx.now > until && !fighting) {
+                self.call = None;
+            }
         }
     }
 
     /// The order a called objective needs from this bot: gather at the pit (waiting
-    /// there), then fight the monster once enough allies are there, and keep at it.
+    /// there), then fight the monster once enough allies are there, and keep at it
+    /// until going home. Skips a gather too few allies can join.
     fn objective_order(&self, cx: &Ctx) -> Option<StandingOrder> {
         let (o, _) = self.call?;
         let me = &cx.obs.me;
+        let take = StandingOrder::TakeObjective(o);
+        if me.order == take {
+            return Some(take);
+        }
         let pit = cx.map.pit(o);
-        let joins = o == Objective::Titan || self.seat.role() != Role::Top;
-        if !joins || cx.hp_frac() < JOIN_HP || me.pos.distance(pit) > JOIN_RADIUS {
+        let near = |p: Vec2| p.distance(pit) <= GATHER_RADIUS;
+        let joins = |seat: Seat, hp_frac: f32| {
+            (o == Objective::Titan || seat.role() != Role::Top) && hp_frac >= JOIN_HP
+        };
+        if !joins(self.seat, cx.hp_frac()) {
             return None;
         }
-        let take = StandingOrder::TakeObjective(o);
-        let here = me.pos.distance(pit) <= GATHER_RADIUS;
-        let gathered = cx
-            .living_allies()
-            .filter(|a| a.pos.distance(pit) <= GATHER_RADIUS)
-            .count()
-            + usize::from(here);
-        Some(if me.order == take || gathered >= CALLED[o as usize] {
+        let allies: Vec<&AllyView> = cx.living_allies().collect();
+        let can_come = allies
+            .iter()
+            .filter(|a| near(a.pos) || joins(a.seat, a.hp / a.max_hp.max(1.0)))
+            .count();
+        let needed = CALLED[o as usize];
+        if 1 + can_come < needed {
+            return None;
+        }
+        let here = near(me.pos);
+        let gathered = allies.iter().filter(|a| near(a.pos)).count() + usize::from(here);
+        Some(if gathered >= needed {
             take
         } else if here {
             StandingOrder::Hold
@@ -905,6 +920,11 @@ mod tests {
 
     /// Bots decide every half second, the default `moba run` (Task 16) will use.
     const EVERY: u32 = 10;
+    /// The recorded match runs well past Titan's first spawn at 20:00: junglers call
+    /// it from level 11, about 25 minutes in.
+    const RECORD_SECS: u32 = 1800;
+    /// The early game most checks cover.
+    const FIFTEEN_MIN: usize = 900;
 
     /// One seat at one moment of the recorded game.
     #[derive(Clone, Copy, Debug)]
@@ -916,12 +936,17 @@ mod tests {
         items: [Option<ItemSlot>; 6],
     }
 
-    /// The first 15 minutes of a default bot match, sampled every second.
+    /// The first `RECORD_SECS` of a default bot match, sampled every second.
     struct Recording {
         /// `samples[s][seat]`: the seat at `s` seconds.
         samples: Vec<[Sample; 10]>,
         /// Per team: the second by which a camp in its jungle was first cleared.
         first_clear_secs: [Option<usize>; 2],
+        /// Per team: the tick of its first Objective ping at the Titan pit, and the
+        /// first tick one of its champions held `TakeObjective(Titan)`.
+        titan_called: [Option<Tick>; 2],
+        titan_taken: [Option<Tick>; 2],
+        /// Commands issued and rejected in the first 15 minutes.
         issued: [u32; 10],
         rejects: Vec<(Tick, Seat, Command, Reject)>,
     }
@@ -929,7 +954,7 @@ mod tests {
     /// Played once and shared by the tests that read it.
     fn recording() -> &'static Recording {
         static RECORDING: OnceLock<Recording> = OnceLock::new();
-        RECORDING.get_or_init(|| record(900))
+        RECORDING.get_or_init(|| record(RECORD_SECS))
     }
 
     fn record(secs_to_play: u32) -> Recording {
@@ -938,7 +963,17 @@ mod tests {
         let first_spawn = secs(game.balance().jungle.camp_first_spawn_secs);
         let mut samples = Vec::new();
         let mut first_clear_secs = [None; 2];
+        let mut titan_taken = [None; 2];
+        let mut early = None;
         loop {
+            for seat in Seat::ALL {
+                let taking = game.champion_state(seat).order
+                    == StandingOrder::TakeObjective(Objective::Titan);
+                let first = &mut titan_taken[seat.team().index()];
+                if taking && first.is_none() {
+                    *first = Some(game.tick);
+                }
+            }
             if game.tick.is_multiple_of(TICKS_PER_SEC) {
                 let s = samples.len();
                 samples.push(Seat::ALL.map(|seat| {
@@ -960,6 +995,9 @@ mod tests {
                         *first = Some(s);
                     }
                 }
+                if s == FIFTEEN_MIN {
+                    early = Some((seats.issued, seats.rejects.clone()));
+                }
                 if s as u32 == secs_to_play {
                     break;
                 }
@@ -967,11 +1005,23 @@ mod tests {
             seats.decide(&mut game);
             game.tick();
         }
+        let mut titan_called = [None; 2];
+        let pit = game.map.pit(Objective::Titan);
+        for p in &game.pings {
+            let first = &mut titan_called[p.seat.team().index()];
+            let at_titan = p.kind == PingKind::Objective && p.pos.distance(pit) <= CALL_PIT_RADIUS;
+            if at_titan && first.is_none() {
+                *first = Some(p.tick);
+            }
+        }
+        let (issued, rejects) = early.expect("the recording covers 15 minutes");
         Recording {
             samples,
             first_clear_secs,
-            issued: seats.issued,
-            rejects: seats.rejects,
+            titan_called,
+            titan_taken,
+            issued,
+            rejects,
         }
     }
 
@@ -1082,7 +1132,7 @@ mod tests {
         let r = recording();
         for seat in Seat::ALL {
             let mut unspent = 0;
-            for (s, sample) in r.samples.iter().enumerate() {
+            for (s, sample) in r.samples[..=FIFTEEN_MIN].iter().enumerate() {
                 unspent = if sample[seat.0 as usize].skill_points > 0 {
                     unspent + 1
                 } else {
@@ -1111,6 +1161,89 @@ mod tests {
                 &rejected[..rejected.len().min(10)]
             );
         }
+    }
+
+    #[test]
+    fn bots_take_titan_after_a_call() {
+        let r = recording();
+        let taken = Team::ALL.into_iter().any(|team| {
+            let t = team.index();
+            matches!((r.titan_called[t], r.titan_taken[t]), (Some(c), Some(k)) if k >= c)
+        });
+        assert!(
+            taken,
+            "Titan called at {:?}, taken at {:?}",
+            r.titan_called, r.titan_taken
+        );
+    }
+
+    /// Three Blue bots fight Ember with `TakeObjective`, after the ping that called them
+    /// has lapsed, and one of them is below `JOIN_HP` but above any go-home threshold.
+    #[test]
+    fn bots_finish_objective_fights_past_the_call() {
+        let mut g = crate::testkit::sandbox();
+        let pit = g.map.pit(Objective::Ember);
+        let ping = Action::Ping {
+            pos: pit,
+            kind: PingKind::Objective,
+        };
+        g.issue(Seat(1), Command::Act(ping)).unwrap();
+        crate::testkit::run_secs(&mut g, CALL_SECS + 5.0);
+        let ember = crate::jungle::spawn_objective(&mut g, Objective::Ember);
+        let take = StandingOrder::TakeObjective(Objective::Ember);
+        let fighters = [Seat(1), Seat(2), Seat(3)];
+        for (k, seat) in fighters.into_iter().enumerate() {
+            let at = g
+                .map
+                .grid
+                .nearest_walkable(pit + Vec2::new(-400.0 - 60.0 * k as f32, 0.0));
+            crate::testkit::place(&mut g, seat, at);
+            g.issue(seat, Command::Order(take.clone())).unwrap();
+        }
+        let hurt = JOIN_HP - 0.05;
+        assert!(hurt > HOME_HP.1);
+        let u = g.unit_mut(g.champion_id(Seat(2))).unwrap();
+        u.hp = hurt * u.stats.max_hp;
+        let mut seats = BotSeats::new(&g, 1);
+        for _ in 0..TICKS_PER_SEC {
+            seats.decide(&mut g);
+            g.tick();
+            assert!(g.unit(ember).is_some_and(|u| u.alive));
+            for seat in fighters {
+                let order = &g.champion_state(seat).order;
+                assert_eq!(*order, take, "{seat:?} at tick {}", g.tick);
+            }
+        }
+    }
+
+    /// Titan is called, but only Blue's mid at the pit and its support can join: the
+    /// others are too hurt. Four are needed, so mid does not wait at the pit.
+    #[test]
+    fn bots_skip_a_gather_that_cannot_complete() {
+        let mut g = crate::testkit::sandbox();
+        crate::jungle::spawn_objective(&mut g, Objective::Titan);
+        let pit = g.map.pit(Objective::Titan);
+        let ping = Action::Ping {
+            pos: pit,
+            kind: PingKind::Objective,
+        };
+        g.issue(Seat(1), Command::Act(ping)).unwrap();
+        let mid = Seat::of(Team::Blue, Role::Mid);
+        let at = g.map.grid.nearest_walkable(pit + Vec2::new(-600.0, 0.0));
+        crate::testkit::place(&mut g, mid, at);
+        for role in [Role::Top, Role::Jungle, Role::Bot] {
+            let u = g
+                .unit_mut(g.champion_id(Seat::of(Team::Blue, role)))
+                .unwrap();
+            u.hp = (JOIN_HP - 0.2) * u.stats.max_hp;
+        }
+        let mut seats = BotSeats::new(&g, 1);
+        seats.decide(&mut g);
+        let order = &g.champion_state(mid).order;
+        assert!(
+            !matches!(order, StandingOrder::Hold | StandingOrder::MoveTo(_)),
+            "{order:?}"
+        );
     }
 
     #[test]
@@ -1168,5 +1301,16 @@ mod tests {
             g.teams[0].structures_destroyed,
             g.teams[1].structures_destroyed
         );
+        for o in [Objective::Ember, Objective::Titan] {
+            let taken =
+                |team| {
+                    g.events.iter().filter(|(_, e)| {
+                    matches!(e, crate::events::Event::ObjectiveKilled { objective, team: t, .. }
+                        if *objective == o && *t == team)
+                })
+                .count()
+                };
+            println!("{o:?} taken {} / {}", taken(Team::Blue), taken(Team::Red));
+        }
     }
 }
