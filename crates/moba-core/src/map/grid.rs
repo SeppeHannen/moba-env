@@ -152,7 +152,9 @@ impl NavGrid {
         } else {
             f32::INFINITY
         };
-        let max_steps = (ex - cx).abs() + (ey - cy).abs() + 2;
+        // In i64: a far end beyond the map saturates its cell to the edge of i32.
+        let span = |from: i32, to: i32| (i64::from(to) - i64::from(from)).abs();
+        let max_steps = span(cx, ex) + span(cy, ey) + 2;
         for _ in 0..max_steps {
             if cx == ex && cy == ey {
                 break;
@@ -277,6 +279,18 @@ mod tests {
         let g = NavGrid::new_open();
         assert!(!g.is_walkable(Vec2::new(-1.0, 10.0)));
         assert!(!g.is_walkable(Vec2::new(12000.0, 10.0)));
+    }
+    #[test]
+    fn sight_toward_a_far_off_map_point_is_blocked() {
+        let g = NavGrid::new_open();
+        let from = Vec2::new(6000.0, 6000.0);
+        for far in [
+            Vec2::new(1e12, 1e12),
+            Vec2::new(-1e12, 1e12),
+            Vec2::new(-1e30, -1e30),
+        ] {
+            assert!(!g.line_of_sight(from, far), "{far:?}");
+        }
     }
     #[test]
     fn wall_blocks_walk_and_sight() {

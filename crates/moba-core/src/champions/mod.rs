@@ -76,8 +76,17 @@ impl ChampionDef {
 /// the effects apply (see `effects`). No cast sees what another did, so neither
 /// issue order nor unit id order favors a side, and a caster that teleports is still
 /// where it started for every cast of that tick, its own other casts included.
+/// Every caster's recall ends, whether it was started before or after the cast.
 pub(crate) fn resolve_casts(game: &mut Game) {
     let balance = Arc::clone(&game.config.balance);
+    let casters = (game.casts.iter().map(|c| c.caster))
+        .chain(game.summoners.iter().map(|s| s.caster))
+        .collect::<Vec<_>>();
+    for id in casters {
+        if let Some(c) = game.unit_mut(id).and_then(Unit::champion_mut) {
+            c.recall_done_at = None;
+        }
+    }
     let mut planned = Vec::new();
     for cast in std::mem::take(&mut game.casts) {
         let Some(champ) = game

@@ -162,10 +162,12 @@ fn move_to(game: &mut Game, i: usize, dest: Vec2) {
     }
 }
 
-/// Heads for the fixed point `dest`: straight when the line to it is clear, otherwise
-/// along a planned path, planned again (throttled) only after something else, such
-/// as a fight, took the champion off it. Stays put on arrival.
+/// Heads for the walkable point nearest the fixed point `dest`: straight when the line
+/// to it is clear, otherwise along a planned path, planned again (throttled) only
+/// after something else, such as a fight, took the champion off it. Stays put on
+/// arrival.
 fn go_to(game: &mut Game, i: usize, dest: Vec2) {
+    let dest = game.map.grid.nearest_walkable(dest);
     let u = &game.units[i];
     if u.path_goal == Some(dest) {
         return;
@@ -1466,6 +1468,26 @@ mod tests {
     }
 
     #[test]
+    fn attack_move_off_the_map_heads_for_the_nearest_walkable_point() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(0), p);
+        let far = Vec2::new(1e12, -1e12);
+        order(&mut g, Seat(0), StandingOrder::AttackMove(far));
+        let goal = g.map.grid.nearest_walkable(far);
+        let before = p.distance(goal);
+        run_secs(&mut g, 1.0);
+        let c = g.champion(Seat(0));
+        assert!(g.map.grid.is_walkable(c.pos), "{:?}", c.pos);
+        assert!(
+            c.path.iter().all(|&w| g.map.grid.is_walkable(w)),
+            "{:?}",
+            c.path
+        );
+        assert!(c.pos.distance(goal) < before - 300.0);
+    }
+
+    #[test]
     fn attack_unit_casts_listed_abilities() {
         let mut g = sandbox();
         let p = open_point(0);
@@ -1841,8 +1863,10 @@ mod tests {
         let (mut g, d) = start();
         order(&mut g, Seat(0), attack(d));
         assert!(!recalling(&g), "attacking cancels it");
+        // A cast or summoner spell ends it as it resolves.
         let (mut g, _) = start();
         issue_cast(&mut g, Seat(0), Slot::W, CastTarget::None).unwrap();
+        g.tick();
         assert!(!recalling(&g), "casting cancels it");
         let (mut g, _) = start();
         g.issue(
@@ -1850,6 +1874,7 @@ mod tests {
             Command::Act(Action::Flash(p + Vec2::new(0.0, 300.0))),
         )
         .unwrap();
+        g.tick();
         assert!(!recalling(&g), "Flash cancels it");
         // A recall cannot start while stunned.
         let mut g = sandbox();

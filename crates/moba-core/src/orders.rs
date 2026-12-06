@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(g.issue(s, follow_dead), Err(Reject::InvalidTarget));
         assert_eq!(g.champion_state(s).order, StandingOrder::Hold);
         let accepted = [
-            StandingOrder::AttackMove(Vec2::new(-500.0, 20_000.0)),
+            StandingOrder::AttackMove(Vec2::new(-1e12, 1e12)),
             StandingOrder::Farm(Lane::Mid),
             StandingOrder::Push(Lane::Top),
             StandingOrder::ClearCamp(CampId(0)),
@@ -330,6 +330,8 @@ mod tests {
         for order in accepted {
             assert_eq!(g.issue(s, Command::Order(order.clone())), Ok(()));
             assert_eq!(g.champion_state(s).order, order);
+            // Carrying it out is safe too, whatever the point.
+            g.tick();
         }
     }
 
