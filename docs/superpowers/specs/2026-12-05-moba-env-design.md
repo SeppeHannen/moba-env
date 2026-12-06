@@ -333,7 +333,7 @@ Standing orders (the low-level controller carries these out every tick until rep
 - `ClearCamp(camp)`: path to a jungle camp and fight until it is cleared.
 - `TakeObjective(titan | ember)`: fight the epic monster; if the champion has Smite, smite when the monster is within Smite's damage.
 - `Follow(ally)`: stay near an allied champion and attack what it attacks.
-- `Retreat`: path to the nearest allied tower, then to the fountain.
+- `Retreat`: path to the nearest allied tower closer to the fountain than the champion is, then to the fountain (straight to the fountain when there is none).
 
 Immediate actions:
 - `Cast(ability, target unit | point | none)`
