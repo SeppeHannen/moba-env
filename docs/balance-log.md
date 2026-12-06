@@ -49,3 +49,33 @@ On seeds 41 to 80 the same balance misses two targets, Blue winning 62.5% and th
 The gold-leader target is therefore met on the measured seeds but not with margin.
 Raising kill gold to 650 or tower gold to 300 did not lower it over 80 seeds (40.0% and 45.0%), so a lead in gold is not what decides these games; Titan fights are.
 The balance version is now 2.
+
+## Round 4: leads turn into Titan (balance version 3)
+
+From here acceptance is every target over seeds 1 to 80, with seeds 81 to 120 as a held-out check.
+Version 2 met every target on seeds 1 to 40 but, over seeds 1 to 80, the gold leader at 15 min lost 37.5% of games.
+Measured before changing anything, over seeds 1 to 80 on version 2:
+- Kills per game averaged 4.4, 2.0 of them by 15 min.
+- The 15-min gold difference had a median of 1,324 (10th to 90th percentile 286 to 2,887), and the 15-min leader still led in 67 of 80 games at 20 min.
+- The team that killed Titan first won 77 of 80 games, but it was the 15-min leader in only 49.
+- At the first Titan kill the other team had 0.5 champions within 1,500 of the pit on average, any at all in only 16 games, and almost no deaths near the pit in the 40 s before it.
+So leads were neither small nor fleeting: Titan was an uncontested race, won by whichever jungler reached level 11 and gathered four allies first.
+Things that did not help:
+- Bots staying in fights they were winning below their go-home threshold gave 4.6 kills per game, and the leader still lost 40.0% to 45.0%.
+- Calling Titan as soon as it spawns gave 41.2%.
+- Calling allies to Titan on seeing enemies there gave 40.0% to 41.2%.
+- Bots going home at 25% to 40% gave 7.2 kills per game and 32.5%, but kills then took 5.8 s, below the 6 s target.
+What fixed it: a jungler whose team leads on the public score (kills plus structures destroyed) calls Titan as soon as it is up, while a team behind waits for its jungler's level.
+With that, the gold leader at the moment of the first Titan kill took it in 78 of 80 games, and the 15-min leader lost 28.8%.
+Games then ended at 25.1 min and laners finished at level 15, so structures and experience moved:
+- Towers have 3,000 HP; core towers and barracks have 3,750, and the core 6,000.
+- Experience is 420 to reach level 2 plus 40 per further level.
+- Defensive item stats are 1.25 times their round 3 values, which keeps kill time-to-kill above 6 s.
+Result over seeds 1 to 80: every target met, with the gold leader losing 23.8% of games.
+Over seeds 1 to 120, kills per game average 3.2 (1.2 by 15 min) and the gold leader loses 27.5%.
+Held out, on seeds 81 to 120, Blue wins 35.0% of games, outside its 40% to 60% range.
+That comes from a side asymmetry older than this round: Blue loses the first bot outer tower more often than Red.
+On version 1 the first tower lost was Blue's bot outer in 46 of 120 games and Red's in 32; on version 3 the counts are 84 and 35.
+Counting structures in the score turns that asymmetry into Titan calls: Red wins 73 of 120 games.
+Counting only kills gives Blue 51.7% over 120 games, but the gold leader then loses 38.3%.
+The map is mirror-symmetric cell by cell, and minion waves without champions stay even, so the asymmetry comes from champions, bots or the controller; it is not yet found.

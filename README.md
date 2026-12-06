@@ -16,7 +16,7 @@ Language models and RL policies can be compared on the same game with the same a
 Agents give standing orders (push a lane, attack a unit, take an objective, retreat) and immediate actions (cast, buy, ward, ping), and a low-level controller carries them out tick by tick.
 A language model can decide once every few game seconds and an RL policy every few ticks.
 The simulation is deterministic given a seed and the stream of orders, so every match can be replayed exactly.
-A full 30-minute scripted game takes about 1.5 seconds single-threaded in a release build, which leaves room for self-play.
+A full 30-minute scripted game takes about 1.6 seconds single-threaded in a release build, which leaves room for self-play.
 
 ## Layout
 
@@ -45,7 +45,7 @@ Some tests play many full matches or measure speed, so they are ignored by defau
 cargo test --release -- --ignored
 ```
 
-They check that 40 bot games hit every pacing target, that every level 6 mirror duel lands in its target range, that one full match simulates in under 2 seconds, and that the hot paths (pathfinding, vision, the controller) stay fast.
+They check that 80 bot games hit every pacing target, that every level 6 mirror duel lands in its target range, that one full match simulates in under 2 seconds, and that the hot paths (pathfinding, vision, the controller) stay fast.
 
 ## Command-line tool
 
@@ -59,19 +59,19 @@ Plays one match with a scripted bot in every seat and prints the result and a li
 
 ```
 $ moba run --seed 1
-seed 1: Red wins (core destroyed) at 32:39, balance version 2
+seed 1: Red wins (core destroyed) at 33:36, balance version 3
 
 seat  team  role     champion     K/D/A  minions    gold  level
-0     Blue  Top      Gravel       0/0/0      140    9669     18
-1     Blue  Jungle   Thorn        0/1/0        2    9115     12
-2     Blue  Mid      Vesper       0/1/0      144    9525     18
-3     Blue  Bot      Quill        0/0/0      124    9341     15
-4     Blue  Support  Mender       0/1/0       44    7384     12
-5     Red   Top      Gravel       1/0/1      125   11306     18
-6     Red   Jungle   Thorn        1/0/1        9   11425     12
-7     Red   Mid      Vesper       0/0/2      140   10914     18
-8     Red   Bot      Quill        1/0/1      111   10942     15
-9     Red   Support  Mender       0/0/2       60    9289     14
+0     Blue  Top      Gravel       0/0/0      159   10844     18
+1     Blue  Jungle   Thorn        0/1/0       18   10253     13
+2     Blue  Mid      Vesper       0/0/0      151   10576     18
+3     Blue  Bot      Quill        0/0/0      107    9621     16
+4     Blue  Support  Mender       0/2/0       50    7974     12
+5     Red   Top      Gravel       0/0/0      146   11586     18
+6     Red   Jungle   Thorn        2/0/0       13   11874     13
+7     Red   Mid      Vesper       0/0/0      131   10924     18
+8     Red   Bot      Quill        0/0/1      114   10903     18
+9     Red   Support  Mender       0/0/1       41    9102     14
 ```
 
 ### `stats`: many matches against the pacing targets
@@ -80,28 +80,28 @@ Plays one match per seed in parallel, prints every metric against its spec secti
 The duel rows come from a sandbox mirror duel at level 6 with no items.
 
 ```
-$ moba stats --games 40
-40 bot games (seeds 1 to 40), bots deciding every 10 ticks, balance version 2
+$ moba stats --games 80
+80 bot games (seeds 1 to 80), bots deciding every 10 ticks, balance version 3
 
 metric                                           value  target        status
-game length (median)                          31.4 min  25 to 35 min  ok
-games ending by core destruction                100.0%  80 to 100%    ok
-Blue win rate                                    40.0%  40 to 60%     ok
+game length (median)                          30.6 min  25 to 35 min  ok
+games ending by core destruction                 98.8%  80 to 100%    ok
+Blue win rate                                    41.2%  40 to 60%     ok
 laner level at 6 min (median)                      6.0  5 to 7        ok
 laner level at 16 min (median)                    12.0  10 to 12      ok
 laner level at 35 min (median)                    17.0  17 to 19      ok
-laner gold per minute (median)                   327.0  300 to 400    ok
-jungle gold per minute (median)                  325.5  280 to 360    ok
-support gold per minute (median)                 262.3  200 to 280    ok
-first item costing 2,500 or more (median)     11.1 min  9 to 13 min   ok
+laner gold per minute (median)                   323.5  300 to 400    ok
+jungle gold per minute (median)                  325.7  280 to 360    ok
+support gold per minute (median)                 262.9  200 to 280    ok
+first item costing 2,500 or more (median)     11.3 min  9 to 13 min   ok
 mirror duel time-to-kill at level 6 (Gravel)     9.9 s  6 to 12 s     ok
 mirror duel time-to-kill at level 6 (Thorn)     11.1 s  6 to 12 s     ok
 mirror duel time-to-kill at level 6 (Vesper)    11.4 s  6 to 12 s     ok
 mirror duel time-to-kill at level 6 (Quill)     11.2 s  6 to 12 s     ok
 mirror duel time-to-kill at level 6 (Mender)    10.9 s  6 to 12 s     ok
-time-to-kill of champion kills (median)          7.4 s  6 to 15 s     ok
+time-to-kill of champion kills (median)          6.4 s  6 to 15 s     ok
 first outer tower destroyed (median)          13.4 min  10 to 16 min  ok
-gold leader at 15 min loses                      27.5%  15 to 35%     ok
+gold leader at 15 min loses                      23.8%  15 to 35%     ok
 
 every target met
 ```
@@ -115,19 +115,17 @@ A small run, with only 4 games per evaluation, trimmed:
 
 ```
 $ moba tune --games-per-eval 4 --iters 1
-defaults: objective 1.658
-iteration 1: minion gold (melee) 26.000 -> 28.000, objective 1.250
-iteration 1: minion gold (caster) 16.000 -> 18.000, objective 0.750
-iteration 1: experience base 340.000 -> 360.000, objective 0.111
-best objective 0.111 after 1 iterations, 4 games per evaluation (seeds 1 to 4)
+defaults: objective 2.014
+iteration 1: minion gold (melee) 26.000 -> 28.000, objective 0.826
+iteration 1: passive gold per second 3.000 -> 2.750, objective 0.176
+best objective 0.176 after 1 iterations, 4 games per evaluation (seeds 1 to 4)
 knob                              default        best
 minion gold (melee)                26.000      28.000
-minion gold (caster)               16.000      18.000
-minion gold (siege)                75.000      75.000
+minion gold (caster)               16.000      16.000
 ...
 ```
 
-Use at least 40 games per evaluation for real tuning; 4 games are too few to trust.
+Use at least 40 games per evaluation for real tuning, and check the result on 80; 4 games are too few to trust.
 
 ### `bench`: simulation speed
 
@@ -135,10 +133,10 @@ Plays default matches one after another on one thread.
 
 ```
 $ moba bench --games 3
-seed 1: 32:39 of game in 1.41 s
-seed 2: 34:57 of game in 1.54 s
-seed 3: 32:43 of game in 1.44 s
-3 games: 27450 ticks per second, 1.46 s per game
+seed 1: 33:36 of game in 1.41 s
+seed 2: 37:06 of game in 1.63 s
+seed 3: 40:00 of game in 1.79 s
+3 games: 27530 ticks per second, 1.61 s per game
 ```
 
 ### `render-map` and `render-state`: SVG images
@@ -179,7 +177,7 @@ Spec section 6 has the full rules; this is the outline.
 The spec (section 6.13) sets pacing targets instead of picking numbers one at a time: game length, levels and gold over time, time to the first big item, duel and in-game time-to-kill, first tower, and how often the early gold leader loses.
 Balance changes follow a loop.
 
-1. Measure: `moba stats --games 40` plays seeds 1 to 40 and prints every metric against its target.
+1. Measure: `moba stats --games 80` plays seeds 1 to 80 and prints every metric against its target; `--seed-start 81 --games 40` gives a held-out check on seeds the numbers were not tuned against.
 2. Fix behaviour first: when a miss comes from bots playing badly (for example games stalling because nobody pushes), fix the bot and add a regression test.
 3. Derive numbers on paper from the targets, then let `moba tune` search the economy, growth, and structure knobs.
 4. Edit the defaults in `crates/moba-core/src/balance.rs`, measure again, and record the round in `docs/balance-log.md`.
