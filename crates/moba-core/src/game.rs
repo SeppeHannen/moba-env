@@ -14,7 +14,6 @@ use crate::math::Vec2;
 use crate::minions;
 use crate::obs_id::Sightings;
 use crate::orders::{PingKind, StandingOrder};
-use crate::rng::Rng;
 use crate::stats::{DamageType, StatMods, Stats, effective_stats};
 use crate::structures;
 use crate::types::{DT, Seat, TICKS_PER_SEC, Team, Tick, UnitId};
@@ -120,7 +119,6 @@ pub struct Game {
     pub teams: [TeamStats; 2],
     /// Camp and epic objective spawn timers.
     pub jungle: JungleState,
-    pub rng: Rng,
     next_id: u32,
     /// Indexed by seat.
     champion_ids: [UnitId; 10],
@@ -145,7 +143,6 @@ impl Game {
         let map = MapData::standard();
         let mut g = Game {
             tick: 0,
-            rng: Rng::new(config.seed),
             jungle: JungleState::new(&config, map.camps.len()),
             config,
             map,

@@ -272,8 +272,8 @@ pub(crate) fn cast_summoner(
 /// Works out the effects of a resolving summoner spell, reading the game and
 /// changing nothing. Flash teleports (see `effects::teleport`); Smite hits its
 /// target in this tick's combat phase; Heal heals the caster and the allied
-/// champion within range with the lowest HP fraction, an exact tie going to the
-/// game's seeded `Rng`.
+/// champion within range with the lowest HP fraction, an exact tie going to
+/// `ties::pick`.
 pub(crate) fn plan_summoner(game: &Game, s: &PendingSummoner, out: &mut Vec<Effect>) {
     let b = &game.balance().summoners;
     let Some(me) = game.unit(s.caster) else {

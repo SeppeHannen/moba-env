@@ -1,0 +1,119 @@
+//! Orders and same-tick tie-breaks that nothing hidden can sway.
+//!
+//! Internal unit ids count every spawn, hidden ones included, so nothing a team can
+//! observe is ordered by them; `observable_key` orders units by what anyone who sees
+//! them observes instead. And a shared random stream would couple every draw to all
+//! earlier ones, so a tie broken in fog would change a later one in plain sight; each
+//! tie is settled by a hash of the game seed, the tick, the site, and the tied units'
+//! keys instead, so it depends on the tied units alone.
+
+use crate::game::Game;
+use crate::hash::StateHasher;
+use crate::rng::Rng;
+use crate::types::UnitId;
+use crate::unit::{Unit, UnitKind};
+
+/// Where a tie is broken; each site draws independently of the others.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Site {
+    KillCredit = 1,
+    MonsterTarget,
+    HealTarget,
+    DashStrike,
+    LineContact,
+}
+
+/// A key that orders units by what anyone who sees them observes: champions by seat,
+/// then any other unit by position, kind, and team. Units it cannot tell apart are
+/// identical to an observer.
+pub(crate) fn observable_key(u: &Unit) -> [u32; 4] {
+    let kind = match &u.kind {
+        UnitKind::Champion(c) => return [0, u32::from(c.seat.0), 0, 0],
+        UnitKind::Minion(m) => 0x100 | m.kind.index() as u32,
+        UnitKind::Monster(m) => 0x200 | m.kind.index() as u32,
+        UnitKind::Ward(w) => 0x300 | w.kind as u32,
+        UnitKind::Structure(_) => 0x400,
+    };
+    let team = u.team.map_or(0, |t| 1 + t.index() as u32);
+    [
+        1,
+        ordered_bits(u.pos.x),
+        ordered_bits(u.pos.y),
+        kind << 2 | team,
+    ]
+}
+
+/// The bits of `x`, arranged to sort as `f32::total_cmp` does.
+fn ordered_bits(x: f32) -> u32 {
+    let b = x.to_bits();
+    if b >> 31 == 1 { !b } else { b | 1 << 31 }
+}
+
+/// One of `ids`, which is not empty: the only one, or on a tie one chosen by a hash
+/// of the game seed, the tick, `site`, and the tied units' observable keys, taken in
+/// key order. No shared stream advances, so nothing else that happened this game
+/// (seen or not) sways the choice, and neither does the order of `ids`.
+pub(crate) fn pick(game: &Game, site: Site, ids: &[UnitId]) -> UnitId {
+    if let [only] = ids {
+        return *only;
+    }
+    let key = |id: UnitId| observable_key(game.unit(id).expect("tied units exist"));
+    let mut tied: Vec<([u32; 4], UnitId)> = ids.iter().map(|&id| (key(id), id)).collect();
+    tied.sort_by_key(|&(k, _)| k);
+    let mut h = StateHasher::new();
+    h.u64(game.config.seed);
+    h.u32(game.tick);
+    h.u32(site as u32);
+    for k in tied.iter().flat_map(|(k, _)| k) {
+        h.u32(*k);
+    }
+    let draw = Rng::new(h.finish()).next_u64();
+    tied[(draw % tied.len() as u64) as usize].1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Vec2;
+    use crate::testkit::*;
+    use crate::types::Team;
+
+    #[test]
+    fn pick_ignores_internal_ids_and_their_order() {
+        // Four tied minions, after none or three other (hidden) spawns.
+        let world = |hidden: usize| {
+            let mut g = sandbox();
+            for _ in 0..hidden {
+                spawn_dummy(&mut g, Some(Team::Red), open_point(1), 100.0);
+            }
+            let at = |k: usize| open_point(0) + Vec2::new(60.0 * k as f32, 0.0);
+            let ids: Vec<UnitId> = (0..4)
+                .map(|k| spawn_dummy(&mut g, Some(Team::Red), at(k), 100.0))
+                .collect();
+            (g, ids)
+        };
+        let ((a, ids_a), (b, ids_b)) = (world(0), world(3));
+        assert_ne!(ids_a, ids_b);
+        let reversed: Vec<UnitId> = ids_b.iter().rev().copied().collect();
+        let sites = [
+            Site::KillCredit,
+            Site::MonsterTarget,
+            Site::HealTarget,
+            Site::DashStrike,
+            Site::LineContact,
+        ];
+        for site in sites {
+            let chosen = |g: &Game, ids: &[UnitId]| g.unit(pick(g, site, ids)).unwrap().pos;
+            assert_eq!(chosen(&a, &ids_a), chosen(&b, &ids_b), "{site:?}");
+            assert_eq!(chosen(&b, &ids_b), chosen(&b, &reversed), "{site:?}");
+        }
+    }
+
+    #[test]
+    fn ordered_bits_sort_like_total_cmp() {
+        let xs = [-1e9, -2.5, -0.0, 0.0, 1e-30, 1.0, 7500.25, 1e9];
+        for w in xs.windows(2) {
+            assert!(ordered_bits(w[0]) < ordered_bits(w[1]), "{w:?}");
+        }
+    }
+}

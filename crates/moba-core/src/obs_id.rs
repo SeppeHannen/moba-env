@@ -4,7 +4,8 @@
 //! Internal ids count every spawn, hidden ones included, so they would leak hidden
 //! events: an enemy ward placed in fog shifts the ids of everything spawned after it.
 //! Instead each team numbers units in the order it first sees them (own units and
-//! structures when they spawn), and a unit's observed id is that number under a keyed
+//! structures when they spawn; units first seen together in `ties::observable_key`
+//! order, by what the team sees of them), and a unit's observed id is that number under a keyed
 //! permutation of `u32`: a four-round Feistel network on two 16-bit halves, with round
 //! keys drawn by SplitMix64 from the game seed and the team. So an observed id never
 //! changes, depends only on what the team has seen, says nothing about spawn order,

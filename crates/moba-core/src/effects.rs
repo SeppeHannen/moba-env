@@ -11,15 +11,15 @@
 //! `Game::pending_hits`, and every hit of a tick is chosen from the same state before
 //! any of them lands. Every dash of a tick likewise moves from the same state. So
 //! neither the order casts were issued in nor unit id order favors a side, and a tie
-//! that must be broken goes to the game's seeded `Rng`. Kits keep it that way: an
+//! that must be broken goes to `ties::pick`. Kits keep it that way: an
 //! instant hit on a unit is an `Effect::Hit`, an instant hit on an area is a zone
 //! with a single pulse.
 
 use crate::combat::{Hit, OnHit, Projectile};
 use crate::game::Game;
 use crate::math::Vec2;
-use crate::rng::Rng;
 use crate::stats::{DamageType, StatMods};
+use crate::ties::{self, Site};
 use crate::types::{DT, Team, Tick, UnitId, secs};
 use crate::unit::{Status, StatusKind, Unit};
 
@@ -48,8 +48,8 @@ pub(crate) enum Effect {
         target: UnitId,
         amount: f32,
     },
-    /// Heals one of `among` (not empty), which are tied for the heal: the only one,
-    /// or one the game's seeded `Rng` picks as the effect applies.
+    /// Heals one of `among` (not empty), which are tied for the heal: the one
+    /// `ties::pick` chooses as the effect applies.
     HealOneOf {
         among: Vec<UnitId>,
         amount: f32,
@@ -87,7 +87,7 @@ pub(crate) fn apply_effects(game: &mut Game, effects: Vec<Effect>) {
             } => add_shield(game, target, amount, secs),
             Effect::Heal { target, amount } => game.heal(target, amount),
             Effect::HealOneOf { among, amount } => {
-                let target = pick(&mut game.rng, &among);
+                let target = ties::pick(game, Site::HealTarget, &among);
                 game.heal(target, amount);
             }
             Effect::Dash { unit, dash } => start_dash(game, unit, dash),
@@ -258,7 +258,7 @@ pub(crate) fn advance_dashes(game: &mut Game) {
         let (Some(strike), false) = (strike, step.struck.is_empty()) else {
             continue;
         };
-        let target = pick(&mut game.rng, &step.struck);
+        let target = ties::pick(game, Site::DashStrike, &step.struck);
         let missing = game.unit(target).map_or(0.0, |t| t.stats.max_hp - t.hp);
         game.pending_hits.push(Hit {
             source,
@@ -387,9 +387,9 @@ fn first_touched(
 }
 
 /// The unit a line projectile of `team` flying from `a` to `b` strikes: the first
-/// it touches (see `first_touched`), a tie going to the game's seeded `Rng`.
+/// it touches (see `first_touched`), a tie going to `ties::pick`.
 pub(crate) fn line_contact(
-    game: &mut Game,
+    game: &Game,
     team: Team,
     a: Vec2,
     b: Vec2,
@@ -397,16 +397,7 @@ pub(crate) fn line_contact(
     hits: LineHits,
 ) -> Option<UnitId> {
     let (_, tied) = first_touched(game, Some(team), a, b, width, hits)?;
-    Some(pick(&mut game.rng, &tied))
-}
-
-/// One of `ids`, which is not empty: the only one, or on a tie one the seeded `Rng`
-/// picks.
-fn pick(rng: &mut Rng, ids: &[UnitId]) -> UnitId {
-    match ids {
-        [only] => *only,
-        _ => ids[rng.range_u32(0, ids.len() as u32) as usize],
-    }
+    Some(ties::pick(game, Site::LineContact, &tied))
 }
 
 /// Combat phase: zones whose pulse is due pulse. Heals land at once; damage is
@@ -894,7 +885,7 @@ mod tests {
     }
 
     #[test]
-    fn contact_ties_are_broken_by_the_seeded_rng() {
+    fn contact_ties_go_either_way_across_seeds() {
         let mut struck = [false; 2];
         for seed in 0..16 {
             let mut g = Game::new(GameConfig::sandbox(seed));

@@ -7,6 +7,7 @@ use crate::map::{BushId, NavGrid, StructureKind};
 use crate::math::Vec2;
 use crate::orders::{Reject, WardKind};
 use crate::stats::Stats;
+use crate::ties;
 use crate::types::{Seat, Team, UnitId, secs};
 use crate::unit::{StatusKind, Unit, UnitKind, WardState};
 use std::sync::Arc;
@@ -121,14 +122,23 @@ pub(crate) fn vision_phase(game: &mut Game) {
             })
         })
         .collect();
+    let mut first_seen: [Vec<([u32; 4], UnitId)>; 2] = Default::default();
     for (u, v) in game.units.iter_mut().zip(seen) {
         for team in Team::ALL {
             let t = team.index();
             if v[t] && !u.visible_to[t] {
-                game.sightings[t].note(u.id);
+                first_seen[t].push((ties::observable_key(u), u.id));
             }
         }
         u.visible_to = v;
+    }
+    // Units a team starts seeing together are numbered in the order of what it sees
+    // of them, not by internal id (see `obs_id`).
+    for (sightings, mut ids) in game.sightings.iter_mut().zip(first_seen) {
+        ids.sort_by_key(|&(key, _)| key);
+        for (_, id) in ids {
+            sightings.note(id);
+        }
     }
     game.vision_sources = sources;
 }

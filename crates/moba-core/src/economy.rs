@@ -4,6 +4,7 @@ use crate::balance::EconomyBalance;
 use crate::game::{Game, spawn_point};
 use crate::items;
 use crate::stats::effective_stats;
+use crate::ties::{self, Site};
 use crate::types::{Seat, Tick, UnitId, secs};
 use crate::unit::{AttackState, MinionKind, MonsterKind, Unit, UnitKind};
 
@@ -222,9 +223,9 @@ pub(crate) fn champion_died(
 /// The unit credited with killing a minion or monster `victim`, from the sources of
 /// every lethal hit this tick. Champions not on the victim's team compete (every
 /// champion, for a neutral monster; hits from anything else do not); when several
-/// did, the seeded `Rng` picks one so that neither side is favored.
+/// did, `ties::pick` chooses one, so that neither side is favored.
 pub(crate) fn credit_kill(
-    game: &mut Game,
+    game: &Game,
     victim: UnitId,
     sources: &[Option<UnitId>],
 ) -> Option<UnitId> {
@@ -242,7 +243,10 @@ pub(crate) fn credit_kill(
     match champions.len() {
         0 => sources.first().copied().flatten(),
         1 => Some(champions[0].1),
-        n => Some(champions[game.rng.range_u32(0, n as u32) as usize].1),
+        _ => {
+            let ids: Vec<UnitId> = champions.iter().map(|&(_, id)| id).collect();
+            Some(ties::pick(game, Site::KillCredit, &ids))
+        }
     }
 }
 

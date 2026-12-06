@@ -1085,4 +1085,120 @@ mod tests {
         // order during tick `lose`.
         assert_eq!(ended, Some(lose + 1));
     }
+
+    /// Where Red's first mid wave is 50 s in, before Blue sees it.
+    fn red_mid_wave(g: &Game) -> Vec<&Unit> {
+        let mid = |u: &&Unit| matches!(&u.kind, UnitKind::Minion(m) if m.lane == Lane::Mid);
+        let red = |u: &&Unit| u.team == Some(Team::Red);
+        g.units.iter().filter(red).filter(mid).collect()
+    }
+
+    #[test]
+    fn units_first_seen_together_are_numbered_by_what_is_seen() {
+        let mut probe = waves_only();
+        run_secs(&mut probe, 50.0);
+        let wave = red_mid_wave(&probe);
+        let centre = wave.iter().fold(Vec2::ZERO, |s, u| s + u.pos) * (1.0 / wave.len() as f32);
+        let ward_at = probe
+            .map
+            .grid
+            .nearest_walkable(centre + Vec2::new(250.0, -250.0));
+        let blue_at = probe
+            .map
+            .grid
+            .nearest_walkable(centre + Vec2::new(-450.0, -450.0));
+        // Red's sentry ward goes down in fog before or after the wave spawns at 45 s.
+        let world = |ward_first: bool| {
+            let mut g = waves_only();
+            run_secs(&mut g, 40.0);
+            let mut ward = None;
+            if ward_first {
+                ward = Some(spawn_ward(&mut g, Seat(9), WardKind::Sentry, ward_at));
+            }
+            run_secs(&mut g, 10.0);
+            if !ward_first {
+                ward = Some(spawn_ward(&mut g, Seat(9), WardKind::Sentry, ward_at));
+            }
+            let red_units = |g: &Game| {
+                g.observe(BLUE, 0)
+                    .units
+                    .iter()
+                    .filter(|u| u.team == Some(Team::Red))
+                    .count()
+            };
+            assert_eq!(red_units(&g), 0);
+            // Blue comes into sight of the ward and the wave in one vision phase.
+            place(&mut g, BLUE, blue_at);
+            assert_eq!(
+                red_units(&g),
+                1 + red_mid_wave(&g).len(),
+                "sees the ward and the wave"
+            );
+            (g, ward.unwrap())
+        };
+        let ((mut a, ward_a), (mut b, ward_b)) = (world(true), world(false));
+        assert!(red_mid_wave(&a).iter().all(|u| u.id > ward_a));
+        assert!(red_mid_wave(&b).iter().all(|u| u.id < ward_b));
+        for _ in 0..secs(1.0) {
+            assert_eq!(a.observe(BLUE, 0), b.observe(BLUE, 0), "tick {}", a.tick);
+            a.tick();
+            b.tick();
+        }
+    }
+
+    #[test]
+    fn hidden_same_tick_camp_kill_changes_no_blue_observation() {
+        let p = open_point(0);
+        // Two Red champions kill a Red camp in fog in the same tick, or one does alone.
+        let world = |both: bool| {
+            let mut g = sandbox();
+            let camp = g.map.camps.iter().find(|c| c.side == Team::Red).unwrap().id;
+            let monsters = jungle::spawn_camp(&mut g, camp);
+            let at = g.map.camps[camp.0 as usize].pos;
+            let red: &[Seat] = if both {
+                &[Seat(6), Seat(7)]
+            } else {
+                &[Seat(6)]
+            };
+            for &seat in &[Seat(6), Seat(7)] {
+                place(&mut g, seat, at);
+                hold_fire(&mut g, seat);
+            }
+            for (k, seat) in [Seat(0), Seat(1)].into_iter().enumerate() {
+                place(&mut g, seat, p + Vec2::new(0.0, 100.0 * k as f32));
+                hold_fire(&mut g, seat);
+            }
+            for &m in &monsters {
+                assert!(!vision::is_visible(&g, Team::Blue, m));
+                for &seat in red {
+                    let source = g.champion_id(seat);
+                    g.apply_damage(m, 1e6, DamageType::True, Some(source));
+                }
+            }
+            g.tick();
+            assert!(monsters.iter().all(|&m| g.unit(m).is_none_or(|u| !u.alive)));
+            g
+        };
+        let (mut a, mut b) = (world(true), world(false));
+        for second in 1..=60 {
+            for g in [&mut a, &mut b] {
+                if second % 10 == 5 {
+                    // Both Blue champions land a lethal hit on a minion in the same tick.
+                    let d = spawn_dummy(g, Some(Team::Red), p + Vec2::new(150.0, 50.0), 100.0);
+                    for seat in [Seat(0), Seat(1)] {
+                        let source = g.champion_id(seat);
+                        g.apply_damage(d, 1e6, DamageType::True, Some(source));
+                    }
+                }
+                run_secs(g, 1.0);
+            }
+            for seat in Seat::ALL.into_iter().filter(|s| s.team() == Team::Blue) {
+                assert_eq!(
+                    a.observe(seat, 0),
+                    b.observe(seat, 0),
+                    "{second} s, {seat:?}"
+                );
+            }
+        }
+    }
 }

@@ -10,6 +10,7 @@ use crate::game::{Game, GameConfig};
 use crate::map::{CampId, Objective};
 use crate::math::Vec2;
 use crate::stats::{StatMods, Stats};
+use crate::ties::{self, Site};
 use crate::types::{Seat, Team, Tick, UnitId, secs};
 use crate::unit::{MonsterKind, MonsterState, StatusKind, Unit, UnitKind};
 use std::sync::Arc;
@@ -129,7 +130,7 @@ pub(crate) fn record_attacker(game: &mut Game, target: UnitId, source: UnitId) {
 
 /// Every monster keeps or picks a target and fights it, or walks home to reset.
 /// Targets are chosen from state nothing in this phase changes, and a choice among
-/// several champions goes to the seeded `Rng`, so unit id order favors no team.
+/// several champions goes to `ties::pick`, so unit id order favors no team.
 pub(crate) fn monster_phase(game: &mut Game) {
     for i in 0..game.units.len() {
         if game.units[i].can_act() && game.units[i].monster().is_some() {
@@ -140,7 +141,7 @@ pub(crate) fn monster_phase(game: &mut Game) {
 
 /// A monster keeps its target while that champion is alive and within the leash
 /// radius of the monster's home. Without one it turns on one of its `attackers`
-/// within that radius, chosen with the seeded `Rng`: for an idle monster, the
+/// within that radius, chosen with `ties::pick`: for an idle monster, the
 /// champions that hit it (or a campmate) since its previous pass; for one that lost
 /// its target, those that hit it during the fight. Failing that it forgets its
 /// attackers, and if it is away from home or hurt, or once it is itself beyond the
@@ -195,13 +196,9 @@ fn run_monster(game: &mut Game, i: usize) {
     }
 }
 
-/// One of `ids`: none if empty, the only one, or one the seeded `Rng` picks.
-fn pick(game: &mut Game, ids: &[UnitId]) -> Option<UnitId> {
-    match ids {
-        [] => None,
-        [only] => Some(*only),
-        _ => Some(ids[game.rng.range_u32(0, ids.len() as u32) as usize]),
-    }
+/// One of `ids`: none if empty, else the one `ties::pick` chooses.
+fn pick(game: &Game, ids: &[UnitId]) -> Option<UnitId> {
+    (!ids.is_empty()).then(|| ties::pick(game, Site::MonsterTarget, ids))
 }
 
 /// Walks a resetting monster home (straight when the way is clear, otherwise along
