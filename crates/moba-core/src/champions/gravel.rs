@@ -46,7 +46,7 @@ pub struct Charge {
 }
 
 /// R: after a delay, physical damage and a stun to enemies within `radius` of
-/// Gravel, wherever he stands by then.
+/// Gravel (edge to edge), wherever he stands by then.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Landslide {
     /// By rank.
@@ -144,7 +144,8 @@ pub(crate) fn landslide(game: &Game, cast: &PendingCast, p: &Landslide, out: &mu
         team,
         area: Area::Circle {
             center: u.pos,
-            radius: p.radius,
+            // Edge to edge: the zone adds only the target's radius.
+            radius: p.radius + u.radius,
         },
         starts_at: start,
         ends_at: start + 1,
@@ -352,20 +353,25 @@ mod tests {
         let me = g.champion_id(GRAVEL);
         let ad = g.champion(GRAVEL).stats.ad;
         // Gravel walks 100 east during the delay; what counts is where he stands when
-        // it lands, so `left_behind` (in reach when cast) is spared.
-        let reach = r.radius + g.balance().combat.minion_radius;
-        let ahead = spawn_dummy(&mut g, Some(Team::Red), p + east(reach), 1000.0);
+        // it lands, so `left_behind` (in reach when cast) is spared. The reach is edge
+        // to edge: `ahead` is exactly at it from where he lands, `beyond` 1 past it.
+        let combat = &g.balance().combat;
+        let reach = r.radius + combat.champion_radius + combat.minion_radius;
+        let lands_at = p + east(100.0);
+        let ahead = spawn_dummy(&mut g, Some(Team::Red), lands_at + east(reach), 1000.0);
+        let beyond_at = lands_at - Vec2::new(0.0, reach + 1.0);
+        let beyond = spawn_dummy(&mut g, Some(Team::Red), beyond_at, 1000.0);
         let left_behind = spawn_dummy(&mut g, Some(Team::Red), p - east(reach), 1000.0);
         let ally = spawn_dummy(&mut g, Some(Team::Blue), p + east(50.0), 1000.0);
         place(&mut g, RED_VESPER, p + Vec2::new(100.0, 300.0));
         let full = g.champion(RED_VESPER).hp;
         issue_cast(&mut g, GRAVEL, Slot::R, CastTarget::None).unwrap();
-        let walk = StandingOrder::MoveTo(p + east(100.0));
+        let walk = StandingOrder::MoveTo(lands_at);
         g.issue(GRAVEL, Command::Order(walk)).unwrap();
         let lands = g.tick + secs(0.5);
         g.advance(secs(0.5));
         assert_eq!(g.tick, lands);
-        assert_eq!(g.champion(GRAVEL).pos, p + east(100.0));
+        assert_eq!(g.champion(GRAVEL).pos, lands_at);
         assert_eq!(hp(&g, ahead), 1000.0);
         assert!(!g.unit(ahead).unwrap().is_stunned());
         g.tick();
@@ -382,7 +388,8 @@ mod tests {
         let v = g.champion(RED_VESPER);
         assert_close(v.hp, full - hit);
         assert_eq!(v.statuses, vec![stun]);
-        assert_eq!((hp(&g, left_behind), hp(&g, ally)), (1000.0, 1000.0));
+        let spared = [left_behind, beyond, ally].map(|d| hp(&g, d));
+        assert_eq!(spared, [1000.0; 3]);
         assert!(g.zones.is_empty());
     }
 }

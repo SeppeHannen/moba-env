@@ -18,8 +18,8 @@ pub struct Lunge {
     pub speed: f32,
 }
 
-/// W: physical damage to enemies within `radius`; Thorn heals for each unit hit,
-/// more for champions and monsters.
+/// W: physical damage to enemies within `radius` of Thorn (edge to edge); Thorn
+/// heals for each unit hit, more for champions and monsters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bramble {
     /// By rank.
@@ -95,7 +95,8 @@ pub(crate) fn bramble(game: &Game, cast: &PendingCast, p: &Bramble, out: &mut Ve
         team,
         area: Area::Circle {
             center: u.pos,
-            radius: p.radius,
+            // Edge to edge: the zone adds only the target's radius.
+            radius: p.radius + u.radius,
         },
         starts_at: now,
         ends_at: now + 1,
@@ -230,7 +231,9 @@ mod tests {
         assert!(w.heal_champion_or_monster[0] > w.heal[0]);
         let me = g.champion_id(THORN);
         let ad = g.champion(THORN).stats.ad;
-        let reach = w.radius + g.balance().combat.minion_radius;
+        // Edge to edge: a minion exactly at `reach` from Thorn's centre is hit.
+        let combat = &g.balance().combat;
+        let reach = w.radius + combat.champion_radius + combat.minion_radius;
         let red = |g: &mut Game, at: Vec2| spawn_dummy(g, Some(Team::Red), at, 1000.0);
         let minions = [p + east(200.0), p + Vec2::new(0.0, reach)].map(|at| red(&mut g, at));
         let outside = red(&mut g, p - Vec2::new(0.0, reach + 1.0));
