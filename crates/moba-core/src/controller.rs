@@ -27,7 +27,8 @@ use crate::unit::{Unit, UnitKind};
 use std::sync::Arc;
 
 /// Path-finding is expensive, so automatic re-paths (a chase target moving) happen at
-/// most once per this many ticks per unit. A new order plans its path at once.
+/// most once per this many ticks per unit. A new order plans its path at once, and so
+/// does a chase with no planned path to follow (see `chase`).
 pub(crate) const REPATH_TICKS: Tick = 10;
 /// A chaser re-plans once its target is this far from where the last path was aimed.
 const CHASE_REPATH_DIST: f32 = 100.0;
@@ -507,8 +508,9 @@ pub(crate) fn engage(game: &mut Game, i: usize, target: UnitId) {
 }
 
 /// Heads for `target_pos`: straight when the line to it is clear, otherwise along a
-/// planned path, re-planned (throttled) when `target_pos` is more than
-/// `CHASE_REPATH_DIST` from where that path was aimed.
+/// planned path. With no planned path to follow (the chase went straight, or the
+/// champion stopped) it plans one at once; a planned path is re-planned (throttled)
+/// when `target_pos` is more than `CHASE_REPATH_DIST` from where it was aimed.
 fn chase(game: &mut Game, i: usize, target_pos: Vec2) {
     let u = &game.units[i];
     if game.map.grid.line_of_sight(u.pos, target_pos) {
@@ -518,10 +520,10 @@ fn chase(game: &mut Game, i: usize, target_pos: Vec2) {
         u.path_goal = None;
         return;
     }
-    let stale = u
-        .path_goal
-        .is_none_or(|goal| goal.distance(target_pos) > CHASE_REPATH_DIST);
-    if stale && game.tick >= u.repath_at {
+    let plan = u.path_goal.is_none_or(|goal| {
+        goal.distance(target_pos) > CHASE_REPATH_DIST && game.tick >= u.repath_at
+    });
+    if plan {
         plan_path(game, i, target_pos);
     }
 }
@@ -1282,6 +1284,31 @@ mod tests {
         let c = g.champion(Seat(0));
         assert!(c.pos.x > p.x, "chaser moved toward the target");
         assert_eq!(c.repath_at, throttled_until, "no path was planned");
+    }
+
+    #[test]
+    fn chase_that_loses_its_clear_line_plans_at_once() {
+        let mut g = sandbox();
+        place(&mut g, Seat(0), west_of_block());
+        // Rooted, so the chaser plans paths but never moves.
+        with_status(&mut g, Seat(0), StatusKind::Root);
+        ward_east_of_block(&mut g);
+        let d = spawn_dummy(&mut g, None, hidden(0.0), 1000.0);
+        order(&mut g, Seat(0), attack(d));
+        g.tick();
+        assert_eq!(g.champion(Seat(0)).path_goal, Some(hidden(0.0)));
+        // The target steps into the clear: the chaser goes straight at it.
+        let clear = west_of_block() + Vec2::new(0.0, 400.0);
+        assert!(g.map.grid.line_of_sight(west_of_block(), clear));
+        g.unit_mut(d).unwrap().pos = clear;
+        g.tick();
+        assert_eq!(g.champion(Seat(0)).path, vec![clear]);
+        // Back behind the wall within the re-path throttle, it is not lost.
+        let back = hidden(-200.0);
+        g.unit_mut(d).unwrap().pos = back;
+        g.tick();
+        assert!(g.tick < REPATH_TICKS);
+        assert_eq!(g.champion(Seat(0)).path_goal, Some(back), "planned at once");
     }
 
     #[test]
