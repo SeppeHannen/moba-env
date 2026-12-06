@@ -154,7 +154,7 @@ fn run_monster(game: &mut Game, i: usize) {
         return;
     };
     let mut m = state.clone();
-    let (id, pos, hurt) = (u.id, u.pos, u.hp < u.stats.max_hp);
+    let (monster, pos, hurt) = (u.id, u.pos, u.hp < u.stats.max_hp);
     if !m.resetting {
         let within = |id: UnitId| {
             game.unit(id)
@@ -171,7 +171,7 @@ fn run_monster(game: &mut Game, i: usize) {
         m.leash_target = match (leashed, held) {
             (true, _) => None,
             (false, Some(t)) => Some(t),
-            (false, None) => pick(game, id, &candidates),
+            (false, None) => pick(game, monster, &candidates),
         };
         if m.leash_target.is_none() {
             // Hits it cannot answer now are forgotten, so an idle monster's first pick
