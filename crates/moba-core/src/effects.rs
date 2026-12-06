@@ -51,6 +51,7 @@ pub(crate) enum Effect {
     /// Heals one of `among` (not empty), which are tied for the heal: the one
     /// `ties::pick` chooses as the effect applies.
     HealOneOf {
+        healer: UnitId,
         among: Vec<UnitId>,
         amount: f32,
     },
@@ -86,8 +87,12 @@ pub(crate) fn apply_effects(game: &mut Game, effects: Vec<Effect>) {
                 secs,
             } => add_shield(game, target, amount, secs),
             Effect::Heal { target, amount } => game.heal(target, amount),
-            Effect::HealOneOf { among, amount } => {
-                let target = ties::pick(game, Site::HealTarget, &among);
+            Effect::HealOneOf {
+                healer,
+                among,
+                amount,
+            } => {
+                let target = ties::pick(game, Site::HealTarget, healer, &among);
                 game.heal(target, amount);
             }
             Effect::Dash { unit, dash } => start_dash(game, unit, dash),
@@ -258,7 +263,7 @@ pub(crate) fn advance_dashes(game: &mut Game) {
         let (Some(strike), false) = (strike, step.struck.is_empty()) else {
             continue;
         };
-        let target = ties::pick(game, Site::DashStrike, &step.struck);
+        let target = ties::pick(game, Site::DashStrike, source, &step.struck);
         let missing = game.unit(target).map_or(0.0, |t| t.stats.max_hp - t.hp);
         game.pending_hits.push(Hit {
             source,
@@ -386,10 +391,11 @@ fn first_touched(
     first
 }
 
-/// The unit a line projectile of `team` flying from `a` to `b` strikes: the first
-/// it touches (see `first_touched`), a tie going to `ties::pick`.
+/// The unit a line projectile of `caster`, on `team`, flying from `a` to `b` strikes:
+/// the first it touches (see `first_touched`), a tie going to `ties::pick`.
 pub(crate) fn line_contact(
     game: &Game,
+    caster: UnitId,
     team: Team,
     a: Vec2,
     b: Vec2,
@@ -397,7 +403,7 @@ pub(crate) fn line_contact(
     hits: LineHits,
 ) -> Option<UnitId> {
     let (_, tied) = first_touched(game, Some(team), a, b, width, hits)?;
-    Some(ties::pick(game, Site::LineContact, &tied))
+    Some(ties::pick(game, Site::LineContact, caster, &tied))
 }
 
 /// Combat phase: zones whose pulse is due pulse. Heals land at once; damage is

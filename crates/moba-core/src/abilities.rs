@@ -297,7 +297,11 @@ pub(crate) fn plan_summoner(game: &Game, s: &PendingSummoner, out: &mut Vec<Effe
             });
             let among = lowest_allies(game, me, b.heal_range);
             if !among.is_empty() {
-                out.push(Effect::HealOneOf { among, amount });
+                out.push(Effect::HealOneOf {
+                    healer: me.id,
+                    among,
+                    amount,
+                });
             }
         }
         _ => {}

@@ -245,7 +245,7 @@ pub(crate) fn credit_kill(
         1 => Some(champions[0].1),
         _ => {
             let ids: Vec<UnitId> = champions.iter().map(|&(_, id)| id).collect();
-            Some(ties::pick(game, Site::KillCredit, &ids))
+            Some(ties::pick(game, Site::KillCredit, victim, &ids))
         }
     }
 }

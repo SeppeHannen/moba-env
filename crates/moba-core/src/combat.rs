@@ -202,7 +202,8 @@ fn advance_projectiles(game: &mut Game) -> Vec<Hit> {
             } => {
                 let step = (p.speed * DT).min(*remaining);
                 let end = p.pos + *dir * step;
-                let struck = effects::line_contact(game, p.team, p.pos, end, *width, *stops_on);
+                let struck =
+                    effects::line_contact(game, p.owner, p.team, p.pos, end, *width, *stops_on);
                 if let Some(target) = struck {
                     hits.push(Hit {
                         source: p.owner,

@@ -154,7 +154,7 @@ fn run_monster(game: &mut Game, i: usize) {
         return;
     };
     let mut m = state.clone();
-    let (pos, hurt) = (u.pos, u.hp < u.stats.max_hp);
+    let (id, pos, hurt) = (u.id, u.pos, u.hp < u.stats.max_hp);
     if !m.resetting {
         let within = |id: UnitId| {
             game.unit(id)
@@ -171,7 +171,7 @@ fn run_monster(game: &mut Game, i: usize) {
         m.leash_target = match (leashed, held) {
             (true, _) => None,
             (false, Some(t)) => Some(t),
-            (false, None) => pick(game, &candidates),
+            (false, None) => pick(game, id, &candidates),
         };
         if m.leash_target.is_none() {
             // Hits it cannot answer now are forgotten, so an idle monster's first pick
@@ -196,9 +196,9 @@ fn run_monster(game: &mut Game, i: usize) {
     }
 }
 
-/// One of `ids`: none if empty, else the one `ties::pick` chooses.
-fn pick(game: &Game, ids: &[UnitId]) -> Option<UnitId> {
-    (!ids.is_empty()).then(|| ties::pick(game, Site::MonsterTarget, ids))
+/// One of `ids`: none if empty, else the one `ties::pick` chooses for `monster`.
+fn pick(game: &Game, monster: UnitId, ids: &[UnitId]) -> Option<UnitId> {
+    (!ids.is_empty()).then(|| ties::pick(game, Site::MonsterTarget, monster, ids))
 }
 
 /// Walks a resetting monster home (straight when the way is clear, otherwise along

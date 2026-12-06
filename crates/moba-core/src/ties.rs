@@ -5,7 +5,8 @@
 //! them observes instead. And a shared random stream would couple every draw to all
 //! earlier ones, so a tie broken in fog would change a later one in plain sight; each
 //! tie is settled by a hash of the game's tie key (`rng::derive_seed`), the tick, the
-//! site, and the tied units' keys instead, so it depends on the tied units alone.
+//! site, and the keys of the unit it is broken for and of the tied units instead, so
+//! it depends on those units alone.
 
 use crate::game::Game;
 use crate::hash::StateHasher;
@@ -26,8 +27,9 @@ pub(crate) enum Site {
 }
 
 /// A key that orders units by what anyone who sees them observes: champions by seat,
-/// then any other unit by position, kind, and team. Units it cannot tell apart are
-/// identical to an observer.
+/// then any other unit by position, kind, and team. Units with equal keys (of one kind
+/// and team at one point) are ordered alike, though an observer may still tell them
+/// apart, by HP for one.
 pub(crate) fn observable_key(u: &Unit) -> [u32; 4] {
     let kind = match &u.kind {
         UnitKind::Champion(c) => return [0, u32::from(c.seat.0), 0, 0],
@@ -87,23 +89,27 @@ fn ordered_bits(x: f32) -> u32 {
     if b >> 31 == 1 { !b } else { b | 1 << 31 }
 }
 
-/// One of `ids`, which is not empty: the only one, or on a tie one chosen by a hash
-/// of the game's tie key, the tick, `site`, and the tied units' observable keys,
-/// taken in key order. No shared stream advances, so nothing else that happened this
-/// game (seen or not) sways the choice, and neither does the order of `ids`.
-pub(crate) fn pick(game: &Game, site: Site, ids: &[UnitId]) -> UnitId {
+/// One of `ids`, which is not empty, chosen for `context`, the unit the tie is broken
+/// for (the healer, the monster, the victim, the dasher, the line's caster): the only
+/// one, or on a tie one chosen by a hash of the game's tie key, the tick, `site`, and
+/// the observable keys of `context` and of the tied units, taken in key order. No
+/// shared stream advances, so nothing else that happened this game (seen or not)
+/// sways the choice, and neither does the order of `ids` (among units whose keys
+/// differ). Ties at one site on one tick broken for different units draw apart.
+pub(crate) fn pick(game: &Game, site: Site, context: UnitId, ids: &[UnitId]) -> UnitId {
     if let [only] = ids {
         return *only;
     }
-    let key = |id: UnitId| observable_key(game.unit(id).expect("tied units exist"));
+    let key = |id: UnitId| observable_key(game.unit(id).expect("tied and context units exist"));
     let mut tied: Vec<([u32; 4], UnitId)> = ids.iter().map(|&id| (key(id), id)).collect();
     tied.sort_by_key(|&(k, _)| k);
     let mut h = StateHasher::new();
     h.u64(derive_seed(game.config.seed, "moba/ties"));
     h.u32(game.tick);
     h.u32(site as u32);
-    for k in tied.iter().flat_map(|(k, _)| k) {
-        h.u32(*k);
+    let salt = std::iter::once(key(context)).chain(tied.iter().map(|&(k, _)| k));
+    for k in salt.flatten() {
+        h.u32(k);
     }
     let draw = Rng::new(h.finish()).next_u64();
     tied[(draw % tied.len() as u64) as usize].1
@@ -113,6 +119,15 @@ pub(crate) fn pick(game: &Game, site: Site, ids: &[UnitId]) -> UnitId {
 mod tests {
     use super::*;
     use crate::testkit::*;
+    use crate::types::Seat;
+
+    const SITES: [Site; 5] = [
+        Site::KillCredit,
+        Site::MonsterTarget,
+        Site::HealTarget,
+        Site::DashStrike,
+        Site::LineContact,
+    ];
 
     #[test]
     fn pick_ignores_internal_ids_and_their_order() {
@@ -131,17 +146,32 @@ mod tests {
         let ((a, ids_a), (b, ids_b)) = (world(0), world(3));
         assert_ne!(ids_a, ids_b);
         let reversed: Vec<UnitId> = ids_b.iter().rev().copied().collect();
-        let sites = [
-            Site::KillCredit,
-            Site::MonsterTarget,
-            Site::HealTarget,
-            Site::DashStrike,
-            Site::LineContact,
-        ];
-        for site in sites {
-            let chosen = |g: &Game, ids: &[UnitId]| g.unit(pick(g, site, ids)).unwrap().pos;
+        for site in SITES {
+            let chosen = |g: &Game, ids: &[UnitId]| {
+                let context = g.champion_id(Seat(0));
+                g.unit(pick(g, site, context, ids)).unwrap().pos
+            };
             assert_eq!(chosen(&a, &ids_a), chosen(&b, &ids_b), "{site:?}");
             assert_eq!(chosen(&b, &ids_b), chosen(&b, &reversed), "{site:?}");
+        }
+    }
+
+    /// Ties broken at one site on one tick for different units draw apart: the same
+    /// four tied minions, broken for each of the ten champions in turn, do not all go
+    /// the same way.
+    #[test]
+    fn same_site_ties_on_one_tick_are_independent() {
+        let mut g = sandbox();
+        let at = |k: usize| open_point(0) + Vec2::new(60.0 * k as f32, 0.0);
+        let ids: Vec<UnitId> = (0..4)
+            .map(|k| spawn_dummy(&mut g, Some(Team::Red), at(k), 100.0))
+            .collect();
+        for site in SITES {
+            let picks: Vec<UnitId> = Seat::ALL
+                .iter()
+                .map(|&s| pick(&g, site, g.champion_id(s), &ids))
+                .collect();
+            assert!(picks.iter().any(|&p| p != picks[0]), "{site:?}: {picks:?}");
         }
     }
 
@@ -149,7 +179,6 @@ mod tests {
     /// own units sort apart from the other side's.
     #[test]
     fn side_keys_read_alike_for_mirror_images() {
-        use crate::types::Seat;
         let mut g = sandbox();
         let p = open_point(0);
         let red = spawn_dummy(&mut g, Some(Team::Red), p, 100.0);
