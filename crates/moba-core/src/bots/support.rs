@@ -1,5 +1,7 @@
 //! The support (spec section 9): follows its bot laner, wards the river bushes, and
-//! heals and shields its allies.
+//! heals and shields its allies. Once the team groups (see `Ctx::grouped`) its bot
+//! laner is in mid lane, and it pushes mid instead of farming bot while the laner is
+//! away.
 
 use super::{Ctx, ENGAGE_RADIUS, HEAL_HP, Plan, RANGE_MARGIN, SAFE_RADIUS, ScriptedBot};
 use crate::map::MAP_SIZE;
@@ -44,7 +46,8 @@ pub(super) fn carry_near<'c>(cx: &'c Ctx<'_>) -> Option<&'c AllyView> {
 }
 
 /// Wards a river bush in reach, or walks to one close by; otherwise follows the bot
-/// laner, or holds the bot lane while it is dead or home.
+/// laner, or while it is dead or home farms bot lane, or pushes mid lane once the team
+/// groups.
 pub(super) fn routine(bot: &mut ScriptedBot, cx: &Ctx, plan: &mut Plan) {
     if let Some(ward) = bot.ward_in_reach(cx) {
         plan.acts.push(ward);
@@ -54,6 +57,7 @@ pub(super) fn routine(bot: &mut ScriptedBot, cx: &Ctx, plan: &mut Plan) {
     }
     plan.order = Some(match carry(cx) {
         Some(a) => StandingOrder::Follow(a.seat),
+        None if cx.grouped() => StandingOrder::Push(Lane::Mid),
         None => StandingOrder::Farm(Lane::Bot),
     });
 }

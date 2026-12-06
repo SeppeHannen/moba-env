@@ -552,15 +552,17 @@ mod tests {
         let mut g = at_shop();
         set_gold(&mut g, 10_000.0);
         let base = g.champion(S0).stats;
+        let plate = g.balance().item(ItemId::BastionPlate).mods.flat;
+        let boots = g.balance().item(ItemId::Boots).mods.flat;
         buy(&mut g, ItemId::BastionPlate).unwrap();
         buy(&mut g, ItemId::Boots).unwrap();
         let s = g.champion(S0).stats;
-        assert_eq!(s.max_hp, base.max_hp + 400.0);
-        assert_eq!(s.armor, base.armor + 45.0);
-        assert_eq!(s.move_speed, base.move_speed + 45.0);
+        assert_eq!(s.max_hp, base.max_hp + plate.max_hp);
+        assert_eq!(s.armor, base.armor + plate.armor);
+        assert_eq!(s.move_speed, base.move_speed + boots.move_speed);
         assert_eq!(
             g.champion(S0).hp,
-            base.max_hp + 400.0,
+            base.max_hp + plate.max_hp,
             "added health is gained at once"
         );
         let id = g.champion_id(S0);
@@ -571,20 +573,21 @@ mod tests {
         g.advance(respawn - g.tick + 1);
         let u = g.champion(S0);
         assert!(u.alive);
-        assert_eq!(u.stats.max_hp, base.max_hp + 400.0);
-        assert_eq!(u.stats.armor, base.armor + 45.0);
-        assert_eq!(u.stats.move_speed, base.move_speed + 45.0);
+        assert_eq!(u.stats.max_hp, base.max_hp + plate.max_hp);
+        assert_eq!(u.stats.armor, base.armor + plate.armor);
+        assert_eq!(u.stats.move_speed, base.move_speed + boots.move_speed);
         assert_eq!(u.hp, u.stats.max_hp);
         g.advance(5);
-        assert_eq!(g.champion(S0).stats.armor, base.armor + 45.0);
+        assert_eq!(g.champion(S0).stats.armor, base.armor + plate.armor);
     }
 
     #[test]
     fn selling_removes_stats() {
         let mut g = at_shop();
         let base = g.champion(S0).stats;
+        let gem = g.balance().item(ItemId::VitalityGem).mods.flat.max_hp;
         buy(&mut g, ItemId::VitalityGem).unwrap();
-        assert_eq!(g.champion(S0).stats.max_hp, base.max_hp + 150.0);
+        assert_eq!(g.champion(S0).stats.max_hp, base.max_hp + gem);
         sell(&mut g, ItemId::VitalityGem).unwrap();
         assert_eq!(g.champion(S0).stats.max_hp, base.max_hp);
         assert!(g.champion(S0).hp <= base.max_hp);

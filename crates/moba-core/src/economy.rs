@@ -384,21 +384,38 @@ mod tests {
         g.champion_state(Seat(s)).gold
     }
 
+    /// Starting gold plus `extra`.
+    fn start_plus(extra: f32) -> f32 {
+        Balance::default().economy.starting_gold + extra
+    }
+
+    fn kill_gold() -> f32 {
+        start_plus(Balance::default().economy.kill_gold)
+    }
+
+    /// The gold of one of `n` assisters.
+    fn assist_gold(n: f32) -> f32 {
+        start_plus(Balance::default().economy.assist_pool / n)
+    }
+
     #[test]
     fn starting_and_passive_gold() {
+        let e = Balance::default().economy;
         let mut g = sandbox();
-        assert_eq!(g.champion_state(Seat(0)).gold, 500.0);
-        run_secs(&mut g, 60.0);
-        assert_eq!(g.champion_state(Seat(0)).gold, 500.0);
+        assert_eq!(g.champion_state(Seat(0)).gold, e.starting_gold);
+        run_secs(&mut g, e.passive_gold_start_secs);
+        assert_eq!(g.champion_state(Seat(0)).gold, e.starting_gold);
         run_secs(&mut g, 10.0);
-        assert!((g.champion_state(Seat(0)).gold - 520.0).abs() < 0.01);
+        let want = e.starting_gold + 10.0 * e.passive_gold_per_sec;
+        assert!((g.champion_state(Seat(0)).gold - want).abs() < 0.01);
     }
 
     #[test]
     fn xp_curve_and_cap() {
         let b = Balance::default();
-        assert_eq!(xp_to_next(&b.economy, 1), 180.0);
-        assert_eq!(xp_to_next(&b.economy, 2), 280.0);
+        let e = &b.economy;
+        assert_eq!(xp_to_next(e, 1), e.xp_base);
+        assert_eq!(xp_to_next(e, 2), e.xp_base + e.xp_step);
         let mut g = sandbox();
         assert_eq!(g.champion_state(Seat(0)).level, 1);
         assert_eq!(g.champion_state(Seat(0)).skill_points, 1);
@@ -417,7 +434,7 @@ mod tests {
             .clone();
         let max = g.champion(Seat(0)).stats.max_hp;
         g.unit_mut(id).unwrap().hp = max / 2.0;
-        grant_xp(&mut g, Seat(0), 180.0);
+        grant_xp(&mut g, Seat(0), Balance::default().economy.xp_base);
         let u = g.champion(Seat(0));
         assert_eq!(g.champion_state(Seat(0)).level, 2);
         assert_eq!(u.stats.max_hp, def.base.max_hp + def.growth.max_hp);
@@ -450,7 +467,10 @@ mod tests {
             assert!((g.champion_state(Seat(s)).xp - 39.0).abs() < 1e-3);
         }
         assert_eq!(g.champion_state(Seat(0)).log.minion_kills, 1);
-        assert_eq!(g.champion_state(Seat(0)).log.gold_earned, 21.0);
+        assert_eq!(
+            g.champion_state(Seat(0)).log.gold_earned,
+            b.minion_gold[MinionKind::Melee.index()]
+        );
         // Far-away champions and the minion's own team get nothing.
         assert_eq!(g.champion_state(Seat(5)).xp, 0.0);
         assert_eq!(g.champion_state(Seat(2)).xp, 0.0);
@@ -536,9 +556,9 @@ mod tests {
         g.advance(20);
         kill_with(&mut g, Seat(0), victim);
         g.tick();
-        assert_eq!(gold(&g, 0), 800.0);
-        assert_eq!(gold(&g, 1), 575.0);
-        assert_eq!(gold(&g, 2), 575.0);
+        assert_eq!(gold(&g, 0), kill_gold());
+        assert_eq!(gold(&g, 1), assist_gold(2.0));
+        assert_eq!(gold(&g, 2), assist_gold(2.0));
         assert_eq!(gold(&g, 3), 500.0);
         assert_eq!(gold(&g, 5), 500.0);
         let log = |s: u8| g.champion_state(Seat(s)).log.clone();
@@ -563,7 +583,7 @@ mod tests {
         run_secs(&mut g, 10.5);
         kill_with(&mut g, Seat(0), victim);
         g.tick();
-        assert_eq!(gold(&g, 0), 800.0);
+        assert_eq!(gold(&g, 0), kill_gold());
         assert_eq!(gold(&g, 1), 500.0);
     }
 
@@ -579,8 +599,8 @@ mod tests {
         g.advance(5);
         g.apply_damage(victim, 100_000.0, DamageType::True, None);
         g.tick();
-        assert_eq!(gold(&g, 1), 800.0);
-        assert_eq!(gold(&g, 0), 650.0);
+        assert_eq!(gold(&g, 1), kill_gold());
+        assert_eq!(gold(&g, 0), assist_gold(1.0));
         assert!(g.events.iter().any(|(_, e)| matches!(
             e,
             Event::ChampionKilled {
@@ -633,11 +653,11 @@ mod tests {
             .collect();
         assert_eq!(kills.len(), 2);
         assert_eq!(kills[0].0, kills[1].0);
-        assert_eq!(gold(&g, 0), 800.0);
-        assert_eq!(gold(&g, 5), 800.0);
+        assert_eq!(gold(&g, 0), kill_gold());
+        assert_eq!(gold(&g, 5), kill_gold());
     }
 
-    /// Seats `a` and `b` (opposite teams) at 1 HP and 179 / 0 xp trade killing blows.
+    /// Seats `a` and `b` (opposite teams) at 1 HP and `a_xp` / 0 xp trade killing blows.
     fn mutual_kill_with_xp(a: u8, b: u8, a_xp: f32) -> Game {
         let mut g = sandbox();
         let p = open_point(0);
@@ -667,7 +687,7 @@ mod tests {
         let kill_xp = champion_kill_xp(&b, 1);
         // The 1-xp-short champion is the lower seat in one game and the higher in the other.
         for (short, other) in [(0, 5), (5, 0)] {
-            let g = mutual_kill_with_xp(short, other, 179.0);
+            let g = mutual_kill_with_xp(short, other, b.xp_base - 1.0);
             let death_tick = g
                 .events
                 .iter()
@@ -692,7 +712,7 @@ mod tests {
             assert_eq!(g.champion_state(Seat(other)).xp, kill_xp);
             assert_eq!(g.champion_state(Seat(other)).level, 1);
             assert_eq!(g.champion_state(Seat(short)).level, 2);
-            assert_eq!(g.champion_state(Seat(short)).xp, 179.0 + kill_xp - 180.0);
+            assert_eq!(g.champion_state(Seat(short)).xp, kill_xp - 1.0);
         }
     }
 
@@ -721,8 +741,8 @@ mod tests {
             let log = |s: u8| g.champion_state(Seat(s)).log.clone();
             assert_eq!(log(killer).kills, 1, "{victim} {hitters:?}");
             assert_eq!(log(assister).assists, 1, "{victim} {hitters:?}");
-            assert_eq!(gold(&g, killer), 800.0);
-            assert_eq!(gold(&g, assister), 650.0);
+            assert_eq!(gold(&g, killer), kill_gold());
+            assert_eq!(gold(&g, assister), assist_gold(1.0));
         }
     }
 
@@ -734,7 +754,7 @@ mod tests {
         u.base.max_mana = 0.0;
         u.stats.max_mana = 0.0;
         u.mana = 0.0;
-        grant_xp(&mut g, Seat(0), 180.0);
+        grant_xp(&mut g, Seat(0), Balance::default().economy.xp_base);
         let u = g.champion(Seat(0));
         assert_eq!(g.champion_state(Seat(0)).level, 2);
         assert!(u.hp.is_finite() && u.mana.is_finite());

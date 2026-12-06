@@ -33,8 +33,9 @@ use crate::unit::StatusKind;
 use std::sync::Arc;
 
 /// Below a fraction of max HP drawn from this range a bot goes home; each bot draws
-/// its own, again after every recall.
-const HOME_HP: (f32, f32) = (0.25, 0.4);
+/// its own, again after every recall. Leaving early keeps fights from turning into
+/// quick finishes of champions that stayed too long.
+const HOME_HP: (f32, f32) = (0.4, 0.55);
 /// A bot recalls to shop once it can pay for its next item and holds at least this
 /// much gold, plus up to `RICH_JITTER` drawn after every recall.
 const RICH_GOLD: f32 = 700.0;
@@ -96,7 +97,7 @@ const CALL_PIT_RADIUS: f32 = 1000.0;
 const CALL_SECS: f32 = 45.0;
 const CALLED: [usize; 2] = [3, 4];
 const GATHER_RADIUS: f32 = 1000.0;
-const JOIN_HP: f32 = 0.5;
+const JOIN_HP: f32 = 0.65;
 
 /// What one seat's bot remembers between decisions.
 pub struct ScriptedBot {
@@ -532,6 +533,14 @@ impl Ctx<'_> {
         self.enemies().any(|e| e.pos.distance(p) <= r)
     }
 
+    /// Whether the team plays together in mid lane, the shortest way to the enemy core:
+    /// while it holds the Titan blessing, laners and the jungler push mid and the support
+    /// follows its bot laner there. Alone in their lanes, or grouped without the
+    /// blessing, evenly matched teams never break a base.
+    fn grouped(&self) -> bool {
+        self.obs.score.titan_blessing_secs.is_some()
+    }
+
     fn objective_alive(&self, o: Objective) -> bool {
         self.obs
             .objectives
@@ -632,49 +641,50 @@ fn due(seat: Seat, tick: Tick, every: u32) -> bool {
     tick % every == offset
 }
 
-/// Each champion's items, in the order bought; together they fill the inventory.
+/// Each champion's items, in the order bought; together they fill the inventory. One
+/// cheap starter, then the first big item, so it lands in the spec's 9 to 13 minutes.
 fn build(kind: ChampionKind) -> &'static [ItemId] {
     use ItemId::*;
     match kind {
         ChampionKind::Gravel => &[
-            IronBlade,
-            Boots,
             VitalityGem,
             Warcleaver,
+            Boots,
+            PaddedVest,
             BastionPlate,
             NullMantle,
         ],
         ChampionKind::Thorn => &[
-            IronBlade,
+            VitalityGem,
+            Warcleaver,
             Boots,
             PaddedVest,
-            Warcleaver,
-            Stormbow,
             BastionPlate,
+            Stormbow,
         ],
         ChampionKind::Vesper => &[
-            ApprenticeTome,
-            Boots,
-            ManaCrystal,
+            VitalityGem,
             ArchmageStaff,
-            FocusOrb,
+            Boots,
+            WovenCloak,
             NullMantle,
+            FocusOrb,
         ],
         ChampionKind::Quill => &[
-            IronBlade,
-            Boots,
-            QuickDagger,
+            VitalityGem,
             Stormbow,
-            Warcleaver,
+            Boots,
+            PaddedVest,
             NullMantle,
+            Warcleaver,
         ],
         ChampionKind::Mender => &[
-            ManaCrystal,
-            Boots,
             VitalityGem,
             SpiritCharm,
-            FocusOrb,
+            Boots,
+            WovenCloak,
             BastionPlate,
+            FocusOrb,
         ],
     }
 }
@@ -930,8 +940,8 @@ mod tests {
 
     /// Bots decide every half second, the default `moba run` (Task 16) will use.
     const EVERY: u32 = 10;
-    /// The recorded match runs well past Titan's first spawn at 20:00: junglers call
-    /// it from level 11, about 25 minutes in.
+    /// The recorded match runs well past Titan's first spawn at 20:00, which junglers
+    /// call once they reach level 11.
     const RECORD_SECS: u32 = 1800;
     /// The early game most checks cover.
     const FIFTEEN_MIN: usize = 900;
@@ -956,7 +966,7 @@ mod tests {
         /// first tick one of its champions held `TakeObjective(Titan)`.
         titan_called: [Option<Tick>; 2],
         titan_taken: [Option<Tick>; 2],
-        /// Commands issued and rejected in the first 15 minutes.
+        /// Commands issued and rejected over the whole recording.
         issued: [u32; 10],
         rejects: Vec<(Tick, Seat, Command, Reject)>,
     }
@@ -974,7 +984,6 @@ mod tests {
         let mut samples = Vec::new();
         let mut first_clear_secs = [None; 2];
         let mut titan_taken = [None; 2];
-        let mut early = None;
         loop {
             for seat in Seat::ALL {
                 let taking = game.champion_state(seat).order
@@ -1005,9 +1014,6 @@ mod tests {
                         *first = Some(s);
                     }
                 }
-                if s == FIFTEEN_MIN {
-                    early = Some((seats.issued, seats.rejects.clone()));
-                }
                 if s as u32 == secs_to_play {
                     break;
                 }
@@ -1024,14 +1030,13 @@ mod tests {
                 *first = Some(p.tick);
             }
         }
-        let (issued, rejects) = early.expect("the recording covers 15 minutes");
         Recording {
             samples,
             first_clear_secs,
             titan_called,
             titan_taken,
-            issued,
-            rejects,
+            issued: seats.issued,
+            rejects: seats.rejects,
         }
     }
 
@@ -1125,15 +1130,15 @@ mod tests {
             let me = r.samples[600][seat.0 as usize];
             let owned = |id: ItemId| me.items.iter().flatten().any(|s| s.id == id);
             let build = build(ChampionKind::for_role(seat.role()));
-            assert!(
-                owned(build[0]) && owned(build[1]),
-                "{seat:?}: {:?}",
-                me.items
-            );
+            assert!(owned(build[0]), "{seat:?}: {:?}", me.items);
             // Not sitting on gold: never far beyond the price of the next item.
             let next = build.iter().find(|&&id| !owned(id)).unwrap();
             let limit = b.item(*next).cost + 800.0;
             assert!(me.gold < limit, "{seat:?}: {} gold, next {next:?}", me.gold);
+            // The first big item follows the starter by 15 minutes.
+            let later = r.samples[FIFTEEN_MIN][seat.0 as usize];
+            let has = later.items.iter().flatten().any(|s| s.id == build[1]);
+            assert!(has, "{seat:?} at 15 min: {:?}", later.items);
         }
     }
 
@@ -1222,6 +1227,42 @@ mod tests {
             for seat in fighters {
                 let order = &g.champion_state(seat).order;
                 assert_eq!(*order, take, "{seat:?} at tick {}", g.tick);
+            }
+        }
+    }
+
+    /// While Blue holds the Titan blessing its laners, jungler, and support (whose bot
+    /// laner is still in the fountain) push mid lane; Red, without it, keeps to its own
+    /// lanes and its support farms bot.
+    #[test]
+    fn blessed_team_pushes_mid_together() {
+        let mut g = crate::testkit::sandbox();
+        let expires_at = g.tick + secs(g.balance().jungle.titan_blessing_secs);
+        for seat in Seat::ALL.into_iter().filter(|s| s.team() == Team::Blue) {
+            let id = g.champion_id(seat);
+            g.unit_mut(id).unwrap().statuses.push(crate::unit::Status {
+                kind: StatusKind::TitanBlessing(crate::stats::StatMods::default()),
+                expires_at,
+                source: None,
+            });
+        }
+        let mut seats = BotSeats::new(&g, 1);
+        seats.decide(&mut g);
+        for seat in Seat::ALL {
+            let order = &g.champion_state(seat).order;
+            let blessed = seat.team() == Team::Blue;
+            match (seat.role(), laner::lane(seat.role())) {
+                (Role::Support, _) if !blessed => {
+                    assert_eq!(*order, StandingOrder::Farm(Lane::Bot), "{seat:?}");
+                }
+                _ if blessed => {
+                    assert_eq!(*order, StandingOrder::Push(Lane::Mid), "{seat:?}");
+                }
+                (_, Some(lane)) => assert_eq!(*order, StandingOrder::Push(lane), "{seat:?}"),
+                (_, None) => assert!(
+                    !matches!(order, StandingOrder::Push(_)),
+                    "{seat:?}: {order:?}"
+                ),
             }
         }
     }

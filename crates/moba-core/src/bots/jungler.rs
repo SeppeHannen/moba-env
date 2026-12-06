@@ -1,13 +1,15 @@
 //! The jungler (spec section 9): clears its camps on a route, calls the team to the
 //! epic objectives and takes them with allies near, and ganks a lane when an enemy is
-//! low or overextended (see `gankable`, which the shared fight logic consults).
+//! low or overextended (see `gankable`, which the shared fight logic consults). Once
+//! the team groups (see `Ctx::grouped`) it pushes mid lane with the others instead of
+//! clearing camps.
 
 use super::{CALL_SECS, Ctx, FIGHT_RADIUS, LOW_MANA, Plan, ScriptedBot};
 use crate::abilities::{AbilityEffect, Targeting, smite_damage};
 use crate::map::{CampId, CampKind, Objective};
 use crate::observe::{EnemyChampionView, UnitView, UnitViewKind};
 use crate::orders::{Action, CastTarget, PingKind, StandingOrder};
-use crate::types::Slot;
+use crate::types::{Lane, Slot};
 use crate::unit::MonsterKind;
 
 /// Goes after enemy champions this close (centre to centre) when `gankable`.
@@ -82,10 +84,14 @@ pub(super) fn remember(bot: &mut ScriptedBot, cx: &Ctx) {
     }
 }
 
-/// Calls an objective when ready for it, then clears camps: the targeted camp once
-/// it is up, otherwise waiting at it.
+/// Calls an objective when ready for it, then pushes mid lane with the grouped team,
+/// or clears camps: the targeted camp once it is up, otherwise waiting at it.
 pub(super) fn routine(bot: &mut ScriptedBot, cx: &Ctx, plan: &mut Plan) {
     call(bot, cx, plan);
+    if cx.grouped() {
+        plan.order = Some(StandingOrder::Push(Lane::Mid));
+        return;
+    }
     let camp = target(bot, cx);
     let i = usize::from(camp.0);
     if bot.jungle.ready_at[i] <= cx.now {

@@ -157,10 +157,10 @@ impl Default for EconomyBalance {
     fn default() -> EconomyBalance {
         EconomyBalance {
             starting_gold: 500.0,
-            passive_gold_per_sec: 2.0,
+            passive_gold_per_sec: 2.75,
             passive_gold_start_secs: 60.0,
-            minion_gold: [21.0, 14.0, 60.0, 60.0],
-            kill_gold: 300.0,
+            minion_gold: [26.0, 18.0, 75.0, 75.0],
+            kill_gold: 500.0,
             assist_pool: 150.0,
             assist_window_secs: 10.0,
             tower_gold_each: 150.0,
@@ -168,8 +168,8 @@ impl Default for EconomyBalance {
             minion_xp: [60.0, 30.0, 90.0, 90.0],
             xp_share_radius: 1400.0,
             xp_share_factor: 0.65,
-            xp_base: 180.0,
-            xp_step: 100.0,
+            xp_base: 340.0,
+            xp_step: 60.0,
             kill_xp_base: 140.0,
             kill_xp_per_level: 30.0,
             respawn_base_secs: 4.0,
@@ -564,18 +564,18 @@ fn default_items() -> [ItemDef; 17] {
             300.0,
             1,
             Stats {
-                armor: 18.0,
+                armor: 72.0,
                 ..flat()
             },
             none,
         ),
-        item("Woven Cloak", 400.0, 1, Stats { mr: 20.0, ..flat() }, none),
+        item("Woven Cloak", 400.0, 1, Stats { mr: 80.0, ..flat() }, none),
         item(
             "Vitality Gem",
             400.0,
             1,
             Stats {
-                max_hp: 150.0,
+                max_hp: 600.0,
                 ..flat()
             },
             none,
@@ -649,8 +649,8 @@ fn default_items() -> [ItemDef; 17] {
             2800.0,
             1,
             Stats {
-                max_hp: 400.0,
-                armor: 45.0,
+                max_hp: 1600.0,
+                armor: 180.0,
                 ..flat()
             },
             none,
@@ -660,8 +660,8 @@ fn default_items() -> [ItemDef; 17] {
             2800.0,
             1,
             Stats {
-                max_hp: 350.0,
-                mr: 50.0,
+                max_hp: 1400.0,
+                mr: 200.0,
                 ..flat()
             },
             none,
@@ -671,7 +671,7 @@ fn default_items() -> [ItemDef; 17] {
             2000.0,
             1,
             Stats {
-                max_hp: 250.0,
+                max_hp: 1000.0,
                 ability_haste: 20.0,
                 mana_regen: 3.0,
                 ..flat()
@@ -704,10 +704,10 @@ impl Default for Balance {
                 max_attack_speed: 2.5,
             },
             structures: StructureBalance {
-                tower: tower_stats(3500.0),
-                core_tower: tower_stats(3000.0),
-                barracks: hp_only(3000.0),
-                core: hp_only(5000.0),
+                tower: tower_stats(2750.0),
+                core_tower: tower_stats(2000.0),
+                barracks: hp_only(2000.0),
+                core: hp_only(3200.0),
                 tower_projectile_speed: 1200.0,
                 tower_minion_damage_frac: [0.45, 0.45, 0.14, 0.07],
                 tower_champion_damage: 160.0,
@@ -784,13 +784,13 @@ fn default_champions() -> [ChampionDef; 5] {
                 ..Stats::default()
             },
             Stats {
-                max_hp: 100.0,
+                max_hp: 200.0,
                 hp_regen: 0.1,
                 max_mana: 40.0,
                 mana_regen: 0.08,
                 ad: 3.5,
-                armor: 4.2,
-                mr: 1.3,
+                armor: 2.1,
+                mr: 2.6,
                 attack_speed: 0.015,
                 ..Stats::default()
             },
@@ -812,13 +812,13 @@ fn default_champions() -> [ChampionDef; 5] {
                 ..Stats::default()
             },
             Stats {
-                max_hp: 95.0,
+                max_hp: 190.0,
                 hp_regen: 0.1,
                 max_mana: 38.0,
                 mana_regen: 0.08,
                 ad: 3.5,
-                armor: 4.0,
-                mr: 1.3,
+                armor: 8.0,
+                mr: 2.6,
                 attack_speed: 0.016,
                 ..Stats::default()
             },
@@ -840,13 +840,13 @@ fn default_champions() -> [ChampionDef; 5] {
                 ..Stats::default()
             },
             Stats {
-                max_hp: 85.0,
+                max_hp: 170.0,
                 hp_regen: 0.1,
                 max_mana: 30.0,
                 mana_regen: 0.08,
                 ad: 2.8,
-                armor: 3.8,
-                mr: 1.0,
+                armor: 7.6,
+                mr: 2.0,
                 attack_speed: 0.01,
                 ..Stats::default()
             },
@@ -868,13 +868,13 @@ fn default_champions() -> [ChampionDef; 5] {
                 ..Stats::default()
             },
             Stats {
-                max_hp: 88.0,
+                max_hp: 176.0,
                 hp_regen: 0.1,
                 max_mana: 35.0,
                 mana_regen: 0.08,
                 ad: 3.0,
-                armor: 3.7,
-                mr: 1.0,
+                armor: 7.4,
+                mr: 2.0,
                 attack_speed: 0.02,
                 ..Stats::default()
             },
@@ -900,10 +900,10 @@ fn default_champions() -> [ChampionDef; 5] {
                 hp_regen: 0.1,
                 max_mana: 40.0,
                 mana_regen: 0.08,
-                ad: 2.5,
-                armor: 3.8,
-                mr: 1.0,
-                attack_speed: 0.01,
+                ad: 10.0,
+                armor: 7.6,
+                mr: 2.0,
+                attack_speed: 0.03,
                 ..Stats::default()
             },
             mender_abilities(),
@@ -922,8 +922,8 @@ fn vesper_abilities() -> [AbilityDef; 4] {
             cooldown: [6.0, 5.5, 5.0, 4.5, 4.0],
             mana: [50.0, 55.0, 60.0, 65.0, 70.0],
             effect: AbilityEffect::ArcBolt(ArcBolt {
-                damage: [80.0, 115.0, 150.0, 185.0, 220.0],
-                ap_ratio: 0.6,
+                damage: [190.0, 275.0, 355.0, 380.0, 405.0],
+                ap_ratio: 0.18,
                 speed: 1600.0,
                 width: 70.0,
             }),
@@ -935,8 +935,8 @@ fn vesper_abilities() -> [AbilityDef; 4] {
             cooldown: [14.0, 13.0, 12.0, 11.0, 10.0],
             mana: [70.0, 75.0, 80.0, 85.0, 90.0],
             effect: AbilityEffect::GravityWell(GravityWell {
-                damage: [70.0, 110.0, 150.0, 190.0, 230.0],
-                ap_ratio: 0.5,
+                damage: [165.0, 260.0, 355.0, 385.0, 415.0],
+                ap_ratio: 0.15,
                 radius: 225.0,
                 delay_secs: 0.75,
                 stun_secs: 1.0,
@@ -957,8 +957,8 @@ fn vesper_abilities() -> [AbilityDef; 4] {
             cooldown: [100.0, 85.0, 70.0, 0.0, 0.0],
             mana: [100.0, 100.0, 100.0, 0.0, 0.0],
             effect: AbilityEffect::Starfall(Starfall {
-                damage: [300.0, 450.0, 600.0],
-                ap_ratio: 0.9,
+                damage: [355.0, 410.0, 465.0],
+                ap_ratio: 0.27,
                 radius: 350.0,
                 duration_secs: 2.0,
                 pulses: 4,
@@ -978,8 +978,8 @@ fn gravel_abilities() -> [AbilityDef; 4] {
             cooldown: [8.0, 7.5, 7.0, 6.5, 6.0],
             mana: [30.0; 5],
             effect: AbilityEffect::ShatterStrike(ShatterStrike {
-                bonus: [30.0, 55.0, 80.0, 105.0, 130.0],
-                ad_ratio: 0.3,
+                bonus: [190.0, 345.0, 505.0, 550.0, 595.0],
+                ad_ratio: 0.09,
                 slow: 0.3,
                 slow_secs: 1.5,
                 window_secs: 4.0,
@@ -992,9 +992,9 @@ fn gravel_abilities() -> [AbilityDef; 4] {
             cooldown: [16.0, 15.0, 14.0, 13.0, 12.0],
             mana: [60.0, 65.0, 70.0, 75.0, 80.0],
             effect: AbilityEffect::StoneSkin(StoneSkin {
-                shield: [70.0, 105.0, 140.0, 175.0, 210.0],
-                hp_ratio: 0.06,
-                armor: [20.0, 25.0, 30.0, 35.0, 40.0],
+                shield: [35.0, 55.0, 70.0, 90.0, 105.0],
+                hp_ratio: 0.03,
+                armor: [10.0, 12.5, 15.0, 17.5, 20.0],
                 duration_secs: 3.0,
             }),
         },
@@ -1005,8 +1005,8 @@ fn gravel_abilities() -> [AbilityDef; 4] {
             cooldown: [14.0, 13.0, 12.0, 11.0, 10.0],
             mana: [50.0, 55.0, 60.0, 65.0, 70.0],
             effect: AbilityEffect::Charge(Charge {
-                damage: [60.0, 95.0, 130.0, 165.0, 200.0],
-                ad_ratio: 0.5,
+                damage: [375.0, 595.0, 815.0, 885.0, 950.0],
+                ad_ratio: 0.15,
                 speed: 1200.0,
                 stun_secs: 0.75,
             }),
@@ -1018,8 +1018,8 @@ fn gravel_abilities() -> [AbilityDef; 4] {
             cooldown: [110.0, 95.0, 80.0, 0.0, 0.0],
             mana: [100.0, 100.0, 100.0, 0.0, 0.0],
             effect: AbilityEffect::Landslide(Landslide {
-                damage: [200.0, 325.0, 450.0],
-                ad_ratio: 0.6,
+                damage: [630.0, 745.0, 865.0],
+                ad_ratio: 0.18,
                 radius: 350.0,
                 delay_secs: 0.5,
                 stun_secs: 1.0,
@@ -1040,8 +1040,8 @@ fn thorn_abilities() -> [AbilityDef; 4] {
             cooldown: [10.0, 9.0, 8.0, 7.0, 6.0],
             mana: [40.0; 5],
             effect: AbilityEffect::Lunge(Lunge {
-                damage: [60.0, 90.0, 120.0, 150.0, 180.0],
-                ad_ratio: 0.6,
+                damage: [270.0, 410.0, 545.0, 585.0, 625.0],
+                ad_ratio: 0.18,
                 speed: 1500.0,
             }),
         },
@@ -1052,8 +1052,8 @@ fn thorn_abilities() -> [AbilityDef; 4] {
             cooldown: [9.0, 8.5, 8.0, 7.5, 7.0],
             mana: [45.0, 50.0, 55.0, 60.0, 65.0],
             effect: AbilityEffect::Bramble(Bramble {
-                damage: [50.0, 80.0, 110.0, 140.0, 170.0],
-                ad_ratio: 0.4,
+                damage: [225.0, 365.0, 500.0, 540.0, 580.0],
+                ad_ratio: 0.12,
                 radius: 300.0,
                 heal: [8.0, 11.0, 14.0, 17.0, 20.0],
                 heal_champion_or_monster: [25.0, 35.0, 45.0, 55.0, 65.0],
@@ -1066,8 +1066,8 @@ fn thorn_abilities() -> [AbilityDef; 4] {
             cooldown: [12.0, 11.0, 10.0, 9.0, 8.0],
             mana: [40.0; 5],
             effect: AbilityEffect::Hamstring(Hamstring {
-                damage: [50.0, 75.0, 100.0, 125.0, 150.0],
-                ad_ratio: 0.5,
+                damage: [225.0, 340.0, 455.0, 490.0, 520.0],
+                ad_ratio: 0.15,
                 slow: 0.4,
                 slow_secs: 2.0,
             }),
@@ -1079,8 +1079,8 @@ fn thorn_abilities() -> [AbilityDef; 4] {
             cooldown: [100.0, 85.0, 70.0, 0.0, 0.0],
             mana: [100.0, 100.0, 100.0, 0.0, 0.0],
             effect: AbilityEffect::Hunt(Hunt {
-                damage: [150.0, 250.0, 350.0],
-                ad_ratio: 0.75,
+                damage: [340.0, 410.0, 475.0],
+                ad_ratio: 0.225,
                 missing_hp_ratio: [0.2, 0.25, 0.3],
                 speed: 2000.0,
             }),
@@ -1099,8 +1099,8 @@ fn quill_abilities() -> [AbilityDef; 4] {
             cooldown: [8.0, 7.5, 7.0, 6.5, 6.0],
             mana: [50.0, 55.0, 60.0, 65.0, 70.0],
             effect: AbilityEffect::Volley(Volley {
-                damage: [50.0, 80.0, 110.0, 140.0, 170.0],
-                ad_ratio: 0.7,
+                damage: [245.0, 390.0, 535.0, 580.0, 625.0],
+                ad_ratio: 0.21,
                 length: 600.0,
                 width: 250.0,
             }),
@@ -1134,8 +1134,8 @@ fn quill_abilities() -> [AbilityDef; 4] {
             cooldown: [120.0, 100.0, 80.0, 0.0, 0.0],
             mana: [100.0, 100.0, 100.0, 0.0, 0.0],
             effect: AbilityEffect::Longshot(Longshot {
-                damage: [250.0, 400.0, 550.0],
-                ad_ratio: 1.0,
+                damage: [610.0, 720.0, 830.0],
+                ad_ratio: 0.3,
                 speed: 2000.0,
                 width: 120.0,
             }),
@@ -1151,11 +1151,11 @@ fn mender_abilities() -> [AbilityDef; 4] {
             name: "Bind",
             targeting: Targeting::Point,
             range: 900.0,
-            cooldown: [12.0, 11.0, 10.0, 9.0, 8.0],
+            cooldown: [7.2, 6.6, 6.0, 5.4, 4.8],
             mana: [60.0, 65.0, 70.0, 75.0, 80.0],
             effect: AbilityEffect::Bind(Bind {
-                damage: [70.0, 110.0, 150.0, 190.0, 230.0],
-                ap_ratio: 0.5,
+                damage: [455.0, 715.0, 970.0, 1050.0, 1130.0],
+                ap_ratio: 0.15,
                 speed: 1200.0,
                 width: 70.0,
                 root_secs: 1.5,
@@ -1168,7 +1168,7 @@ fn mender_abilities() -> [AbilityDef; 4] {
             cooldown: [10.0, 9.5, 9.0, 8.5, 8.0],
             mana: [60.0, 70.0, 80.0, 90.0, 100.0],
             effect: AbilityEffect::Mend(Mend {
-                heal: [70.0, 95.0, 120.0, 145.0, 170.0],
+                heal: [18.0, 24.0, 30.0, 36.0, 42.0],
                 ap_ratio: 0.4,
             }),
         },
@@ -1192,7 +1192,7 @@ fn mender_abilities() -> [AbilityDef; 4] {
             cooldown: [120.0, 105.0, 90.0, 0.0, 0.0],
             mana: [100.0, 100.0, 100.0, 0.0, 0.0],
             effect: AbilityEffect::Sanctuary(Sanctuary {
-                heal: [150.0, 250.0, 350.0],
+                heal: [45.0, 75.0, 105.0],
                 ap_ratio: 0.5,
                 radius: 400.0,
                 duration_secs: 3.0,
