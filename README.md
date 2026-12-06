@@ -40,14 +40,14 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
 Some tests play many full matches or measure speed, so they are ignored by default and meant for release builds.
-The correctness ones, which CI runs too, check that 80 bot games hit every pacing target and that every level 6 mirror duel lands in its target range:
+The correctness ones, which CI runs too, check that 400 bot games (seeds 1 to 400) hit every pacing target and that every level 6 mirror duel lands in its target range:
 
 ```sh
 cargo test --release -- --ignored --skip bench_
 ```
 
 The timing ones, named `bench_`, check that one full match simulates in under 2 seconds and that the hot paths (pathfinding, vision, the controller) stay fast.
-Run them apart from everything else and one at a time, since the 80-game test uses every core and would slow them down:
+Run them apart from everything else and one at a time, since the 400-game test uses every core and would slow them down:
 
 ```sh
 cargo test --release -- --ignored bench_ --test-threads 1
@@ -86,28 +86,28 @@ Plays one match per seed in parallel, prints every metric against its spec secti
 The duel rows come from a sandbox mirror duel at level 6 with no items.
 
 ```
-$ moba stats --games 80
-80 bot games (seeds 1 to 80), bots deciding every 10 ticks, balance version 5
+$ moba stats --games 400
+400 bot games (seeds 1 to 400), bots deciding every 10 ticks, balance version 5
 
 metric                                           value  target        status
-game length (median)                          29.4 min  25 to 35 min  ok
-games ending by core destruction                 97.5%  80 to 100%    ok
-Blue win rate                                    41.2%  40 to 60%     ok
+game length (median)                          29.2 min  25 to 35 min  ok
+games ending by core destruction                 96.5%  80 to 100%    ok
+Blue win rate                                    50.0%  40 to 60%     ok
 laner level at 6 min (median)                      6.0  5 to 7        ok
 laner level at 16 min (median)                    12.0  10 to 12      ok
 laner level at 35 min (median)                    17.0  17 to 19      ok
-laner gold per minute (median)                   318.4  300 to 400    ok
-jungle gold per minute (median)                  325.4  280 to 360    ok
-support gold per minute (median)                 264.1  200 to 280    ok
+laner gold per minute (median)                   317.8  300 to 400    ok
+jungle gold per minute (median)                  324.9  280 to 360    ok
+support gold per minute (median)                 264.9  200 to 280    ok
 first item costing 2,500 or more (median)     11.9 min  9 to 13 min   ok
 mirror duel time-to-kill at level 6 (Gravel)     9.9 s  6 to 12 s     ok
 mirror duel time-to-kill at level 6 (Thorn)     11.1 s  6 to 12 s     ok
 mirror duel time-to-kill at level 6 (Vesper)    11.4 s  6 to 12 s     ok
 mirror duel time-to-kill at level 6 (Quill)     11.2 s  6 to 12 s     ok
 mirror duel time-to-kill at level 6 (Mender)    10.9 s  6 to 12 s     ok
-time-to-kill of champion kills (median)          7.4 s  6 to 15 s     ok
+time-to-kill of champion kills (median)          7.2 s  6 to 15 s     ok
 first outer tower destroyed (median)          15.0 min  10 to 16 min  ok
-gold leader at 15 min loses                      35.0%  15 to 35%     ok
+gold leader at 15 min loses                      31.5%  15 to 35%     ok
 
 every target met
 ```
@@ -132,7 +132,7 @@ minion gold (caster)               16.000      16.000
 ...
 ```
 
-Use at least 40 games per evaluation for real tuning, and check the result on 80; 4 games are too few to trust.
+Use at least 40 games per evaluation for real tuning, and check the result on 400; 4 games are too few to trust.
 
 ### `bench`: simulation speed
 
@@ -184,7 +184,7 @@ Spec section 6 has the full rules; this is the outline.
 The spec (section 6.13) sets pacing targets instead of picking numbers one at a time: game length, levels and gold over time, time to the first big item, duel and in-game time-to-kill, first tower, and how often the early gold leader loses.
 Balance changes follow a loop.
 
-1. Measure: `moba stats --games 80` plays seeds 1 to 80 and prints every metric against its target; `--seed-start 81 --games 40` gives a held-out check on seeds the numbers were not tuned against.
+1. Measure: `moba stats --games 400` plays seeds 1 to 400 and prints every metric against its target; `--seed-start 401 --games 80` gives a held-out check on seeds the numbers were not tuned against.
 2. Fix behaviour first: when a miss comes from bots playing badly (for example games stalling because nobody pushes), fix the bot and add a regression test.
 3. Derive numbers on paper from the targets, then let `moba tune` search the economy, growth, and structure knobs.
 4. Edit the defaults in `crates/moba-core/src/balance.rs`, measure again, and record the round in `docs/balance-log.md`.
