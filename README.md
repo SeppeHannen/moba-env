@@ -27,6 +27,7 @@ A full 30-minute scripted game takes about 1.6 seconds single-threaded in a rele
 ## Building and testing
 
 You need Rust 1.88 or newer (the `rust-version` in `Cargo.toml`).
+`rust-toolchain.toml` pins the toolchain the checks run on (Rust 1.100.0, with rustfmt and clippy); rustup installs it on the first `cargo` call, so local checks lint exactly as CI does.
 
 ```sh
 cargo build --release
