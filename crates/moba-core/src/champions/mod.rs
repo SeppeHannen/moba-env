@@ -9,7 +9,7 @@ use crate::effects;
 use crate::game::Game;
 use crate::math::Vec2;
 use crate::stats::Stats;
-use crate::types::{Role, Team};
+use crate::types::{Role, Slot, Team};
 use crate::unit::Unit;
 use std::sync::Arc;
 
@@ -45,6 +45,20 @@ impl ChampionKind {
     pub fn index(self) -> usize {
         self as usize
     }
+}
+
+/// The ability each skill point of `kind` goes to, from level 1 to 18. Fixed data,
+/// not balance: bots level by it, and a harness may auto-level by it (spec section 7.2).
+pub fn default_level_order(kind: ChampionKind) -> [Slot; 18] {
+    use Slot::{E, Q, R, W};
+    // The basic abilities in the order they are maxed.
+    let (a, b, c) = match kind {
+        ChampionKind::Gravel => (Q, E, W),
+        ChampionKind::Thorn => (W, Q, E),
+        ChampionKind::Vesper | ChampionKind::Quill => (Q, W, E),
+        ChampionKind::Mender => (W, E, Q),
+    };
+    [a, b, c, a, a, R, a, b, a, b, R, b, b, c, c, R, c, c]
 }
 
 /// A champion's tunable definition, stored in `Balance::champions`.
@@ -171,6 +185,28 @@ mod tests {
         assert_eq!(kinds, ChampionKind::ALL);
         for (i, k) in ChampionKind::ALL.iter().enumerate() {
             assert_eq!(k.index(), i);
+        }
+    }
+
+    #[test]
+    fn default_level_orders_are_legal() {
+        for kind in ChampionKind::ALL {
+            let order = default_level_order(kind);
+            let mut ranks = [0u8; 4];
+            for (i, slot) in order.iter().enumerate() {
+                let level = i as u8 + 1;
+                ranks[slot.index()] += 1;
+                assert!(
+                    ranks[slot.index()] <= abilities::max_rank(*slot, level),
+                    "{kind:?} level {level}: {slot:?} rank {}",
+                    ranks[slot.index()]
+                );
+            }
+            assert_eq!(ranks, [5, 5, 5, 3], "{kind:?} maxes every ability");
+            // Every basic ability is learned by level 3, so a level 6 duel uses all four.
+            let mut first_three = order[..3].to_vec();
+            first_three.sort();
+            assert_eq!(first_three, [Slot::Q, Slot::W, Slot::E], "{kind:?}");
         }
     }
 

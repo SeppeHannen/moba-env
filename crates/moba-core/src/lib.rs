@@ -1,5 +1,6 @@
 pub mod abilities;
 pub mod balance;
+pub mod bots;
 pub mod champions;
 pub mod combat;
 mod controller;
