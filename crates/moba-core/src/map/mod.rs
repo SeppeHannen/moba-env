@@ -78,6 +78,10 @@ pub enum Objective {
     Titan,
 }
 
+/// Other names `MapData::landmark` answers to, each with the landmark it stands for:
+/// mid lane is named at the map center, where it crosses the river.
+pub const LANDMARK_ALIASES: [(&str, &str); 1] = [("mid lane", "map center")];
+
 /// A named point; language-model observations and orders use these names.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Landmark {
@@ -116,7 +120,12 @@ impl MapData {
         MAP.get_or_init(|| Arc::new(standard::build())).clone()
     }
 
+    /// The landmark named `name`, or the one an alias in `LANDMARK_ALIASES` stands for.
     pub fn landmark(&self, name: &str) -> Option<&Landmark> {
+        let name = LANDMARK_ALIASES
+            .iter()
+            .find(|&&(alias, _)| alias == name)
+            .map_or(name, |&(_, target)| target);
         self.landmarks.iter().find(|l| l.name == name)
     }
 
@@ -141,6 +150,18 @@ mod tests {
         let p = Vec2::new(1234.0, 567.0);
         assert_eq!(mirror(mirror(p)), p);
     }
+    /// Every lane resolves by its plain name; "mid lane" is an alias of "map center",
+    /// which is where mid is named, not a point of its own.
+    #[test]
+    fn every_lane_resolves_by_name() {
+        let m = MapData::standard();
+        for lane in ["top lane", "mid lane", "bot lane"] {
+            assert!(m.landmark(lane).is_some(), "{lane}");
+        }
+        assert_eq!(m.landmark("mid lane"), m.landmark("map center"));
+        assert!(m.landmarks.iter().all(|l| l.name != "mid lane"));
+    }
+
     #[test]
     fn nearest_landmark_without_landmarks_is_none() {
         let mut m = (*MapData::standard()).clone();
