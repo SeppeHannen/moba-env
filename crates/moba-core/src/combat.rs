@@ -399,18 +399,22 @@ fn land_hit(game: &mut Game, hit: &Hit) {
 /// What `amount` of `kind` damage from `source` comes to on `target` before shields:
 /// scaled by the source's `damage_dealt_pct` and the target's `damage_taken_pct`
 /// (epic objective bonuses included, see `jungle::objective_mods`), then mitigated
-/// by armor or magic resist.
+/// by armor or magic resist. `seen_by` is `None` for the damage itself, and the
+/// estimating team for a standing-order estimate, which counts objective auras only
+/// from champions that team sees.
 pub(crate) fn damage_after_mods(
     game: &Game,
+    seen_by: Option<Team>,
     source: Option<&Unit>,
     target: &Unit,
     amount: f32,
     kind: DamageType,
 ) -> f32 {
     let dealt_pct = source.map_or(0.0, |s| {
-        (s.mods() + jungle::objective_mods(game, s)).damage_dealt_pct
+        (s.mods() + jungle::objective_mods(game, s, seen_by)).damage_dealt_pct
     });
-    let taken_pct = (target.mods() + jungle::objective_mods(game, target)).damage_taken_pct;
+    let taken_pct =
+        (target.mods() + jungle::objective_mods(game, target, seen_by)).damage_taken_pct;
     let scaled = amount.max(0.0) * (1.0 + dealt_pct).max(0.0) * (1.0 + taken_pct).max(0.0);
     mitigate(scaled, kind, target.stats.armor, target.stats.mr)
 }
@@ -459,7 +463,7 @@ impl Game {
             return 0.0;
         }
         let src = source.and_then(|s| self.unit(s));
-        let damage = damage_after_mods(self, src, t, amount, kind);
+        let damage = damage_after_mods(self, None, src, t, amount, kind);
         // The source champion's seat when an enemy champion is hit.
         let champion_hit = src
             .filter(|s| t.champion().is_some() && s.team != t.team)

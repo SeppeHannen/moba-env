@@ -316,8 +316,10 @@ fn schedule_respawn(game: &mut Game, m: &MonsterState) {
 
 /// Damage modifiers the epic objectives give `u`: Ember stacks on every champion of
 /// the team holding them, and the Titan blessing's boost to allied minions in range
-/// (edge to edge) of a living blessed champion.
-pub(crate) fn objective_mods(game: &Game, u: &Unit) -> StatMods {
+/// (edge to edge) of a living blessed champion. With `seen_by`, the modifiers as that
+/// team can tell them: a blessed champion counts only while the team sees it, so a
+/// standing-order estimate never reads where a hidden champion stands.
+pub(crate) fn objective_mods(game: &Game, u: &Unit, seen_by: Option<Team>) -> StatMods {
     let b = &game.balance().jungle;
     let Some(team) = u.team else {
         return StatMods::default();
@@ -328,7 +330,9 @@ pub(crate) fn objective_mods(game: &Game, u: &Unit) -> StatMods {
                 * b.ember_damage_per_stack,
             ..StatMods::default()
         },
-        UnitKind::Minion(_) if blessed_champion_near(game, team, u, b.titan_aura_range) => {
+        UnitKind::Minion(_)
+            if blessed_champion_near(game, team, u, b.titan_aura_range, seen_by) =>
+        {
             StatMods {
                 damage_dealt_pct: b.titan_minion_damage_dealt_pct,
                 damage_taken_pct: b.titan_minion_damage_taken_pct,
@@ -339,11 +343,18 @@ pub(crate) fn objective_mods(game: &Game, u: &Unit) -> StatMods {
     }
 }
 
-fn blessed_champion_near(game: &Game, team: Team, u: &Unit, range: f32) -> bool {
+fn blessed_champion_near(
+    game: &Game,
+    team: Team,
+    u: &Unit,
+    range: f32,
+    seen_by: Option<Team>,
+) -> bool {
     Seat::ALL
         .into_iter()
         .filter(|s| s.team() == team)
         .map(|s| game.champion(s))
+        .filter(|c| seen_by.is_none_or(|t| c.visible_to[t.index()]))
         .any(|c| c.can_act() && is_blessed(c) && c.in_range(u, range))
 }
 
@@ -915,6 +926,33 @@ mod tests {
         kill(&mut g, red_thorn, THORN);
         g.tick();
         assert_close(hit(&mut g, near, enemy), 100.0);
+    }
+
+    /// The aura as a team can tell it (for standing-order estimates) counts a blessed
+    /// champion only while that team sees it; the damage itself always counts it.
+    #[test]
+    fn titan_aura_as_seen_counts_only_seen_champions() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        let blessing = Status {
+            kind: StatusKind::TitanBlessing(StatMods::default()),
+            expires_at: secs(60.0),
+            source: None,
+        };
+        let id = g.champion_id(RED_THORN);
+        g.unit_mut(id).unwrap().statuses.push(blessing);
+        place(&mut g, RED_THORN, p);
+        let m = spawn_dummy(&mut g, Some(Team::Red), p + Vec2::new(300.0, 0.0), 100.0);
+        let taken =
+            |g: &Game, seen_by| objective_mods(g, g.unit(m).unwrap(), seen_by).damage_taken_pct;
+        let full = g.balance().jungle.titan_minion_damage_taken_pct;
+        assert!(!crate::vision::is_visible(&g, Team::Blue, id));
+        assert_eq!(taken(&g, None), full);
+        assert_eq!(taken(&g, Some(Team::Red)), full);
+        assert_eq!(taken(&g, Some(Team::Blue)), 0.0, "hidden from Blue");
+        place(&mut g, THORN, p + Vec2::new(0.0, 300.0));
+        assert!(crate::vision::is_visible(&g, Team::Blue, id));
+        assert_eq!(taken(&g, Some(Team::Blue)), full, "seen by Blue");
     }
 
     #[test]

@@ -623,6 +623,7 @@ impl Front {
             let frac = balance.structures.tower_minion_damage_frac[state.kind.index()];
             damage_after_mods(
                 game,
+                Some(team),
                 Some(t),
                 m,
                 frac * m.stats.max_hp,
@@ -797,6 +798,7 @@ fn last_hit(game: &Game, i: usize, allows: impl Fn(Vec2) -> bool) -> Option<(Uni
                 hp: m.hp,
                 damage: damage_after_mods(
                     game,
+                    Some(team),
                     Some(me),
                     m,
                     basic_attack_damage(me),
@@ -812,7 +814,7 @@ fn last_hit(game: &Game, i: usize, allows: impl Fn(Vec2) -> bool) -> Option<(Uni
         return None;
     }
     targets.sort_by_key(|t| t.id);
-    let events = incoming(game, &targets, horizon);
+    let events = incoming(game, team, &targets, horizon);
     let mut best: Option<(Tick, Tick, UnitId)> = None;
     for (k, t) in targets.iter().enumerate() {
         // Hits landing on the same tick as the champion's may land before or after
@@ -846,10 +848,15 @@ fn last_hit(game: &Game, i: usize, allows: impl Fn(Vec2) -> bool) -> Option<(Uni
     best.map(|(start, _, id)| (id, start))
 }
 
-/// Damage expected to land on each of `targets` (sorted by id) within `horizon`
-/// ticks, as (index into `targets`, ticks from now, damage after modifiers), sorted by
-/// target, then time. See `last_hit` for what counts.
-fn incoming(game: &Game, targets: &[LastHit], horizon: Tick) -> Vec<(usize, Tick, f32)> {
+/// Damage `team` expects to land on each of `targets` (sorted by id) within `horizon`
+/// ticks, as (index into `targets`, ticks from now, damage after modifiers as `team`
+/// can tell them), sorted by target, then time. See `last_hit` for what counts.
+fn incoming(
+    game: &Game,
+    team: Team,
+    targets: &[LastHit],
+    horizon: Tick,
+) -> Vec<(usize, Tick, f32)> {
     let now = game.tick;
     let index = |id: UnitId| targets.binary_search_by_key(&id, |t| t.id).ok();
     let mut events = Vec::new();
@@ -868,7 +875,8 @@ fn incoming(game: &Game, targets: &[LastHit], horizon: Tick) -> Vec<(usize, Tick
         };
         let at = flight_ticks(p.pos.distance(t.pos), t.radius, p.speed) - 1;
         let source = game.unit(p.owner);
-        events.push((k, at, damage_after_mods(game, source, t, *damage, *dtype)));
+        let damage = damage_after_mods(game, Some(team), source, t, *damage, *dtype);
+        events.push((k, at, damage));
     }
     let b = &game.balance().structures;
     for u in &game.units {
@@ -889,6 +897,7 @@ fn incoming(game: &Game, targets: &[LastHit], horizon: Tick) -> Vec<(usize, Tick
                 };
                 let damage = damage_after_mods(
                     game,
+                    Some(team),
                     Some(u),
                     t,
                     basic_attack_damage(u),
@@ -927,7 +936,8 @@ fn incoming(game: &Game, targets: &[LastHit], horizon: Tick) -> Vec<(usize, Tick
                     continue;
                 };
                 let shot = b.tower_minion_damage_frac[m.kind.index()] * t.stats.max_hp;
-                let damage = damage_after_mods(game, Some(u), t, shot, DamageType::Physical);
+                let damage =
+                    damage_after_mods(game, Some(team), Some(u), t, shot, DamageType::Physical);
                 let flight =
                     flight_ticks(u.pos.distance(t.pos), t.radius, b.tower_projectile_speed) - 1;
                 let period = secs(1.0 / u.stats.attack_speed).max(1);
@@ -1609,6 +1619,56 @@ mod tests {
             last_hits as f32 >= 0.7 * died_near as f32,
             "{last_hits} of {died_near}"
         );
+    }
+
+    /// A Titan-blessed Red champion hidden in a bush beside a Red minion that Blue's
+    /// Farm can last-hit, or in Red's fountain: Blue's farming plays out alike. The
+    /// blessing's aura really does cut the damage the minion takes, so the hidden
+    /// champion goes home before Blue's hit lands; what may not differ is how Blue's
+    /// controller plans the hit while it cannot see the champion.
+    #[test]
+    fn farm_ignores_auras_of_hidden_champions() {
+        let (gravel, red) = (Seat(0), Seat(6));
+        let blue_at = Vec2::new(7300.0, 800.0);
+        let minion_at = Vec2::new(6900.0, 800.0);
+        // In the bush beside Blue's bot outer tower.
+        let in_bush = Vec2::new(7450.0, 1300.0);
+        let world = |near: bool| {
+            let mut g = sandbox();
+            assert!(g.map.grid.bush_at(in_bush).is_some());
+            place(&mut g, gravel, blue_at);
+            if near {
+                place(&mut g, red, in_bush);
+            }
+            hold_fire(&mut g, red);
+            let blessing = StatusKind::TitanBlessing(StatMods::default());
+            with_status(&mut g, red, blessing);
+            // One basic attack kills the minion, unless the aura is on it.
+            let hp = 0.8 * basic_attack_damage(g.champion(gravel));
+            let m = spawn_dummy(&mut g, Some(Team::Red), minion_at, hp);
+            order(&mut g, gravel, StandingOrder::Farm(Lane::Bot));
+            assert!(vision::is_visible(&g, Team::Blue, m));
+            assert!(!vision::is_visible(&g, Team::Blue, g.champion_id(red)));
+            let aura = crate::jungle::objective_mods(&g, g.unit(m).unwrap(), None);
+            assert_eq!(
+                aura.damage_taken_pct < 0.0,
+                near,
+                "the aura reaches the minion"
+            );
+            (g, m)
+        };
+        let ((mut a, m), (mut b, _)) = (world(true), world(false));
+        assert_team_sees_alike(&mut a, &mut b, Team::Blue, 5);
+        let fountain = a.map.fountains[Team::Red.index()];
+        place(&mut a, red, fountain);
+        for g in [&a, &b] {
+            assert_eq!(g.unit(m).unwrap().hp, g.unit(m).unwrap().stats.max_hp);
+        }
+        assert_team_sees_alike(&mut a, &mut b, Team::Blue, secs(5.0));
+        for g in [&a, &b] {
+            assert!(g.unit(m).is_none(), "last-hit");
+            assert_eq!(g.champion_state(gravel).log.minion_kills, 1);
+        }
     }
 
     #[test]
