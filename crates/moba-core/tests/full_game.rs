@@ -1,6 +1,6 @@
 //! Whole bot matches through the public API: determinism, and, ignored because they
-//! need a release build, full-match determinism, the spec section 6.13 pacing targets,
-//! and simulation speed.
+//! need a release build, full-match determinism, the golden match hash, the spec
+//! section 6.13 pacing targets, and simulation speed.
 //! Run the targets with `cargo test --release -- --ignored --skip bench_`, and the
 //! timing test on its own with `cargo test --release -- --ignored bench_ --test-threads 1`:
 //! the 400-game target test uses every core, so a timing taken beside it fails.
@@ -21,6 +21,9 @@ const SECS: u32 = 300;
 const HASH_EVERY: Tick = 100;
 /// The level of the mirror duels (spec section 6.13).
 const DUEL_LEVEL: u8 = 6;
+/// The final state hash of the default bot match for seed 1. It changes only with a
+/// deliberate rule or balance change, and the commit that changes it says why.
+pub const GOLDEN_SEED1_HASH: u64 = 0x389b_4373_e3a9_212f;
 
 fn config(seed: u64) -> GameConfig {
     GameConfig {
@@ -76,6 +79,17 @@ fn same_seed_same_full_match() {
     let a = full();
     assert!(a.3.is_some(), "the match finished");
     assert_eq!(a, full());
+}
+
+/// The default seed 1 match ends on `GOLDEN_SEED1_HASH` on every platform; a
+/// mismatch between platforms is a determinism bug, not a constant to change.
+#[test]
+#[ignore = "release only: plays a full match"]
+fn golden_full_match_hash() {
+    let game = run_bot_match(config(1), DECIDE_EVERY);
+    assert!(game.outcome.is_some(), "the match finished");
+    let hash = game.state_hash();
+    assert_eq!(hash, GOLDEN_SEED1_HASH, "final hash {hash:#018x}");
 }
 
 /// The metrics of one bot match per seed in `1..=last`, played on
