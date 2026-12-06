@@ -111,23 +111,28 @@ Held out, on seeds 81 to 120, every target is met too, with Blue winning 45.0%, 
 Over seeds 1 to 400 every target is met, with Blue winning 46.2%, kills taking 6.9 s, the first outer tower at 15.5 min, and the gold leader losing 28.0%.
 The balance version is now 4.
 
-## Round 6: per-purpose seeds reshuffle every game (balance version 5)
+## Round 6: per-purpose seeds, and a 400-seed gate (balance version 5)
 
 Milestone 2 derives a separate key from the game seed for observed ids, for ties, and for each bot (`rng::derive_seed`), and salts each tie with the unit it is broken for.
 No rule changed, but every bot game now draws different random numbers.
-Measured over seeds 1 to 80 on version 4 after that change, one target missed: the first outer tower fell at a median of 16.04 min, over its 16 min ceiling.
-Blue won 47.5% of games and the gold leader at 15 min lost 30.0%.
-The cause is the sample, not behavior: over seeds 1 to 400 the median is 15.5 min with the old seeding, with derived seeds alone, and with tie salts too (15.52, 15.50, and 15.50 min).
-That median sits half a minute under the ceiling, and medians over 80 seeds scatter around it.
-On version 4 with the old seeding, the five blocks of 80 seeds in 1 to 400 gave 15.1, 15.9, 15.5, 16.0, and 16.4 min, so seeds 1 to 80 met the target by the luck of the draw.
+On version 4 after that change, seeds 1 to 80 missed one target: the first outer tower fell at a median of 16.04 min, over its 16 min ceiling.
+That miss was sampling, not behavior.
+Over seeds 1 to 400 the first-tower median is 15.5 min with the old seeding, with derived seeds alone, and with tie salts too (15.52, 15.50, and 15.50 min).
+Version 4 with the new seeding meets every target over seeds 1 to 400, with Blue winning 49.2%, kills taking 7.1 s, and the gold leader losing 31.8%.
+Medians and shares over 80 seeds scatter around their 400-seed values.
+On version 4 with the old seeding, the five blocks of 80 seeds in 1 to 400 put the first tower at 15.1, 15.9, 15.5, 16.0, and 16.4 min, so seeds 1 to 80 had met the target by the luck of the draw.
+With the new seeding, the blocks' Blue win rates run from 38.8% to 57.5%, and the gold leader loses from 27.5% to 38.8%.
+So the pacing gate (`bot_games_hit_targets`) now plays seeds 1 to 400, and seeds 401 to 480 are held out.
+The first-tower median still sat only half a minute under its ceiling, ahead of the behavior changes milestone 2 makes next, so this round buys it margin.
 The first outer tower is a bot lane tower in 389 of 400 games, and it falls a median of 2.75 min after the first Ember kill (itself at a median of 12.7 min), when the bot lane pushes.
 Lowering towers' minion damage further, to 37.5% or 35% of a minion's max HP, leaves the 400-seed median at 15.5 min, so round 5's change from 45% to 40% likely met the target on seeds 1 to 80 by the same luck.
-Tower HP moves it: 2,900 HP gives 15.4 min over seeds 1 to 400, and 2,800 HP or less gives 15.0 to 15.1 min, with every block of 80 seeds at 15.5 min or under.
-At 2,800 and 2,750 HP, seeds 1 to 80 miss the Blue win rate (37.5% and 38.8%), which over seeds 1 to 400 is 48.2% and 51.2%.
-Of the values tried (2,900, 2,800, 2,750, 2,700, and 2,600 HP), 2,700 is the smallest cut that meets every target on seeds 1 to 80.
+Tower HP moves it: 2,900 HP gives 15.4 min over seeds 1 to 400, and 2,800, 2,750, 2,700, and 2,600 HP give 15.1, 15.0, 15.0, and 15.0 min, with every block of 80 seeds at 15.5 min or under.
+2,700 HP was chosen while the gate still played seeds 1 to 80, as the smallest cut tried that met every target there.
+At 2,800 and 2,750 HP, seeds 1 to 80 missed the Blue win rate (37.5% and 38.8%), which over seeds 1 to 400 is 48.2% and 51.2%.
+Over seeds 1 to 400, every cut tried from 2,800 HP down meets every target.
 What changed: towers have 2,700 HP (3,000 before); core towers, barracks, and the core are unchanged.
-Result over seeds 1 to 80: every target met, with the first outer tower at 15.0 min, game length 29.4 min, Blue winning 41.2%, kills taking 7.4 s, and the gold leader losing 35.0%.
-Held out, on seeds 81 to 120, every target is met too, with Blue winning 40.0%, the first outer tower at 15.2 min, and the gold leader losing 32.5%.
-Over seeds 1 to 400 every target is met, with the first outer tower at 15.0 min, Blue winning 50.0%, kills taking 7.2 s, and the gold leader losing 31.5%.
-Blocks of 80 seeds still scatter on the marginal targets: four of the five blocks in 1 to 400 meet every target, and in seeds 321 to 400 the gold leader loses 37.5%.
+Result over seeds 1 to 400: every target met, with the first outer tower at 15.0 min, game length 29.2 min, Blue winning 50.0%, kills taking 7.2 s, and the gold leader losing 31.5%.
+Held out, on seeds 401 to 480, every target is met too, with the first outer tower at 14.8 min, Blue winning 58.8%, kills taking 7.0 s, and the gold leader losing 26.2%.
+Four of the five blocks of 80 seeds in 1 to 400 meet every target; in seeds 321 to 400 the gold leader loses 37.5%.
+Seeds 1 to 80 and 81 to 120 meet every target, with Blue winning 41.2% and 40.0%.
 The balance version is now 5.
