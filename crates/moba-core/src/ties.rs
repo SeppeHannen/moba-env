@@ -131,7 +131,8 @@ mod tests {
 
     #[test]
     fn pick_ignores_internal_ids_and_their_order() {
-        // Four tied minions, after none or three other (hidden) spawns.
+        // Four tied minions, broken for a monster, after none or three other (hidden)
+        // spawns.
         let world = |hidden: usize| {
             let mut g = sandbox();
             for _ in 0..hidden {
@@ -141,18 +142,20 @@ mod tests {
             let ids: Vec<UnitId> = (0..4)
                 .map(|k| spawn_dummy(&mut g, Some(Team::Red), at(k), 100.0))
                 .collect();
-            (g, ids)
+            let context = spawn_monster(&mut g, open_point(2), 100.0);
+            (g, ids, context)
         };
-        let ((a, ids_a), (b, ids_b)) = (world(0), world(3));
+        let ((a, ids_a, for_a), (b, ids_b, for_b)) = (world(0), world(3));
         assert_ne!(ids_a, ids_b);
+        assert_ne!(for_a, for_b);
         let reversed: Vec<UnitId> = ids_b.iter().rev().copied().collect();
         for site in SITES {
-            let chosen = |g: &Game, ids: &[UnitId]| {
-                let context = g.champion_id(Seat(0));
+            let chosen = |g: &Game, context: UnitId, ids: &[UnitId]| {
                 g.unit(pick(g, site, context, ids)).unwrap().pos
             };
-            assert_eq!(chosen(&a, &ids_a), chosen(&b, &ids_b), "{site:?}");
-            assert_eq!(chosen(&b, &ids_b), chosen(&b, &reversed), "{site:?}");
+            let pos_a = chosen(&a, for_a, &ids_a);
+            assert_eq!(pos_a, chosen(&b, for_b, &ids_b), "{site:?}");
+            assert_eq!(pos_a, chosen(&b, for_b, &reversed), "{site:?}");
         }
     }
 
