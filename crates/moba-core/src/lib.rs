@@ -19,6 +19,7 @@ mod obs_id;
 pub mod observe;
 pub mod orders;
 pub mod rng;
+mod sha256;
 pub mod stats;
 pub mod structures;
 #[cfg(test)]

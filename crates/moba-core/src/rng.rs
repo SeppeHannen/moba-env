@@ -1,3 +1,16 @@
+use crate::sha256::sha256;
+
+/// A key for one purpose (`domain`) in a game with `seed`: the first 8 bytes,
+/// little-endian, of SHA-256 over the domain's bytes, a zero byte, and the seed
+/// little-endian.
+pub fn derive_seed(seed: u64, domain: &str) -> u64 {
+    let mut message = domain.as_bytes().to_vec();
+    message.push(0);
+    message.extend_from_slice(&seed.to_le_bytes());
+    let digest = sha256(&message);
+    u64::from_le_bytes(std::array::from_fn(|i| digest[i]))
+}
+
 /// SplitMix64 pseudo-random generator.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rng {
@@ -40,6 +53,30 @@ mod tests {
         for _ in 0..1000 {
             assert_eq!(a.next_u64(), b.next_u64());
         }
+    }
+    #[test]
+    fn derive_seed_separates_domains() {
+        let domains = [
+            "moba/obs-id/blue",
+            "moba/obs-id/red",
+            "moba/ties",
+            "moba/bot/0",
+            "moba/bot/9",
+        ];
+        let keys: Vec<u64> = domains.iter().map(|d| derive_seed(1, d)).collect();
+        for (i, a) in keys.iter().enumerate() {
+            for (j, b) in keys.iter().enumerate() {
+                assert_eq!(a == b, i == j, "{} and {}", domains[i], domains[j]);
+            }
+        }
+        assert_eq!(derive_seed(1, "moba/ties"), derive_seed(1, "moba/ties"));
+        assert_ne!(derive_seed(1, "moba/ties"), derive_seed(2, "moba/ties"));
+    }
+    #[test]
+    fn derive_seed_known_answer() {
+        // Python: int.from_bytes(hashlib.sha256(b"moba/ties\0" + (1).to_bytes(8, "little"))
+        //     .digest()[:8], "little").
+        assert_eq!(derive_seed(1, "moba/ties"), 0x95f4_4ea8_dd7b_ecc3);
     }
     #[test]
     fn rng_f32_in_unit_interval() {
