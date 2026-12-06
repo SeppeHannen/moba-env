@@ -848,9 +848,9 @@ mod tests {
         assert_eq!(g.observe(RED, 0).score.titan_blessing_secs, None);
     }
 
-    /// A full game run for 100 s with Red's jungler kept out of Blue's sight at `pos`,
-    /// with `hp` and `items`, and, if `ward`, a stealth ward Red's support places by its
-    /// fountain at the start.
+    /// A full game with Red's jungler kept out of Blue's sight at `pos`, with `hp` and
+    /// `items`, and, if `ward`, a stealth ward Red's support places by its fountain at
+    /// the start.
     fn game_with_hidden_red(pos: Vec2, hp: f32, items: [Option<ItemSlot>; 6], ward: bool) -> Game {
         let mut g = Game::new(GameConfig::default());
         place(&mut g, Seat(6), pos);
@@ -863,7 +863,6 @@ mod tests {
             g.issue(Seat(9), Command::Act(Action::PlaceWard { pos, kind }))
                 .unwrap();
         }
-        run_secs(&mut g, 100.0);
         g
     }
 
@@ -873,18 +872,29 @@ mod tests {
         g.units.iter().find(minion).unwrap().id
     }
 
+    /// Blue observes alike every game second for 100 s.
     #[test]
     fn fogged_enemy_leaves_observation_unchanged() {
         let probe = sandbox();
         let north = landmark(&probe, "red north jungle");
-        let a = game_with_hidden_red(north, 600.0, [None; 6], false);
+        let mut a = game_with_hidden_red(north, 600.0, [None; 6], false);
         let mut items = [None; 6];
         items[0] = item(ItemId::Warcleaver);
         items[1] = item(ItemId::Boots);
         let east = landmark(&probe, "red east jungle");
-        let b = game_with_hidden_red(east, 200.0, items, true);
-        for g in [&a, &b] {
-            assert!(!vision::is_visible(g, Team::Blue, g.champion_id(Seat(6))));
+        let mut b = game_with_hidden_red(east, 200.0, items, true);
+        for second in 0..=100 {
+            if second > 0 {
+                run_secs(&mut a, 1.0);
+                run_secs(&mut b, 1.0);
+            }
+            for g in [&a, &b] {
+                assert!(!vision::is_visible(g, Team::Blue, g.champion_id(Seat(6))));
+            }
+            for seat in [Seat(0), Seat(1), Seat(2), Seat(3), Seat(4)] {
+                let at = format!("{second} s, {seat:?}");
+                assert_eq!(a.observe(seat, 0), b.observe(seat, 0), "{at}");
+            }
         }
         assert_ne!(a.observe(Seat(6), 0).me, b.observe(Seat(6), 0).me);
         assert_ne!(
@@ -897,9 +907,6 @@ mod tests {
             obs.units.iter().any(|u| u.team == Some(Team::Red)),
             "Blue sees some of Red's minions, so the comparison covers enemy units"
         );
-        for seat in [Seat(0), Seat(1), Seat(2), Seat(3), Seat(4)] {
-            assert_eq!(a.observe(seat, 0), b.observe(seat, 0), "{seat:?}");
-        }
     }
 
     #[test]
