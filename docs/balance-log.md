@@ -79,3 +79,19 @@ On version 1 the first tower lost was Blue's bot outer in 46 of 120 games and Re
 Counting structures in the score turns that asymmetry into Titan calls: Red wins 73 of 120 games.
 Counting only kills gives Blue 51.7% over 120 games, but the gold leader then loses 38.3%.
 The map is mirror-symmetric cell by cell, and minion waves without champions stay even, so the asymmetry comes from champions, bots or the controller; it is not yet found.
+
+## The side asymmetry, found (balance version 3, no number changed)
+
+Two causes, neither of them a balance number, explain the Red-side asymmetry above.
+- Most bush centres sit on a cell corner or edge, so several cells were equally near, and the bots' ward spots kept the first in scan order.
+  Mirror seats got spots that were not mirror images for 16 of 22 bushes.
+  Blue's support river spot sat behind a wall, and the way round it first leads out of the support's ward-trip radius, so its order flipped between walking to the bush and following its bot laner every decision.
+  Blue's bot laner fought alone for long stretches.
+- Every grid cell held its bottom edge, which `mirror` turns into a top edge, so a point on a cell edge or corner and its mirror image fell in cells that were not mirror images.
+  Every authored map point is such a point, so Red's paths from fountains, camps and lane waypoints were up to 36 units shorter than Blue's, and sight lines from them could differ.
+  `nearest_walkable` broke distance ties in scan order the same way.
+Ward spots now break ties toward the team's fountain, a ward trip needs the bush in straight sight, cells hold their left and top edges, and `nearest_walkable` breaks ties with keys `mirror` keeps.
+Over seeds 1 to 120, Red now wins 63 games (73 before), and the first tower lost is Blue's bot outer in 66 and Red's in 51 (84 and 35 before).
+Over seeds 1 to 400, Blue wins 197 and Red 203 (175 and 225 before), and seeds 401 to 800 give 210 and 190.
+Over seeds 1 to 80, every target is met, with Blue winning 50.0% and the gold leader losing 35.0%; over seeds 1 to 400 every target is met too, with the gold leader losing 31.0%.
+Held out, on seeds 81 to 120, Blue wins 42.5%, but the median time-to-kill of champion kills is 5.6 s, under its 6 s floor; it is 7.2 s over seeds 1 to 80 and 6.5 s over seeds 1 to 400.
