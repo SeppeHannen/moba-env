@@ -20,6 +20,8 @@ const WALL_EDGE: &str = "#3a3f33";
 const WALL_EDGE_WIDTH: f32 = 3.0;
 const BUSH: &str = "#3f8a35";
 const BUSH_EDGE: &str = "#2b6224";
+/// Width of the outline around each bush, in pixels.
+const BUSH_EDGE_WIDTH: f32 = 1.5;
 const LANE: &str = "#cdbb8a";
 const CAMP: &str = "#e8c25a";
 const LABEL: &str = "#f7f3e6";
@@ -300,7 +302,7 @@ fn terrain(s: &mut String, map: &MapData) {
     for bush in &map.bushes {
         let _ = writeln!(
             s,
-            r#"<polygon points="{}" fill="{BUSH}" stroke="{BUSH_EDGE}" stroke-width="1.5" stroke-linejoin="round"/>"#,
+            r#"<polygon points="{}" fill="{BUSH}" stroke="{BUSH_EDGE}" stroke-width="{BUSH_EDGE_WIDTH}" stroke-linejoin="round"/>"#,
             points(&bush.polygon)
         );
     }
@@ -578,8 +580,9 @@ enum Ground {
 
 /// Shades the map where `team` has no vision (see `fog_samples`), as one path of row
 /// runs so that no seams show between samples, blurred a little to smooth the pixel
-/// steps. Walls, which nothing sees into, are left unshaded. Runs at the map's edges
-/// reach past it, so the blur does not fade the fog there.
+/// steps. Walls, which nothing sees into, are left unshaded, except where a bush is
+/// drawn over one. Runs at the map's edges reach past it, so the blur does not fade
+/// the fog there.
 fn fog(s: &mut String, game: &Game, team: Team) {
     let n = (MAP_SIZE / FOG_CELL) as usize;
     let fogged = fog_samples(game, team);
@@ -633,6 +636,14 @@ fn fog(s: &mut String, game: &Game, team: Team) {
     );
     for wall in &game.map.walls {
         let _ = writeln!(s, r#"<polygon points="{}" fill="black"/>"#, points(wall));
+    }
+    // Bushes are drawn over walls (see `terrain`), so they are shaded even there.
+    for bush in &game.map.bushes {
+        let _ = writeln!(
+            s,
+            r#"<polygon points="{}" fill="white" stroke="white" stroke-width="{BUSH_EDGE_WIDTH}" stroke-linejoin="round"/>"#,
+            points(&bush.polygon)
+        );
     }
     s.push_str("</mask></defs>\n");
     let _ = writeln!(
@@ -927,6 +938,28 @@ mod tests {
             inside > 100 && outside > 100,
             "{inside} inside, {outside} outside"
         );
+    }
+
+    /// The fog's mask takes the walls out of the fog, then puts every bush back with
+    /// its outline, so a hidden bush drawn over a wall's edge is shaded all over.
+    #[test]
+    fn fog_mask_shades_bushes_drawn_over_walls() {
+        let g = Game::new(GameConfig::sandbox(0));
+        let svg = render_state_svg(&g);
+        let start = svg.find(r#"<mask id="fog-mask""#).unwrap();
+        let mask = &svg[start..start + svg[start..].find("</mask>").unwrap()];
+        let polygons: Vec<&str> = mask.lines().filter(|l| l.starts_with("<polygon")).collect();
+        let (walls, bushes) = (g.map.walls.len(), g.map.bushes.len());
+        assert_eq!(polygons.len(), walls + bushes);
+        assert!(
+            polygons[..walls]
+                .iter()
+                .all(|l| l.contains(r#"fill="black""#))
+        );
+        for l in &polygons[walls..] {
+            let outline = format!(r#"stroke="white" stroke-width="{BUSH_EDGE_WIDTH}""#);
+            assert!(l.contains(r#"fill="white""#) && l.contains(&outline), "{l}");
+        }
     }
 
     /// The fog lies under every unit, so units Blue sees are drawn crisp, and units

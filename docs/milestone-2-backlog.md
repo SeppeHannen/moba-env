@@ -40,6 +40,8 @@ Numbers in brackets are lines of the milestone 1 progress ledger.
 - Recall's `draw_thresholds` run when Recall is issued rather than when it completes, and a bot's `call_at` survives the objective's death [210].
 - Bots' `can_come` counts allies healing in the fountain, recalling, or running home, so a doomed gather can hold for up to 45 s, and the Titan call level of 11 puts the first attempt near 25:00 [214].
 - The controller's Retreat picks the nearest tower in a straight line, which may lie ahead of the champion [184].
+- Camp buffs and the Titan blessing stay in a dead champion's statuses until it respawns; only its own `SelfView` shows them, so nothing leaks [147].
+- `landmark("mid lane")` returns `None` while "top lane" and "bot lane" resolve [197].
 
 ## Code structure
 
@@ -51,6 +53,7 @@ Numbers in brackets are lines of the milestone 1 progress ledger.
 - Duel assembly is duplicated in `tests/full_game.rs` and the CLI's `stats.rs`; move it to `metrics` [245].
 - Measurements map to `TARGETS` by bare index, so a swap would go unnoticed [221].
 - The render title duplicates `clock()` [221].
+- The camp-seen-empty rule is duplicated in a test helper [197].
 
 ## Tests to add
 
@@ -71,6 +74,12 @@ Numbers in brackets are lines of the milestone 1 progress ledger.
 - Measurement: kill time-to-kill can use a stale engagement, a side-balance sample under 40 games is not flagged, and level at 35 min falls back to the final level [221].
 - `jungler_clears_first_camp_by_150s` counts any clear on that side [210].
 - Minor test hygiene: `walkable_region_is_connected` truncates instead of using `cell_of`, economy tests use 500.0 starting-gold literals, and the reject-rate test counts the whole match against a plan that says 15 minutes [245].
+- The reject-rate test's doc comment claims a top laner issues fewer than a hundred commands per match, but 70 to 128 were measured, and the name `bots_spend_gold_by_10min` no longer matches what the test checks [245].
+- `waves_repeat_every_30s` tells a fresh wave apart with a fragile heuristic [108].
+
+## Renderer
+
+- Minion markers overlap tower markers and each other; the milestone 3 replay viewer should keep them apart.
 
 ## Documentation
 
