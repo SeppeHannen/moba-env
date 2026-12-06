@@ -169,7 +169,7 @@ fn seen_by(grid: &NavGrid, sources: &[Source], u: &Unit) -> bool {
 
 /// Places a ward for `seat` at `pos`: a stealth ward uses one of the champion's
 /// charges, a sentry ward one Sentry Ward from its inventory. Checks in order:
-/// `Dead`; `OnCooldown` for a stealth ward with no charge left, `NotOwned` for a
+/// `Dead`; `NoCharges` for a stealth ward with no charge left, `NotOwned` for a
 /// sentry ward with none held; `InvalidPoint` for a point that is not finite;
 /// `OutOfRange` beyond the place range from the champion's centre (the rule for
 /// point casts); `InvalidPoint` for a point that is not walkable. A rejected
@@ -189,7 +189,7 @@ pub(crate) fn place_ward(
     }
     let c = me.champion().expect("champion units hold champion state");
     let sentry_slot = match kind {
-        WardKind::Stealth if c.ward_charges == 0 => return Err(Reject::OnCooldown),
+        WardKind::Stealth if c.ward_charges == 0 => return Err(Reject::NoCharges),
         WardKind::Stealth => None,
         WardKind::Sentry => Some(items::slot_of(c, ItemId::SentryWard).ok_or(Reject::NotOwned)?),
     };
@@ -668,7 +668,7 @@ mod tests {
         assert_eq!(charges(&g, BLUE), 0);
         assert_eq!(
             ward(&mut g, BLUE, at(2), WardKind::Stealth),
-            Err(Reject::OnCooldown)
+            Err(Reject::NoCharges)
         );
         let recharge = secs(b.ward_recharge_secs);
         g.advance(recharge - 1);

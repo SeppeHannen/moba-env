@@ -110,7 +110,7 @@ The builder may change any number; the shapes and rules are the decisions.
 - Fixed tick rate: 20 ticks per second.
 - Game time starts at 0:00 when the match starts; champions spawn in their fountain.
 - Hard cap: 40:00 by default (configurable).
-  At the cap the match is truncated and decided by tiebreak: more structures destroyed, then more total team gold earned, then a draw.
+  At the cap the match is truncated and decided by tiebreak: more structures destroyed, then more total team gold earned (in whole gold), then a draw.
 
 ### 6.2 Map
 
@@ -324,7 +324,7 @@ Both language-model agents and RL policies use this same set; they differ only i
 Standing orders (the low-level controller carries these out every tick until replaced or finished):
 - `Hold`: stay; attack enemies that come within attack range.
 - `MoveTo(point)`: path to a point.
-- `AttackUnit(target, cast=[abilities])`: chase and attack a visible enemy until it dies or has been out of vision for 1 second; cast the listed abilities on it whenever ready and in range (skillshots aim at the target's current position).
+- `AttackUnit(target, cast=[abilities])`: chase and attack a visible enemy until it dies or has been out of vision for 1 second; cast the listed abilities on it whenever ready and in range (skillshots aim at the target's current position). The list names each ability at most once; a longer or repeating list is rejected.
 - `AttackMove(point)`: move toward a point, fighting enemies met within 700 units on the way.
 - `Farm(lane)`: go to the lane's frontline, last-hit enemy minions, stay behind allied minions, and avoid taking tower shots when no allied minions are tanking.
   It never retreats from champions on its own; that is the agent's call.

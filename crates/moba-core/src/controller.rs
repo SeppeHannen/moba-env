@@ -735,7 +735,8 @@ fn attack_spot(me: &Unit, t: &Unit) -> Vec2 {
 }
 
 /// Ticks a projectile at `speed` from `dist` (centre to centre) takes to strike a
-/// unit of `radius`, counted from the combat phase after it is launched.
+/// unit of `radius`, counted from the combat phase after it is launched; `Tick::MAX`
+/// (never) for one that does not move, so sums with it saturate.
 fn flight_ticks(dist: f32, radius: f32, speed: f32) -> Tick {
     let step = speed * DT;
     if step <= 0.0 {
@@ -806,8 +807,9 @@ fn last_hit(game: &Game, i: usize, allows: impl Fn(Vec2) -> bool) -> Option<(Uni
                     DamageType::Physical,
                 ),
                 ready: walk.max(cooldown),
-                flight: windup.saturating_sub(1)
-                    + speed.map_or(0, |s| flight_ticks(dist, m.radius, s)),
+                flight: windup
+                    .saturating_sub(1)
+                    .saturating_add(speed.map_or(0, |s| flight_ticks(dist, m.radius, s))),
             })
         })
         .collect();
@@ -826,7 +828,7 @@ fn last_hit(game: &Game, i: usize, allows: impl Fn(Vec2) -> bool) -> Option<(Uni
         for &(_, at, damage) in events.iter().filter(|e| e.0 == k) {
             taken += damage;
             if first_land.is_none() && t.hp - taken <= t.damage {
-                first_land = Some(at + 1);
+                first_land = Some(at.saturating_add(1));
             }
             if t.hp - taken <= 0.0 {
                 dead_at = Some(at);
@@ -909,7 +911,8 @@ fn incoming(
                 // The windup under way, then the next attacks.
                 let mut start = match u.attack.windup_done_at {
                     Some(done) => {
-                        events.push((k, (done - 1).saturating_sub(now) + flight, damage));
+                        let at = (done - 1).saturating_sub(now).saturating_add(flight);
+                        events.push((k, at, damage));
                         u.attack.next_attack_at
                     }
                     None => u.attack.next_attack_at.max(now),
@@ -918,7 +921,9 @@ fn incoming(
                     continue;
                 }
                 loop {
-                    let at = (start - now) + windup.saturating_sub(1) + flight;
+                    let at = (start - now)
+                        .saturating_add(windup.saturating_sub(1))
+                        .saturating_add(flight);
                     if at > horizon {
                         break;
                     }
@@ -943,7 +948,7 @@ fn incoming(
                     flight_ticks(u.pos.distance(t.pos), t.radius, b.tower_projectile_speed) - 1;
                 let period = secs(1.0 / u.stats.attack_speed).max(1);
                 let mut fire = u.attack.next_attack_at.saturating_sub(now);
-                while fire + flight <= horizon {
+                while fire.saturating_add(flight) <= horizon {
                     events.push((k, fire + flight, damage));
                     fire += period;
                 }
@@ -1670,6 +1675,30 @@ mod tests {
             assert!(g.unit(m).is_none(), "last-hit");
             assert_eq!(g.champion_state(gravel).log.minion_kills, 1);
         }
+    }
+
+    /// A Balance whose projectiles never arrive is degenerate, but last-hit planning
+    /// must not overflow on it (shots that never land are simply never expected).
+    #[test]
+    fn farm_survives_zero_projectile_speeds() {
+        let mut b = crate::balance::Balance::default();
+        b.champions[crate::champions::ChampionKind::Quill.index()].projectile_speed = 0.0;
+        b.combat.minion_projectile_speed = 0.0;
+        b.structures.tower_projectile_speed = 0.0;
+        let mut g = Game::new(GameConfig {
+            balance: Arc::new(b),
+            ..GameConfig::default()
+        });
+        let quill = Seat(3);
+        order(&mut g, quill, StandingOrder::Farm(Lane::Bot));
+        let seen_red = |g: &Game| {
+            g.observe(quill, 0)
+                .units
+                .iter()
+                .any(|u| u.team == Some(Team::Red))
+        };
+        run_until(&mut g, 120.0, seen_red);
+        run_secs(&mut g, 30.0);
     }
 
     #[test]

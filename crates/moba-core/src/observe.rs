@@ -188,6 +188,12 @@ impl Game {
     /// tick `since`: pass the tick of the seat's previous observation. Every unit id
     /// in it is the team's observed id; bots and the harness read units only through
     /// `observe` and command them only through `issue_observed`.
+    ///
+    /// # Panics
+    ///
+    /// If `seat` is not one of `Seat::ALL` (`Seat(10)` and up). Unlike commands, which
+    /// answer a bad seat with `Reject::InvalidTarget`, an observation has no error to
+    /// return; a caller holding an untrusted seat checks it against `Seat::ALL` first.
     pub fn observe(&self, seat: Seat, since: Tick) -> SeatObservation {
         let team = seat.team();
         let sees = |u: &Unit| u.visible_to[team.index()];
@@ -894,6 +900,12 @@ mod tests {
         for seat in [Seat(0), Seat(1), Seat(2), Seat(3), Seat(4)] {
             assert_eq!(a.observe(seat, 0), b.observe(seat, 0), "{seat:?}");
         }
+    }
+
+    #[test]
+    #[should_panic]
+    fn observe_panics_for_a_seat_out_of_range() {
+        sandbox().observe(Seat(10), 0);
     }
 
     #[test]

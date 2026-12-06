@@ -24,7 +24,12 @@ pub enum Command {
 pub enum StandingOrder {
     Hold,
     MoveTo(Vec2),
-    AttackUnit { target: UnitId, cast: Vec<Slot> },
+    /// Attack `target`, casting the abilities in `cast` on it as they come up; `cast`
+    /// names each ability at most once.
+    AttackUnit {
+        target: UnitId,
+        cast: Vec<Slot>,
+    },
     AttackMove(Vec2),
     Farm(Lane),
     Push(Lane),
@@ -88,6 +93,8 @@ pub enum Reject {
     NotInShop,
     InventoryFull,
     NotOwned,
+    /// A stealth ward with none of the champion's ward charges left; they recharge
+    /// over time (a sentry ward with none held is `NotOwned`).
     NoCharges,
     NotAvailable,
     InvalidPoint,
@@ -152,10 +159,12 @@ impl Game {
 
     /// Replacing the order cancels any attack windup and any recall, and makes the
     /// controller plan a new path on the next tick, regardless of the automatic
-    /// re-path throttle. Points must be finite (`InvalidPoint`). An `AttackUnit`
-    /// target must be one the seat's team sees (`NotVisible`, whether it is hidden,
-    /// dead, removed or never existed), then a living unit of another team that every
-    /// listed ability can be cast on (`InvalidTarget`; see `cast_list_fits`). A camp
+    /// re-path throttle. Points must be finite (`InvalidPoint`). An `AttackUnit` cast
+    /// list must name each ability at most once, so at most four (`InvalidTarget`,
+    /// checked first, so a long list costs nothing); its target must be one the seat's
+    /// team sees (`NotVisible`, whether it is hidden, dead, removed or never existed),
+    /// then a living unit of another team that every listed ability can be cast on
+    /// (`InvalidTarget`; see `cast_list_fits`). A camp
     /// must exist, a `TakeObjective` objective must be alive (whether it is, is
     /// public), and `Follow` needs another living champion of the seat's team
     /// (`InvalidTarget`).
@@ -172,6 +181,10 @@ impl Game {
                 }
             }
             StandingOrder::AttackUnit { target, cast } => {
+                let repeats = |i: usize| cast[..i].contains(&cast[i]);
+                if cast.len() > 4 || (0..cast.len()).any(repeats) {
+                    return Err(Reject::InvalidTarget);
+                }
                 let t = vision::visible_unit(self, seat.team(), *target)?;
                 if !t.alive || t.team == me.team || !self.cast_list_fits(seat, t, cast) {
                     return Err(Reject::InvalidTarget);
@@ -412,6 +425,38 @@ mod tests {
             g.issue(Seat(1), order(minion, vec![Slot::Q, Slot::W])),
             Ok(())
         );
+    }
+
+    /// A cast list names each ability at most once, so it holds at most four; a longer
+    /// or repeating one is refused before anything else is checked.
+    #[test]
+    fn attack_cast_list_must_not_repeat_slots() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(0), p);
+        place(&mut g, Seat(5), p + Vec2::new(300.0, 0.0));
+        let enemy = g.champion_id(Seat(5));
+        let order = |cast: Vec<Slot>| {
+            Command::Order(StandingOrder::AttackUnit {
+                target: enemy,
+                cast,
+            })
+        };
+        let all = vec![Slot::Q, Slot::W, Slot::E, Slot::R];
+        for cast in [
+            vec![Slot::Q, Slot::Q],
+            vec![Slot::R; 100_000],
+            [all.clone(), all.clone()].concat(),
+        ] {
+            let len = cast.len();
+            assert_eq!(
+                g.issue(Seat(0), order(cast)),
+                Err(Reject::InvalidTarget),
+                "{len}"
+            );
+            assert_eq!(g.champion_state(Seat(0)).order, StandingOrder::Hold);
+        }
+        assert_eq!(g.issue(Seat(0), order(all)), Ok(()));
     }
 
     #[test]

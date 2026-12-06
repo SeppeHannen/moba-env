@@ -314,13 +314,15 @@ pub(crate) fn check_outcome(game: &mut Game) {
     game.events.push((game.tick, Event::GameOver(outcome)));
 }
 
-/// More structures destroyed, then more gold earned; otherwise a draw.
+/// More structures destroyed, then more whole gold earned (so float rounding between
+/// near-mirrored games decides nothing); otherwise a draw.
 fn tiebreak(game: &Game) -> Option<Team> {
     let [blue, red] = &game.teams;
+    let whole_gold = |gold: f32| gold.floor();
     let order = blue
         .structures_destroyed
         .cmp(&red.structures_destroyed)
-        .then(blue.gold_earned.total_cmp(&red.gold_earned));
+        .then(whole_gold(blue.gold_earned).total_cmp(&whole_gold(red.gold_earned)));
     match order {
         std::cmp::Ordering::Greater => Some(Team::Blue),
         std::cmp::Ordering::Less => Some(Team::Red),
@@ -799,6 +801,15 @@ mod tests {
         g.teams[Team::Red.index()].gold_earned += 1.0;
         g.advance(secs(10.0));
         assert_eq!(g.outcome.and_then(|o| o.winner), Some(Team::Red));
+
+        // Gold counts in whole pieces, so float rounding between two near-mirrored
+        // games decides nothing.
+        let mut g = capped_game();
+        g.teams[Team::Red.index()].gold_earned += 0.25;
+        g.advance(secs(10.0));
+        let [blue, red] = g.teams.clone().map(|t| t.gold_earned);
+        assert!(red > blue && red.floor() == blue.floor(), "{blue} {red}");
+        assert_eq!(g.outcome.map(|o| o.winner), Some(None));
     }
 
     #[test]
