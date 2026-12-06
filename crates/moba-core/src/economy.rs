@@ -222,8 +222,9 @@ pub(crate) fn champion_died(
 
 /// The unit credited with killing a minion or monster `victim`, from the sources of
 /// every lethal hit this tick. Champions not on the victim's team compete (every
-/// champion, for a neutral monster; hits from anything else do not); when several
-/// did, `ties::pick` chooses one, so that neither side is favored.
+/// champion, for a neutral monster); only when none landed one do the other sources
+/// still on the map compete. When several do, `ties::pick` chooses one, so that
+/// neither side nor the order of the hits is favored.
 pub(crate) fn credit_kill(
     game: &Game,
     victim: UnitId,
@@ -241,7 +242,15 @@ pub(crate) fn credit_kill(
     champions.sort();
     champions.dedup();
     match champions.len() {
-        0 => sources.first().copied().flatten(),
+        0 => {
+            let mut others: Vec<UnitId> = Vec::new();
+            for &id in sources.iter().flatten() {
+                if game.unit(id).is_some() && !others.contains(&id) {
+                    others.push(id);
+                }
+            }
+            (!others.is_empty()).then(|| ties::pick(game, Site::KillCredit, victim, &others))
+        }
         1 => Some(champions[0].1),
         _ => {
             let ids: Vec<UnitId> = champions.iter().map(|&(_, id)| id).collect();
@@ -608,6 +617,26 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    /// A minion two non-champions hit lethally in one tick is credited to the same one
+    /// (by position) whichever spawned first and hit first. The credit pays no one
+    /// today, so the test reads `credit_kill` itself.
+    #[test]
+    fn non_champion_kill_credit_ignores_hit_and_spawn_order() {
+        let credited_at = |reversed: bool| {
+            let mut g = sandbox();
+            let p = open_point(0);
+            let victim = spawn_dummy(&mut g, Some(Team::Red), p, 10.0);
+            let mut at = [p - Vec2::new(100.0, 0.0), p + Vec2::new(100.0, 0.0)];
+            if reversed {
+                at.reverse();
+            }
+            let sources = at.map(|q| Some(spawn_dummy(&mut g, Some(Team::Blue), q, 10.0)));
+            let credited = credit_kill(&g, victim, &sources).unwrap();
+            g.unit(credited).unwrap().pos
+        };
+        assert_eq!(credited_at(false), credited_at(true));
     }
 
     #[test]
