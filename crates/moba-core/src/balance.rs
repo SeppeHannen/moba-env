@@ -185,6 +185,8 @@ pub struct MinionBalance {
     pub assist_range: f32,
     /// How recently that hit must have landed.
     pub aggro_window_secs: f32,
+    /// A minion that gave up a chase resumes targeting after this long at the latest.
+    pub return_secs: f32,
     /// A lane waypoint counts as reached within this distance.
     pub waypoint_reach: f32,
 }
@@ -215,7 +217,7 @@ impl Default for MinionBalance {
                 unit(900.0, 40.0, 300.0, 0.67, 30.0, 0.0),
                 unit(1500.0, 120.0, 170.0, 0.85, 30.0, 30.0),
             ],
-            projectile: [false, true, false, false],
+            projectile: [false, true, true, false],
             windup_frac: 0.25,
             growth_interval_secs: 90.0,
             hp_growth: 0.03,
@@ -224,6 +226,7 @@ impl Default for MinionBalance {
             leash_range: 800.0,
             assist_range: 600.0,
             aggro_window_secs: 2.0,
+            return_secs: 3.0,
             waypoint_reach: 50.0,
         }
     }

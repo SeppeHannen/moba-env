@@ -151,9 +151,11 @@ pub struct MinionState {
     /// Index into the team's lane waypoints of the next one to walk to.
     pub waypoint: usize,
     pub aggro_target: Option<UnitId>,
-    /// Where the current chase began. With no target it marks a minion that gave up
-    /// a chase and is walking back to the lane without acquiring targets.
+    /// Where the current chase began; reset whenever the minion takes a different target.
     pub leash_origin: Option<Vec2>,
+    /// Set while a minion that gave up a chase walks back to the lane without
+    /// acquiring targets: the tick it started returning.
+    pub returning_since: Option<Tick>,
 }
 
 impl MinionState {
@@ -165,6 +167,7 @@ impl MinionState {
             waypoint: 1,
             aggro_target: None,
             leash_origin: None,
+            returning_since: None,
         }
     }
 }

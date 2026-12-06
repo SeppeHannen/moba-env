@@ -220,17 +220,23 @@ fn run_minion(game: &mut Game, i: usize) {
     let mut state = state.clone();
     let lane = &map.lanes[team.index()][state.lane.index()];
 
-    // A minion that gave up a chase walks back to the lane without acquiring targets.
-    let mut returning = state.aggro_target.is_none() && state.leash_origin.is_some();
+    // A minion that gave up a chase walks back to the lane without acquiring targets,
+    // until it gets there or `return_secs` pass.
+    if let Some(since) = state.returning_since
+        && game.tick >= since + secs(b.return_secs)
+    {
+        state.returning_since = None;
+    }
     if let (Some(_), Some(origin)) = (state.aggro_target, state.leash_origin)
         && u.pos.distance(origin) > b.leash_range
     {
-        returning = true;
+        state.returning_since = Some(game.tick);
         state.aggro_target = None;
+        state.leash_origin = None;
         state.waypoint = nearest_waypoint_ahead(lane, state.waypoint, u.pos);
     }
 
-    if !returning {
+    if state.returning_since.is_none() {
         let held = state
             .aggro_target
             .and_then(|id| game.unit(id))
@@ -240,10 +246,11 @@ fn run_minion(game: &mut Game, i: usize) {
             (Some((_, id)), _) => Some(id),
             (None, fresh) => fresh.map(|(_, id)| id),
         };
-        match (target, state.leash_origin) {
-            (Some(_), None) => state.leash_origin = Some(u.pos),
-            (None, Some(_)) => {
-                // The chase is over; head for the nearest waypoint ahead.
+        match target {
+            // A different target starts a new chase, with a fresh leash.
+            Some(t) if state.aggro_target != Some(t) => state.leash_origin = Some(u.pos),
+            // The chase is over; head for the nearest waypoint ahead.
+            None if state.leash_origin.is_some() => {
                 state.leash_origin = None;
                 state.waypoint = nearest_waypoint_ahead(lane, state.waypoint, u.pos);
             }
@@ -272,7 +279,7 @@ fn walk_lane(game: &mut Game, i: usize, state: &mut MinionState, lane: &[Vec2], 
     let last = lane.len() - 1;
     let mut w = state.waypoint.min(last);
     while u.pos.distance(lane[w]) <= reach {
-        state.leash_origin = None;
+        state.returning_since = None;
         if w == last {
             state.waypoint = w;
             controller::stop(game, i);
@@ -288,7 +295,11 @@ fn walk_lane(game: &mut Game, i: usize, state: &mut MinionState, lane: &[Vec2], 
         u.path.push(dest);
         u.path_goal = None;
     } else if (u.path_goal != Some(dest) || u.path.is_empty()) && game.tick >= u.repath_at {
-        controller::plan_path(game, i, dest);
+        let planned = controller::plan_path(game, i, dest);
+        if !planned {
+            // No route: head straight for the waypoint rather than idle.
+            game.units[i].path = vec![dest];
+        }
     }
 }
 
@@ -561,7 +572,7 @@ mod tests {
             let UnitKind::Minion(s) = &u.kind else {
                 unreachable!()
             };
-            if !gave_up && s.aggro_target.is_none() && s.leash_origin.is_some() {
+            if !gave_up && s.returning_since.is_some() {
                 gave_up = true;
                 gave_up_at = u.pos.distance(p);
             }
@@ -678,5 +689,174 @@ mod tests {
         g.apply_damage(v, 50.0, DamageType::True, Some(helper));
         g.tick();
         assert_eq!(g.champion_state(Seat(0)).log.minion_kills, 1);
+    }
+
+    fn state_of(g: &Game, id: UnitId) -> &MinionState {
+        match &g.unit(id).unwrap().kind {
+            UnitKind::Minion(m) => m,
+            _ => unreachable!(),
+        }
+    }
+
+    fn set_state(g: &mut Game, id: UnitId, f: impl FnOnce(&mut MinionState)) {
+        if let UnitKind::Minion(m) = &mut g.unit_mut(id).unwrap().kind {
+            f(m);
+        }
+    }
+
+    /// Per team and lane: (minion count, total HP).
+    fn lane_summary(g: &Game, team: Team) -> [(usize, f32); 3] {
+        let mut out = [(0, 0.0); 3];
+        for u in &g.units {
+            if let (Some(t), UnitKind::Minion(m)) = (u.team, &u.kind)
+                && t == team
+            {
+                let e = &mut out[m.lane.index()];
+                e.0 += 1;
+                e.1 += u.hp;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn mirrored_waves_stay_equal_for_both_teams() {
+        let mut g = waves_only();
+        for step in 1..=15 {
+            g.advance(secs(20.0));
+            let (blue, red) = (lane_summary(&g, Team::Blue), lane_summary(&g, Team::Red));
+            assert_eq!(blue, red, "after {} s", step * 20);
+        }
+        let (blue, red) = (lane_summary(&g, Team::Blue), lane_summary(&g, Team::Red));
+        assert!(blue.iter().any(|&(n, _)| n > 0), "someone survived");
+        assert_eq!(blue, red);
+    }
+
+    /// The nearest (spot, lane, waypoint) in Blue's half of the map, at least 1,000 from
+    /// any structure, where the waypoint is hidden behind a wall yet reachable.
+    fn blocked_return_spot(g: &Game) -> (Vec2, usize, usize) {
+        let map = &g.map;
+        let mut best: Option<(f32, Vec2, usize, usize)> = None;
+        for gx in 1..48 {
+            for gy in 1..48 {
+                let p = Vec2::new(gx as f32, gy as f32) * 250.0;
+                let far = map
+                    .structures
+                    .iter()
+                    .map(|s| s.pos)
+                    .chain(map.fountains)
+                    .chain(map.pits)
+                    .chain(map.camps.iter().map(|c| c.pos))
+                    .all(|q| q.distance(p) > 1000.0);
+                if !(far && p.x + p.y < 11_000.0 && map.grid.is_walkable(p)) {
+                    continue;
+                }
+                for (l, lane) in map.lanes[0].iter().enumerate() {
+                    for (w, &wp) in lane.iter().enumerate().skip(1) {
+                        let d = p.distance(wp);
+                        let better = best.is_none_or(|b| d < b.0);
+                        if better
+                            && d > 300.0
+                            && wp.x + wp.y < 11_000.0
+                            && !map.grid.line_of_sight(p, wp)
+                            && crate::map::find_path(&map.grid, p, wp).is_some()
+                        {
+                            best = Some((d, p, l, w));
+                        }
+                    }
+                }
+            }
+        }
+        let (_, p, l, w) = best.expect("no blocked spot found");
+        (p, l, w)
+    }
+
+    #[test]
+    fn returning_minion_plans_around_a_wall_throttled_and_rejoins_the_lane() {
+        let mut g = sandbox();
+        let (p, l, w) = blocked_return_spot(&g);
+        let m = spawn_lane_minion(&mut g, Team::Blue, Lane::ALL[l], MinionKind::Melee, p);
+        set_state(&mut g, m, |s| s.waypoint = w);
+        let lane = g.map.lanes[0][l].clone();
+        assert!(!g.map.grid.line_of_sight(p, lane[w]));
+        let (mut last_repath, mut plans, mut closest) = (0, Vec::new(), f32::MAX);
+        for _ in 0..secs(20.0) {
+            if g.tick < 60 {
+                // Keep invalidating the path, so the minion wants a plan every tick.
+                let u = g.unit_mut(m).unwrap();
+                u.path.clear();
+                u.path_goal = None;
+            }
+            g.tick();
+            let u = g.unit(m).unwrap();
+            if u.repath_at != last_repath {
+                last_repath = u.repath_at;
+                plans.push(g.tick - 1);
+            }
+            let on_lane = lane
+                .windows(2)
+                .map(|s| u.pos.distance_to_segment(s[0], s[1]))
+                .fold(f32::MAX, f32::min);
+            closest = closest.min(on_lane);
+        }
+        assert!(plans.len() >= 3, "paths were planned: {plans:?}");
+        assert!(
+            plans
+                .windows(2)
+                .all(|p| p[1] - p[0] >= crate::controller::REPATH_TICKS),
+            "re-plans are throttled: {plans:?}"
+        );
+        assert!(closest < 60.0, "back on the lane, closest {closest}");
+    }
+
+    #[test]
+    fn returning_minion_resumes_targeting_after_the_timeout() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        let m = spawn_lane_minion(&mut g, Team::Blue, Lane::Mid, MinionKind::Melee, p);
+        g.unit_mut(m).unwrap().base.move_speed = 0.0;
+        let dummy = spawn_dummy(&mut g, Some(Team::Red), p + Vec2::new(200.0, 0.0), 1e6);
+        let start = g.tick;
+        set_state(&mut g, m, |s| s.returning_since = Some(start));
+        g.advance(secs(2.9));
+        assert_eq!(state_of(&g, m).aggro_target, None);
+        g.advance(secs(0.3));
+        assert_eq!(state_of(&g, m).aggro_target, Some(dummy));
+        assert_eq!(state_of(&g, m).returning_since, None);
+    }
+
+    #[test]
+    fn leash_restarts_when_the_target_changes() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        let m = spawn_lane_minion(&mut g, Team::Blue, Lane::Mid, MinionKind::Melee, p);
+        g.unit_mut(m).unwrap().base.move_speed = 0.0;
+        let a = spawn_dummy(&mut g, Some(Team::Red), p + Vec2::new(100.0, 0.0), 10.0);
+        let b = spawn_dummy(&mut g, Some(Team::Red), p + Vec2::new(150.0, 0.0), 1e6);
+        // A chase that began 700 units back, with target A, which is about to die.
+        set_state(&mut g, m, |s| {
+            s.aggro_target = Some(a);
+            s.leash_origin = Some(p + Vec2::new(-700.0, 0.0));
+        });
+        g.apply_damage(a, 100.0, DamageType::True, None);
+        g.advance(2);
+        let s = state_of(&g, m);
+        assert_eq!(s.aggro_target, Some(b));
+        assert_eq!(s.leash_origin, Some(p), "a new chase starts here");
+        assert_eq!(s.returning_since, None);
+    }
+
+    #[test]
+    fn siege_minions_fire_projectiles() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        let siege = spawn_lane_minion(&mut g, Team::Blue, Lane::Mid, MinionKind::Siege, p);
+        spawn_dummy(&mut g, Some(Team::Red), p + Vec2::new(250.0, 0.0), 1e6);
+        let mut fired = false;
+        for _ in 0..secs(2.0) {
+            g.tick();
+            fired |= g.projectiles.iter().any(|pr| pr.owner == siege);
+        }
+        assert!(fired);
     }
 }
