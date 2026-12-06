@@ -1110,7 +1110,6 @@ fn quill_abilities() -> [AbilityDef; 4] {
             effect: AbilityEffect::Volley(Volley {
                 damage: [245.0, 390.0, 535.0, 580.0, 625.0],
                 ad_ratio: 0.21,
-                length: 600.0,
                 width: 250.0,
             }),
         },
@@ -1131,10 +1130,7 @@ fn quill_abilities() -> [AbilityDef; 4] {
             range: 300.0,
             cooldown: [16.0, 14.5, 13.0, 11.5, 10.0],
             mana: [40.0; 5],
-            effect: AbilityEffect::Tumble(Tumble {
-                distance: 300.0,
-                speed: 1200.0,
-            }),
+            effect: AbilityEffect::Tumble(Tumble { speed: 1200.0 }),
         },
         AbilityDef {
             name: "Longshot",

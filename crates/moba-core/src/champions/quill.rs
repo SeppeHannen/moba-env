@@ -9,13 +9,12 @@ use crate::stats::{DamageType, StatMods};
 use crate::unit::StatusKind;
 
 /// Q: physical damage to every enemy in a rectangle running from Quill toward the
-/// target point.
+/// target point, as long as the ability's range.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Volley {
     /// By rank.
     pub damage: [f32; 5],
     pub ad_ratio: f32,
-    pub length: f32,
     pub width: f32,
 }
 
@@ -27,10 +26,9 @@ pub struct Focus {
     pub duration_secs: f32,
 }
 
-/// E: a dash of fixed length toward the target point.
+/// E: a dash of the ability's range toward the target point.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tumble {
-    pub distance: f32,
     pub speed: f32,
 }
 
@@ -47,7 +45,13 @@ pub struct Longshot {
 
 /// A single pulse over the rectangle. A point on Quill herself is rejected when the
 /// cast is issued; one that still gives no direction does nothing.
-pub(crate) fn volley(game: &Game, cast: &PendingCast, p: &Volley, out: &mut Vec<Effect>) {
+pub(crate) fn volley(
+    game: &Game,
+    cast: &PendingCast,
+    def: &AbilityDef,
+    p: &Volley,
+    out: &mut Vec<Effect>,
+) {
     let Some((u, team, dir)) = caster_and_direction(game, cast) else {
         return;
     };
@@ -57,7 +61,7 @@ pub(crate) fn volley(game: &Game, cast: &PendingCast, p: &Volley, out: &mut Vec<
         area: Area::Rect {
             from: u.pos,
             dir,
-            length: p.length,
+            length: def.range,
             width: p.width,
         },
         starts_at: now,
@@ -91,8 +95,14 @@ pub(crate) fn focus(game: &Game, cast: &PendingCast, p: &Focus, out: &mut Vec<Ef
     });
 }
 
-/// Dashes Quill `distance` toward the target point, stopping short of walls.
-pub(crate) fn tumble(game: &Game, cast: &PendingCast, p: &Tumble, out: &mut Vec<Effect>) {
+/// Dashes Quill the ability's range toward the target point, stopping short of walls.
+pub(crate) fn tumble(
+    game: &Game,
+    cast: &PendingCast,
+    def: &AbilityDef,
+    p: &Tumble,
+    out: &mut Vec<Effect>,
+) {
     let Some((u, _, dir)) = caster_and_direction(game, cast) else {
         return;
     };
@@ -100,7 +110,7 @@ pub(crate) fn tumble(game: &Game, cast: &PendingCast, p: &Tumble, out: &mut Vec<
         unit: u.id,
         dash: Dash {
             dest: DashDest::Point {
-                to: u.pos + dir * p.distance,
+                to: u.pos + dir * def.range,
                 stop_at: None,
             },
             speed: p.speed,
@@ -184,7 +194,7 @@ mod tests {
         let AbilityEffect::Volley(q) = def(&g, Slot::Q).effect else {
             panic!("Quill's Q is Volley");
         };
-        assert_eq!((q.length, q.width), (600.0, 250.0));
+        assert_eq!((def(&g, Slot::Q).range, q.width), (600.0, 250.0));
         let ad = g.champion(QUILL).stats.ad;
         let r = g.balance().combat.minion_radius;
         let at = |along: f32, across: f32| p + Vec2::new(along, across);
@@ -242,10 +252,6 @@ mod tests {
     fn tumble_dashes_300() {
         let (mut g, p) = quill_at_open_point();
         assert_eq!(def(&g, Slot::E).range, 300.0);
-        let AbilityEffect::Tumble(e) = def(&g, Slot::E).effect else {
-            panic!("Quill's E is Tumble");
-        };
-        assert_eq!(e.distance, 300.0);
         let me = g.champion_id(QUILL);
         // Aimed short of 300 or far beyond it, Tumble covers 300.
         issue_cast(&mut g, QUILL, Slot::E, CastTarget::Point(p + east(100.0))).unwrap();
@@ -263,6 +269,38 @@ mod tests {
         .unwrap();
         finish_dash(&mut g, me);
         assert_eq!(g.champion(QUILL).pos, from + north * 300.0);
+    }
+
+    /// Volley's rectangle and Tumble's dash are as long as the abilities' ranges, so a
+    /// Balance that changes a range changes the ability itself, not only where it may
+    /// be aimed.
+    #[test]
+    fn volley_and_tumble_reach_their_ability_ranges() {
+        let mut b = crate::balance::Balance::default();
+        let quill = &mut b.champions[ChampionKind::Quill.index()].abilities;
+        quill[Slot::Q.index()].range = 800.0;
+        quill[Slot::E.index()].range = 450.0;
+        let mut g = Game::new(crate::game::GameConfig {
+            balance: std::sync::Arc::new(b),
+            ..crate::game::GameConfig::sandbox(0)
+        });
+        let p = open_point(0);
+        place(&mut g, QUILL, p);
+        learn_all(&mut g, QUILL);
+        hold_fire(&mut g, QUILL);
+        let far = spawn_dummy(&mut g, Some(Team::Red), p + east(750.0), 1000.0);
+        issue_cast(&mut g, QUILL, Slot::Q, CastTarget::Point(p + east(100.0))).unwrap();
+        g.tick();
+        assert!(hp(&g, far) < 1000.0, "Volley reaches 800");
+        let me = g.champion_id(QUILL);
+        let north = Vec2::new(0.0, 1.0);
+        issue_cast(&mut g, QUILL, Slot::E, CastTarget::Point(p + north * 100.0)).unwrap();
+        finish_dash(&mut g, me);
+        assert_eq!(
+            g.champion(QUILL).pos,
+            p + north * 450.0,
+            "Tumble covers 450"
+        );
     }
 
     #[test]
