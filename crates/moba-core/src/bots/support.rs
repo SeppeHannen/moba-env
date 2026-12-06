@@ -12,8 +12,8 @@ use crate::types::{Lane, Role, Seat, Slot, UnitId};
 
 /// Bushes this close to the river's centre line are the support's to ward.
 const RIVER_BAND: f32 = 1500.0;
-/// Walks over to ward one of its bushes this close, above `WARD_TRIP_HP` and with no
-/// enemy champion near.
+/// Walks over to ward one of its bushes this close and in straight sight, above
+/// `WARD_TRIP_HP` and with no enemy champion near.
 const WARD_TRIP_RADIUS: f32 = 1600.0;
 const WARD_TRIP_HP: f32 = 0.5;
 /// Leaves the choice of fights to the bot laner while it is this close.
@@ -63,6 +63,9 @@ pub(super) fn routine(bot: &mut ScriptedBot, cx: &Ctx, plan: &mut Plan) {
 }
 
 /// The nearest unwarded river bush close by, when the support is free to walk there.
+/// Only a bush in straight sight counts: the walk there then only brings it closer,
+/// while one behind a wall can lie out of range a few steps along the way round,
+/// which would turn the support back toward its bot laner every other decision.
 fn ward_trip(bot: &ScriptedBot, cx: &Ctx) -> Option<Vec2> {
     let me = &cx.obs.me;
     if me.ward_charges == 0 || cx.hp_frac() < WARD_TRIP_HP || cx.enemy_within(me.pos, SAFE_RADIUS) {
@@ -72,6 +75,7 @@ fn ward_trip(bot: &ScriptedBot, cx: &Ctx) -> Option<Vec2> {
     let (_, spot) = spots
         .iter()
         .filter(|&&(bush, p)| p.distance(me.pos) <= WARD_TRIP_RADIUS && !cx.warded(bush))
+        .filter(|&&(_, p)| cx.map.grid.line_of_sight(me.pos, p))
         .min_by(|a, b| {
             (a.1.distance(me.pos))
                 .total_cmp(&b.1.distance(me.pos))

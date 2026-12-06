@@ -815,9 +815,11 @@ fn drink(cx: &Ctx, plan: &mut Plan) {
 
 /// The bushes `seat` wards, each with the walkable point inside it nearest its centre:
 /// for a laner those beside its lane, for the support those along the river, for the
-/// jungler none.
+/// jungler none. Bush centres often sit where several cells are equally near; the one
+/// nearer the team's fountain wins, so mirror seats get mirror-image spots.
 fn ward_spots(map: &MapData, seat: Seat) -> Vec<(BushId, Vec2)> {
     let team = seat.team();
+    let home = map.fountains[team.index()];
     let lane = laner::lane(seat.role());
     let wanted = |p: Vec2| match (seat.role(), lane) {
         (_, Some(lane)) => {
@@ -838,6 +840,7 @@ fn ward_spots(map: &MapData, seat: Seat) -> Vec<(BushId, Vec2)> {
             lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
             hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
         }
+        let key = |c: Vec2| (c.distance(centre), c.distance(home));
         let mut best: Option<Vec2> = None;
         let mut y = (lo.y / cell).floor() * cell + cell / 2.0;
         while y <= hi.y {
@@ -845,7 +848,7 @@ fn ward_spots(map: &MapData, seat: Seat) -> Vec<(BushId, Vec2)> {
             while x <= hi.x {
                 let c = Vec2::new(x, y);
                 let inside = map.grid.bush_at(c) == Some(bush.id) && map.grid.is_walkable(c);
-                if inside && best.is_none_or(|b| c.distance(centre) < b.distance(centre)) {
+                if inside && best.is_none_or(|b| key(c) < key(b)) {
                     best = Some(c);
                 }
                 x += cell;
@@ -956,7 +959,8 @@ mod tests {
         items: [Option<ItemSlot>; 6],
     }
 
-    /// The first `RECORD_SECS` of a default bot match, sampled every second.
+    /// The first `RECORD_SECS` of a default bot match (all of it, if it ends sooner),
+    /// sampled every second.
     struct Recording {
         /// `samples[s][seat]`: the seat at `s` seconds.
         samples: Vec<[Sample; 10]>,
@@ -1017,6 +1021,9 @@ mod tests {
                 if s as u32 == secs_to_play {
                     break;
                 }
+            }
+            if game.outcome.is_some() {
+                break;
             }
             seats.decide(&mut game);
             game.tick();
@@ -1161,13 +1168,16 @@ mod tests {
         }
     }
 
+    /// Laners keep one `Push` order for minutes at a time, so a top laner issues
+    /// fewer than a hundred commands in a whole match; the floor only makes sure the
+    /// rate is measured over a real stream of commands.
     #[test]
     fn bot_reject_rate_under_5pct() {
         let r = recording();
         for seat in Seat::ALL {
             let issued = r.issued[seat.0 as usize];
             let rejected: Vec<_> = r.rejects.iter().filter(|r| r.1 == seat).collect();
-            assert!(issued >= 100, "{seat:?} issued only {issued} commands");
+            assert!(issued >= 50, "{seat:?} issued only {issued} commands");
             let rate = rejected.len() as f32 / issued as f32;
             assert!(
                 rate < 0.05,
@@ -1365,6 +1375,56 @@ mod tests {
             for seat in Seat::ALL {
                 assert_eq!((0..every).filter(|&t| due(seat, t, every)).count(), 1);
             }
+        }
+    }
+
+    /// Most bush centres sit on a cell corner or edge, so several cells are nearest
+    /// them; each seat must pick the mirror image of its counterpart's spot, or one
+    /// support walks farther to ward than the other in every game.
+    #[test]
+    fn mirror_seats_ward_mirrored_spots() {
+        let map = MapData::standard();
+        for role in Role::ALL {
+            let spots = |team: Team, mirrored: bool| {
+                let mut pts: Vec<(f32, f32)> = ward_spots(&map, Seat::of(team, role))
+                    .into_iter()
+                    .map(|(_, p)| if mirrored { crate::map::mirror(p) } else { p })
+                    .map(|p| (p.x, p.y))
+                    .collect();
+                pts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+                pts
+            };
+            assert_eq!(spots(Team::Blue, true), spots(Team::Red, false), "{role:?}");
+        }
+    }
+
+    /// A support walking back to its bot laner passes within ward-trip range of its
+    /// river bush, which lies behind a wall: the way there first leads away from it.
+    /// It must not start the trip, give it up, and start it again every decision; it
+    /// reaches its bot laner.
+    #[test]
+    fn support_does_not_stall_at_a_bush_behind_a_wall() {
+        for team in Team::ALL {
+            let mut g = crate::testkit::sandbox();
+            let at = |p: Vec2| match team {
+                Team::Blue => p,
+                Team::Red => crate::map::mirror(p),
+            };
+            let (support, carry) = (Seat::of(team, Role::Support), Seat::of(team, Role::Bot));
+            crate::testkit::place(&mut g, carry, at(Vec2::new(10400.0, 1050.0)));
+            crate::testkit::place(&mut g, support, at(Vec2::new(7250.0, 1050.0)));
+            let mut bot = ScriptedBot::new(support, 0);
+            let map = Arc::clone(&g.map);
+            for _ in 0..secs(20.0) {
+                if g.tick.is_multiple_of(EVERY) {
+                    for cmd in bot.decide(&g.observe(support, 0), &map) {
+                        g.issue_observed(support, cmd).unwrap();
+                    }
+                }
+                g.tick();
+            }
+            let gap = g.champion(support).pos.distance(g.champion(carry).pos);
+            assert!(gap < 1200.0, "{team:?}: {gap} from its bot laner");
         }
     }
 
