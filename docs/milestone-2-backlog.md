@@ -20,29 +20,6 @@ Numbers in brackets are lines of the milestone 1 progress ledger.
 - Same-site ties on the same tick are perfectly correlated; add the context unit's observable key to the hash salt in `ties::pick` [203].
 - The `ties.rs` doc overclaims that units with equal observable keys are indistinguishable to an observer; reword it [203].
 
-## Fairness and fog
-
-- `nearest_walkable` breaks its last distance tie by `ix + iy` (`map/grid.rs:232`), which favours Blue's side for a wall point exactly on the x+y=12000 mirror line [244].
-  No caller on the standard map reaches it (every anti-diagonal landmark and both pits are walkable), so it is deferred with that ruling; give it a team-aware final key if a caller ever can.
-- Target choices now break exact ties by what the choosing team sees (`ties::side_key`), but two units alike in position, kind, and team still fall back to unit order; reaching that needs two such units on the exact same point.
-- `AttackUnit` ends its order one tick early when the target was visible at the start of its death tick but left sight during it; it leaks nothing new [197].
-- The observation-id mapping matches `UnitId` with `{ .. }` patterns, so a new field would compile unmapped; bind fields explicitly [197].
-- `TeamIds::view` silently maps a never-seen id to `permute(u32::MAX)`; add a `debug_assert` [197].
-- The fog-equality test compares one instant; compare every second [197].
-
-## Rules and engine hardening
-
-- A straight-line chase leaves `path_goal` unset, so after losing line of sight the chaser can idle up to 9 ticks under the repath throttle [82].
-- `first_blocked` has a float edge where `t` can exceed 1.0, and `path.rs` duplicates the bounds check in `grid.rs` (`cell_open_signed`) [47].
-- `clamp_length` overflows for coordinates beyond about 1.8e19, so huge points collapse to the caster's position [120].
-- Kill credit falls back to `sources.first()` for non-champion kills (`economy.rs:244`) [108].
-- There is no global path budget for many minions chasing at once [108].
-- Recall's `draw_thresholds` run when Recall is issued rather than when it completes, and a bot's `call_at` survives the objective's death [210].
-- Bots' `can_come` counts allies healing in the fountain, recalling, or running home, so a doomed gather can hold for up to 45 s, and the Titan call level of 11 puts the first attempt near 25:00 [214].
-- The controller's Retreat picks the nearest tower in a straight line, which may lie ahead of the champion [184].
-- Camp buffs and the Titan blessing stay in a dead champion's statuses until it respawns; only its own `SelfView` shows them, so nothing leaks [147].
-- `landmark("mid lane")` returns `None` while "top lane" and "bot lane" resolve [197].
-
 ## Code structure
 
 - `controller.rs` repeats blocks (stop, cancel, and Hold three times; current target else nearest three times; the visible enemy minion test twice) and is due a `controller/farm.rs` split [184].
@@ -102,3 +79,33 @@ These deferred rows needed no further work after the final fix wave.
 - No `rust-version` [38]: the workspace declares 1.88, the verified minimum.
 - Line-hit ties and Arc Bolt on the caster's own point [120]: ties go through `ties::pick`, and the self-point is rejected.
 - 120 s determinism test [210]: a release-only full-match determinism test runs in CI.
+
+## Closed in milestone 2
+
+- `AttackUnit` ending its order one tick early for a target that left sight in its death tick [197]: the vision phase notes the units each team saw go (`Game::seen_going`), and only those end the order at once.
+  Any other target ends it after a full second out of sight.
+- `{ .. }` patterns in the observation-id mapping [197]: every field is bound by name, so a new one fails to compile until it is mapped or listed.
+- `TeamIds::view` silently mapping a never-seen id [197]: debug builds panic on it.
+- The fog-equality test comparing one instant [197]: it compares Blue's observations every game second for 100 s.
+- A straight-line chase idling under the repath throttle after losing line of sight [82]: a chase with no planned path to follow plans one at once.
+- `first_blocked`'s float edge and the bounds check duplicated in `path.rs` [47]: the walk always reaches the end cell and reports `t` at most 1.0, and A* uses `cell_open_signed`.
+  Before, a segment whose crossing into a wall end cell rounded just past `t = 1` read as clear.
+- `clamp_length` overflowing beyond about 1.8e19 [120]: a vector too long to square is divided by its largest component first, so the result stays finite up to `f32::MAX`.
+- Kill credit falling back to `sources.first()` for non-champion kills [108]: with no champion among the lethal hits, the other sources still on the map compete through `ties::pick`.
+- Recall's `draw_thresholds` running on issue, and `call_at` outliving its objective [210]: a bot draws its thresholds when a recall completes, and the jungler drops a call whose objective died.
+- Bots' `can_come` counting allies healing in the fountain, recalling, or running home [214]: an ally counts when it stands at the pit, or has the join HP and could walk there in a straight line at its champion's base move speed before the call lapses.
+- The controller's Retreat picking a tower that may lie ahead [184]: it heads for the nearest standing allied tower closer to the fountain than the champion, and for the fountain when there is none.
+- Camp buffs and the Titan blessing staying on a dead champion [147]: the death phase drops them.
+- `landmark("mid lane")` returning `None` [197]: it resolves to "map center" through `map::LANDMARK_ALIASES`.
+
+## Kept, with reason
+
+- `nearest_walkable` breaks its last distance tie by `ix + iy` (`map/grid.rs:237`), which favours Blue's side for a wall point exactly on the x+y=12000 mirror line [244].
+  It stays as it is: no caller on the standard map reaches it, since every anti-diagonal landmark and both pits are walkable.
+  Give it a team-aware final key if a caller ever can.
+- Target choices break exact ties by what the choosing team sees (`ties::side_key`), but two units alike in position, kind, and team still fall back to unit order.
+  It stays: reaching it needs two such units on the exact same point.
+- There is no global path budget for many minions chasing at once [108].
+  It stays: the engine is inside its 2-second target, and a budget shared by both teams' minions would make one side's paths wait on the other's by unit order.
+- The Titan call level of 11 puts the first attempt near 25:00 [214].
+  It stays: it is a tunable, and it changes only if pacing needs it.
