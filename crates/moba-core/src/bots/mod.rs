@@ -390,9 +390,12 @@ impl ScriptedBot {
 
     /// The order a called objective needs from this bot: gather at the pit (waiting
     /// there), then fight the monster once enough allies are there, and keep at it
-    /// until going home. Skips a gather too few allies can join.
+    /// until going home. Skips a gather too few allies can join: an ally counts when
+    /// it stands at the pit, or when it is healthy enough to join and could walk to
+    /// the pit at its champion's base move speed before the call lapses. Allies'
+    /// orders and recalls are private, so this reads only where they stand and their HP.
     fn objective_order(&self, cx: &Ctx) -> Option<StandingOrder> {
-        let (o, _) = self.call?;
+        let (o, until) = self.call?;
         let me = &cx.obs.me;
         let take = StandingOrder::TakeObjective(o);
         if me.order == take {
@@ -407,9 +410,13 @@ impl ScriptedBot {
             return None;
         }
         let allies: Vec<&AllyView> = cx.living_allies().collect();
+        let in_time = |a: &AllyView| {
+            let speed = cx.b.champion(a.champion).base.move_speed.max(1.0);
+            cx.now + a.pos.distance(pit) / speed <= until
+        };
         let can_come = allies
             .iter()
-            .filter(|a| near(a.pos) || joins(a.seat, a.hp / a.max_hp.max(1.0)))
+            .filter(|a| near(a.pos) || (joins(a.seat, a.hp / a.max_hp.max(1.0)) && in_time(a)))
             .count();
         let needed = CALLED[o as usize];
         if 1 + can_come < needed {
@@ -1426,6 +1433,47 @@ mod tests {
         assert!(
             !matches!(order, StandingOrder::Hold | StandingOrder::MoveTo(_)),
             "{order:?}"
+        );
+    }
+
+    /// Blue's jungler calls Titan; `secs_left` before the call lapses, Blue's mid, top,
+    /// and jungler stand at the pit and its bot laner, healthy, in the fountain (its
+    /// support is too hurt to join). Returns the order mid's bot gives.
+    fn gather_order(secs_left: f32) -> StandingOrder {
+        let mut g = crate::testkit::sandbox();
+        crate::jungle::spawn_objective(&mut g, Objective::Titan);
+        let pit = g.map.pit(Objective::Titan);
+        let ping = Action::Ping {
+            pos: pit,
+            kind: PingKind::Objective,
+        };
+        g.issue(Seat::of(Team::Blue, Role::Jungle), Command::Act(ping))
+            .unwrap();
+        g.advance(secs(CALL_SECS - secs_left));
+        for (k, role) in [Role::Mid, Role::Top, Role::Jungle].into_iter().enumerate() {
+            let at = pit + Vec2::new(-600.0, -150.0 + 150.0 * k as f32);
+            let at = g.map.grid.nearest_walkable(at);
+            crate::testkit::place(&mut g, Seat::of(Team::Blue, role), at);
+        }
+        let support = g.champion_id(Seat::of(Team::Blue, Role::Support));
+        let u = g.unit_mut(support).unwrap();
+        u.hp = (JOIN_HP - 0.2) * u.stats.max_hp;
+        let mid = Seat::of(Team::Blue, Role::Mid);
+        let mut seats = BotSeats::new(&g, 1);
+        seats.decide(&mut g);
+        g.champion_state(mid).order.clone()
+    }
+
+    /// Four are needed for Titan. With the call young, the bot laner in the fountain
+    /// can walk to the pit in time, so mid waits there; with 5 s left it cannot, so mid
+    /// does not wait for it.
+    #[test]
+    fn bots_count_only_allies_who_can_reach_the_pit_before_the_call_lapses() {
+        assert_eq!(gather_order(CALL_SECS - 1.0), StandingOrder::Hold);
+        let late = gather_order(5.0);
+        assert!(
+            !matches!(late, StandingOrder::Hold | StandingOrder::MoveTo(_)),
+            "{late:?}"
         );
     }
 
