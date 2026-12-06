@@ -3,6 +3,7 @@
 use crate::game::{Game, GameConfig};
 use crate::map::{CELL, MAP_SIZE, MapData};
 use crate::math::Vec2;
+use crate::obs_id::TeamIds;
 use crate::orders::{Action, CastTarget, Command, Reject, WardKind};
 use crate::stats::Stats;
 use crate::types::{DT, Lane, Seat, Slot, Team, Tick, UnitId, secs};
@@ -126,6 +127,49 @@ pub fn assert_close(actual: f32, expected: f32) {
 
 pub fn run_secs(g: &mut Game, s: f32) {
     g.advance(secs(s));
+}
+
+/// The observation-equivalence check for two worlds that differ only in state `team`
+/// cannot see: ticks `a` and `b` side by side for `ticks` ticks, and asserts that
+/// every seat of `team` observes exactly the same in both, before the first tick and
+/// after each one. It also asserts that the team's standing orders play out alike:
+/// each of its champions has the same attack target (by observed id), windup, attack
+/// timer, and path in both. Call it again after changing both worlds alike (or only
+/// in what `team` cannot see) to check further.
+#[track_caller]
+pub fn assert_team_sees_alike(a: &mut Game, b: &mut Game, team: Team, ticks: u32) {
+    let seats = Seat::ALL.into_iter().filter(|s| s.team() == team);
+    // What the standing-order controller has `seat`'s champion doing.
+    let doing = |g: &Game, seat: Seat| {
+        let u = g.champion(seat);
+        let target = u.attack.target.map(|id| TeamIds::new(g, team).view(id));
+        let a = &u.attack;
+        (
+            target,
+            a.windup_done_at,
+            a.next_attack_at,
+            u.path.clone(),
+            u.path_goal,
+        )
+    };
+    for step in 0..=ticks {
+        if step > 0 {
+            a.tick();
+            b.tick();
+        }
+        for seat in seats.clone() {
+            let (x, y) = (a.observe(seat, 0), b.observe(seat, 0));
+            let at = format!("tick {}, {seat:?}", x.tick);
+            // Part by part first, so a failure prints only what differs.
+            assert_eq!(x.me, y.me, "{at}: me");
+            assert_eq!(x.allies, y.allies, "{at}: allies");
+            assert_eq!(x.enemies, y.enemies, "{at}: enemies");
+            assert_eq!(x.units, y.units, "{at}: units");
+            assert_eq!(x.structures, y.structures, "{at}: structures");
+            assert_eq!(x, y, "{at}");
+            assert_eq!(doing(a, seat), doing(b, seat), "{at}: standing order");
+        }
+    }
 }
 
 /// The `i`-th point, scanning a 250-unit lattice row by row from the bottom-left,

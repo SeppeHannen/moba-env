@@ -8,7 +8,7 @@ use crate::math::Vec2;
 use crate::orders::{Reject, WardKind};
 use crate::stats::Stats;
 use crate::ties;
-use crate::types::{Seat, Team, UnitId, secs};
+use crate::types::{Seat, Team, Tick, UnitId, secs};
 use crate::unit::{StatusKind, Unit, UnitKind, WardState};
 use std::sync::Arc;
 
@@ -43,6 +43,15 @@ pub(crate) struct Source {
     sentry: bool,
 }
 
+/// Whether `u` is still on the map once tick `tick` is over: alive, and not a ward
+/// whose lifetime ends with this tick. The cleanup phase drops wards by this rule, and
+/// the vision phase before it counts only these units, so no unit gives vision on the
+/// tick it goes, and a team never first sees a unit that is gone before the team can
+/// observe it (a sighting it never observed would shift its later observed ids).
+fn outlasts(u: &Unit, tick: Tick) -> bool {
+    u.alive && !matches!(&u.kind, UnitKind::Ward(w) if w.expires_at.is_some_and(|t| t <= tick + 1))
+}
+
 /// How far `u` sees, if it gives its team vision: living champions, minions, towers,
 /// and wards do; monsters, barracks, and cores do not.
 fn sight(b: &VisionBalance, u: &Unit) -> Option<f32> {
@@ -65,7 +74,7 @@ fn sight(b: &VisionBalance, u: &Unit) -> Option<f32> {
     }
 }
 
-/// The vision sources among `team`'s units, where they stand now.
+/// The vision sources among `team`'s units that outlast this tick, where they stand now.
 fn sources(game: &Game, team: Team) -> Vec<Source> {
     let (b, grid) = (&game.config.balance.vision, &game.map.grid);
     let source = |u: &Unit| {
@@ -76,8 +85,8 @@ fn sources(game: &Game, team: Team) -> Vec<Source> {
             sentry: matches!(&u.kind, UnitKind::Ward(w) if w.kind == WardKind::Sentry),
         })
     };
-    let own = game.units.iter().filter(|u| u.team == Some(team));
-    own.filter_map(source).collect()
+    let own = |u: &&Unit| u.team == Some(team) && outlasts(u, game.tick);
+    game.units.iter().filter(own).filter_map(source).collect()
 }
 
 /// Whether source `s` sees something of `radius` at `pos`, standing in `bush`: within
@@ -102,13 +111,14 @@ pub fn sees_point(game: &Game, team: Team, p: Vec2) -> bool {
 }
 
 /// Vision phase: sets every unit's `visible_to`. A team always sees its own units
-/// and every structure, alive or not. It sees another living unit that is revealed
-/// (`StatusKind::Revealed`), or that is within the sight radius (edge to edge) of
-/// one of its sources with a clear line between their centres, where a unit in a
-/// bush is seen only from inside the same bush and a stealth ward only by sentry
-/// wards. Every unit is judged from the same state, so unit order cannot matter.
+/// and every structure, alive or not. It sees another unit that outlasts this tick
+/// (`outlasts`) and is revealed (`StatusKind::Revealed`) or within the sight radius
+/// (edge to edge) of one of its sources with a clear line between their centres,
+/// where a unit in a bush is seen only from inside the same bush and a stealth ward
+/// only by sentry wards. Every unit is judged from the same state, so unit order
+/// cannot matter.
 pub(crate) fn vision_phase(game: &mut Game) {
-    let grid = &game.map.grid;
+    let (grid, now) = (&game.map.grid, game.tick);
     let sources = Team::ALL.map(|team| sources(game, team));
     let seen: Vec<[bool; 2]> = game
         .units
@@ -118,7 +128,8 @@ pub(crate) fn vision_phase(game: &mut Game) {
                 return [true; 2];
             }
             Team::ALL.map(|team| {
-                u.team == Some(team) || (u.alive && seen_by(grid, &sources[team.index()], u))
+                u.team == Some(team)
+                    || (outlasts(u, now) && seen_by(grid, &sources[team.index()], u))
             })
         })
         .collect();
@@ -143,7 +154,8 @@ pub(crate) fn vision_phase(game: &mut Game) {
     game.vision_sources = sources;
 }
 
-/// Whether a team with `sources` sees `u`, a living unit of another team or none.
+/// Whether a team with `sources` sees `u`, a unit of another team or none that
+/// outlasts this tick.
 fn seen_by(grid: &NavGrid, sources: &[Source], u: &Unit) -> bool {
     if u.statuses.iter().any(|s| s.kind == StatusKind::Revealed) {
         return true;
@@ -282,13 +294,12 @@ pub(crate) fn hit_ward(game: &mut Game, ward: UnitId, source: UnitId) {
     }
 }
 
-/// Cleanup phase: drops dead wards, and stealth wards whose lifetime ends with this tick.
+/// Cleanup phase: drops dead wards, and stealth wards whose lifetime ends with this
+/// tick: every ward that does not outlast it (`outlasts`).
 pub(crate) fn cleanup_phase(game: &mut Game) {
-    let next = game.tick + 1;
-    game.units.retain(|u| match &u.kind {
-        UnitKind::Ward(w) => u.alive && w.expires_at.is_none_or(|t| t > next),
-        _ => true,
-    });
+    let now = game.tick;
+    game.units
+        .retain(|u| !matches!(u.kind, UnitKind::Ward(_)) || outlasts(u, now));
 }
 
 #[cfg(test)]
@@ -790,12 +801,48 @@ mod tests {
         let p = open_point(0);
         place(&mut g, BLUE, p);
         ward(&mut g, BLUE, p, WardKind::Stealth).unwrap();
+        home(&mut g, BLUE);
         let w = wards_of(&g, BLUE, WardKind::Stealth)[0];
         let life = secs(vb().stealth_ward_secs);
         g.advance(life - 1);
         assert!(g.unit(w).is_some());
+        assert!(sees_point(&g, Team::Blue, p));
         g.advance(1);
         assert!(g.unit(w).is_none());
+        // Its sight went with it: no vision from a ward that is gone.
+        assert!(!sees_point(&g, Team::Blue, p));
+    }
+
+    /// A Red stealth ward that Blue's sentry first covers on the tick its lifetime ends
+    /// is gone before Blue ever observes it, so it must change nothing Blue observes,
+    /// observed ids included.
+    #[test]
+    fn ward_expiring_as_first_seen_changes_no_observation() {
+        let p = open_point(0);
+        let world = |red_ward: bool| {
+            let mut g = sandbox();
+            place(&mut g, BLUE, p);
+            give_sentries(&mut g, BLUE, 1);
+            if red_ward {
+                let w = spawn_ward(&mut g, RED, WardKind::Stealth, p + Vec2::new(300.0, 0.0));
+                assert!(!is_visible(&g, Team::Blue, w));
+                let last = g.tick;
+                match &mut g.unit_mut(w).unwrap().kind {
+                    UnitKind::Ward(state) => state.expires_at = Some(last + 1),
+                    _ => unreachable!(),
+                }
+            }
+            // Blue's sentry first covers the ward in the vision phase of its last tick.
+            ward(&mut g, BLUE, p + Vec2::new(200.0, 0.0), WardKind::Sentry).unwrap();
+            g
+        };
+        let (mut a, mut b) = (world(true), world(false));
+        assert_team_sees_alike(&mut a, &mut b, Team::Blue, 5);
+        // A Red minion Blue sees later gets the same observed id in both worlds.
+        for g in [&mut a, &mut b] {
+            spawn_dummy(g, Some(Team::Red), p + Vec2::new(0.0, 300.0), 100.0);
+        }
+        assert_team_sees_alike(&mut a, &mut b, Team::Blue, 20);
     }
 
     #[test]
