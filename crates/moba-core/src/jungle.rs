@@ -139,10 +139,13 @@ pub(crate) fn monster_phase(game: &mut Game) {
 }
 
 /// A monster keeps its target while that champion is alive and within the leash
-/// radius of the monster's home. Without one it turns on a champion that hit it
-/// (or a campmate) since its last reset and is within that radius, chosen with the
-/// seeded `Rng`; failing that, or once it is itself beyond the leash radius, it
-/// resets: it walks home invulnerable and is restored to full HP there.
+/// radius of the monster's home. Without one it turns on one of its `attackers`
+/// within that radius, chosen with the seeded `Rng`: for an idle monster, the
+/// champions that hit it (or a campmate) since its previous pass; for one that lost
+/// its target, those that hit it during the fight. Failing that it forgets its
+/// attackers, and if it is away from home or hurt, or once it is itself beyond the
+/// leash radius, it resets: it walks home invulnerable and is restored to full HP
+/// there.
 fn run_monster(game: &mut Game, i: usize) {
     let leash = game.balance().jungle.leash_range;
     let u = &game.units[i];
@@ -169,13 +172,17 @@ fn run_monster(game: &mut Game, i: usize) {
             (false, Some(t)) => Some(t),
             (false, None) => pick(game, &candidates),
         };
-        if m.leash_target.is_none() && (leashed || pos != m.home || hurt) {
-            m.resetting = true;
+        if m.leash_target.is_none() {
+            // Hits it cannot answer now are forgotten, so an idle monster's first pick
+            // only ever sees hits since its previous pass.
             m.attackers.clear();
-            let now = game.tick;
-            let u = &mut game.units[i];
-            u.attack.cancel(now);
-            u.statuses.clear();
+            if leashed || pos != m.home || hurt {
+                m.resetting = true;
+                let now = game.tick;
+                let u = &mut game.units[i];
+                u.attack.cancel(now);
+                u.statuses.clear();
+            }
         }
     }
     if m.resetting {
@@ -609,6 +616,33 @@ mod tests {
         let u = g.unit(golem).unwrap();
         assert_eq!((u.pos, u.hp), (home, full));
         assert!(state(&g, golem).attackers.is_empty());
+    }
+
+    #[test]
+    fn idle_campmates_forget_old_hits() {
+        let mut g = sandbox();
+        let bats = {
+            let c = camp(&g, Team::Blue, CampKind::Bats);
+            spawn_camp(&mut g, c)
+        };
+        let leash = g.balance().jungle.leash_range;
+        // Thorn kills one bat from a spot inside its leash radius but outside those
+        // of the other three.
+        let (a, b) = (state(&g, bats[0]).home, state(&g, bats[3]).home);
+        let spot = b + (b - a).normalized() * (leash - 50.0);
+        for &bat in &bats[..3] {
+            assert!(state(&g, bat).home.distance(spot) > leash);
+        }
+        place(&mut g, THORN, spot);
+        kill(&mut g, bats[3], THORN);
+        g.tick();
+        run_secs(&mut g, 30.0);
+        // Long afterwards Thorn walks up to the camp without touching it.
+        place(&mut g, THORN, a);
+        g.tick();
+        for &bat in &bats[..3] {
+            assert_eq!(state(&g, bat).leash_target, None, "unprovoked");
+        }
     }
 
     #[test]

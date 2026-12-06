@@ -241,8 +241,8 @@ pub struct MonsterState {
     pub home: Vec2,
     /// The champion it is fighting.
     pub leash_target: Option<UnitId>,
-    /// Champions that damaged it (or a campmate) since it last reset, in ascending id
-    /// order: the ones it may turn on when it has no target.
+    /// Champions that damaged it (or a campmate) since its last pass without a target, in
+    /// ascending id order: the ones it may turn on when it has no target.
     pub attackers: Vec<UnitId>,
     /// Walking home after a leash: invulnerable, unaffected by statuses, and restored
     /// to full HP on arrival.
