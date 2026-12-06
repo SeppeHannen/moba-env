@@ -91,9 +91,11 @@ impl<'a> TeamIds<'a> {
     }
 
     /// The team's id for unit `id`. Every unit the team sees, and every unit it ever
-    /// targeted, has been seen; any other maps past every sighting.
+    /// targeted, has been seen; asking for any other is a bug, which debug builds
+    /// panic on and release builds map past every sighting.
     pub(crate) fn view(&self, id: UnitId) -> UnitId {
         let index = self.sightings.index.get(&id).copied();
+        debug_assert!(index.is_some(), "{id:?} was never seen by the team");
         UnitId(permute(&self.keys, index.unwrap_or(u32::MAX)))
     }
 
@@ -211,5 +213,15 @@ mod tests {
         let keys = round_keys(7, Team::Blue);
         let small: Vec<u32> = (0..4).map(|x| permute(&keys, x)).collect();
         assert!(small.iter().all(|&y| y > u32::from(u16::MAX)), "{small:?}");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "never seen")]
+    fn viewing_a_unit_the_team_never_saw_panics_in_debug() {
+        let mut g = crate::testkit::sandbox();
+        let fog = g.map.landmark("red north jungle").unwrap().pos;
+        let hidden = crate::testkit::spawn_dummy(&mut g, Some(Team::Red), fog, 100.0);
+        TeamIds::new(&g, Team::Blue).view(hidden);
     }
 }
