@@ -22,7 +22,7 @@ The deferred engine work is listed in `docs/milestone-2-backlog.md`; Tasks 1 to 
 - Observation rule: bots and the harness read the game only through `Game::observe` and command it only through `Game::issue_observed`; nothing keys on internal `UnitId`s.
   Recording and replay code may read `Game` directly (it is not an agent), and snapshots use internal ids.
 - No observation or standing-order outcome may change when only hidden enemy state changes.
-- Pacing (spec 6.13): after any change to game behavior, `cargo test --release -- --ignored --skip bench_` (every target on seeds 1 to 80) passes and `moba stats --seed-start 81 --games 40` is reported; the spec's targets are never edited.
+- Pacing (spec 6.13): after any change to game behavior, `cargo test --release -- --ignored --skip bench_` (every target on seeds 1 to 400) passes and `moba stats --seed-start 401 --games 80` is reported; the spec's targets are never edited.
 - Spec 8, verbatim: "Output is plain-text JSON matching a schema given in the system prompt: `standing_order`, `actions[]`, optional `chat` (at most 200 characters, team only), optional `notes`. The parser takes the last JSON object in the response. No provider tool-calling."
 - Spec 8: "All ten seats decide at the same tick, every `decision_interval` game seconds (default 4.0, configurable); model calls run concurrently." The default per-call timeout is 120 seconds of wall-clock time; latency is recorded per call.
 - Spec 2: "Fair comparisons: every model gets the same scaffold, the same observation format, and both sides of the map across a series." Nothing in a prompt depends on which model fills the seat.
