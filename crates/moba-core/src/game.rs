@@ -6,14 +6,13 @@ use crate::controller;
 use crate::economy;
 use crate::effects::{self, Zone};
 use crate::events::Event;
-use crate::hash::StateHasher;
 use crate::items;
 use crate::jungle::{self, JungleState};
 use crate::map::MapData;
 use crate::math::Vec2;
 use crate::minions;
 use crate::obs_id::Sightings;
-use crate::orders::{PingKind, StandingOrder};
+use crate::orders::PingKind;
 use crate::stats::{DamageType, StatMods, Stats, effective_stats};
 use crate::structures;
 use crate::types::{DT, Seat, TICKS_PER_SEC, Team, Tick, UnitId};
@@ -119,11 +118,11 @@ pub struct Game {
     pub teams: [TeamStats; 2],
     /// Camp and epic objective spawn timers.
     pub jungle: JungleState,
-    next_id: u32,
+    pub(crate) next_id: u32,
     /// Indexed by seat.
-    champion_ids: [UnitId; 10],
+    pub(crate) champion_ids: [UnitId; 10],
     /// Lethal hits since the last death phase: (victim, source of the killing blow).
-    killing_blows: Vec<(UnitId, Option<UnitId>)>,
+    pub(crate) killing_blows: Vec<(UnitId, Option<UnitId>)>,
     /// Casts paid for since the last tick, in the order they were issued.
     pub(crate) casts: Vec<PendingCast>,
     /// Summoner spells paid for since the last tick, in the order they were issued.
@@ -304,45 +303,6 @@ impl Game {
         self.tick as f32 / TICKS_PER_SEC as f32
     }
 
-    /// Fingerprint of the tick, every unit's id, position, HP, mana, liveness and
-    /// status count, each champion's gold, experience, level, order kind, items, ward
-    /// charges, and recall, and each ward's owner, kind, and expiry.
-    pub fn state_hash(&self) -> u64 {
-        let mut h = StateHasher::new();
-        h.u32(self.tick);
-        for u in &self.units {
-            h.u32(u.id.0);
-            h.f32(u.pos.x);
-            h.f32(u.pos.y);
-            h.f32(u.hp);
-            h.f32(u.mana);
-            h.bool(u.alive);
-            h.u32(u.statuses.len() as u32);
-            if let Some(c) = u.champion() {
-                h.f32(c.gold);
-                h.f32(c.xp);
-                h.u32(u32::from(c.level));
-                h.u32(order_code(&c.order));
-                for slot in &c.items {
-                    h.bool(slot.is_some());
-                    if let Some(s) = slot {
-                        h.u32(s.id.index() as u32);
-                        h.u32(u32::from(s.count));
-                    }
-                }
-                h.u32(u32::from(c.ward_charges));
-                h.u32(c.ward_recharge_at);
-                h.u32(c.recall_done_at.map_or(0, |t| t + 1));
-            }
-            if let UnitKind::Ward(w) = &u.kind {
-                h.u32(u32::from(w.owner.0));
-                h.u32(w.kind as u32);
-                h.u32(w.expires_at.map_or(0, |t| t + 1));
-            }
-        }
-        h.finish()
-    }
-
     /// Minion waves, passive income, champion respawns, barracks respawns, camps,
     /// epic objectives, and stealth ward charges.
     fn spawn_phase(&mut self) {
@@ -518,26 +478,9 @@ pub(crate) fn spawn_point(map: &MapData, seat: Seat) -> Vec2 {
     map.fountains[seat.team().index()] + Vec2::new(dx, dy)
 }
 
-/// Stable number for each standing order kind, used by `state_hash`.
-fn order_code(order: &StandingOrder) -> u32 {
-    match order {
-        StandingOrder::Hold => 0,
-        StandingOrder::MoveTo(_) => 1,
-        StandingOrder::AttackUnit { .. } => 2,
-        StandingOrder::AttackMove(_) => 3,
-        StandingOrder::Farm(_) => 4,
-        StandingOrder::Push(_) => 5,
-        StandingOrder::ClearCamp(_) => 6,
-        StandingOrder::TakeObjective(_) => 7,
-        StandingOrder::Follow(_) => 8,
-        StandingOrder::Retreat => 9,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::items::{ItemId, ItemSlot};
     use crate::orders::{Command, StandingOrder};
     use crate::stats::DamageType;
     use crate::testkit::*;
@@ -645,20 +588,5 @@ mod tests {
         assert_eq!(a.state_hash(), b.state_hash());
         a.advance(1);
         assert_ne!(a.state_hash(), b.state_hash());
-    }
-
-    /// Item id and stack count are hashed apart, so a stack of 16 cannot read as the
-    /// next item's empty stack.
-    #[test]
-    fn item_slot_hash_has_no_collisions() {
-        let with = |id: ItemId, count: u8| {
-            let mut g = sandbox();
-            let me = g.champion_id(Seat(0));
-            g.unit_mut(me).unwrap().champion_mut().unwrap().items[0] = Some(ItemSlot { id, count });
-            g.state_hash()
-        };
-        assert_eq!(ItemId::IronBlade.index(), 0);
-        assert_eq!(ItemId::ApprenticeTome.index(), 1);
-        assert_ne!(with(ItemId::IronBlade, 16), with(ItemId::ApprenticeTome, 0));
     }
 }

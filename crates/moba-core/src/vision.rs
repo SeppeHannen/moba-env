@@ -2,10 +2,12 @@
 
 use crate::balance::VisionBalance;
 use crate::game::Game;
+use crate::hash::StateHasher;
 use crate::items::{self, ItemId};
 use crate::map::{BushId, NavGrid, StructureKind};
 use crate::math::Vec2;
 use crate::orders::{Reject, WardKind};
+use crate::state_hash::Fingerprint;
 use crate::stats::Stats;
 use crate::ties;
 use crate::types::{Seat, Team, Tick, UnitId, secs};
@@ -41,6 +43,21 @@ pub(crate) struct Source {
     bush: Option<BushId>,
     /// Only sentry wards see stealth wards.
     sentry: bool,
+}
+
+impl Fingerprint for Source {
+    fn fingerprint(&self, h: &mut StateHasher) {
+        let Source {
+            pos,
+            reach,
+            bush,
+            sentry,
+        } = self;
+        pos.fingerprint(h);
+        reach.fingerprint(h);
+        bush.fingerprint(h);
+        sentry.fingerprint(h);
+    }
 }
 
 /// Whether `u` is still on the map once tick `tick` is over: alive, and not a ward

@@ -20,6 +20,7 @@ pub mod observe;
 pub mod orders;
 pub mod rng;
 mod sha256;
+mod state_hash;
 pub mod stats;
 pub mod structures;
 #[cfg(test)]

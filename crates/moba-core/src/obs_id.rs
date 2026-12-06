@@ -13,8 +13,10 @@
 
 use crate::events::Event;
 use crate::game::Game;
+use crate::hash::StateHasher;
 use crate::orders::{Action, CastTarget, Command, StandingOrder};
 use crate::rng::{Rng, derive_seed};
+use crate::state_hash::Fingerprint;
 use crate::types::{Team, UnitId};
 use std::collections::BTreeMap;
 
@@ -42,6 +44,17 @@ impl Sightings {
             e.insert(next);
             self.first_seen.push(id);
         }
+    }
+}
+
+impl Fingerprint for Sightings {
+    /// The first-seen order; `index` is its inverse.
+    fn fingerprint(&self, h: &mut StateHasher) {
+        let Sightings {
+            first_seen,
+            index: _,
+        } = self;
+        first_seen.fingerprint(h);
     }
 }
 
