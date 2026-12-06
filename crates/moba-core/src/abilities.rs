@@ -185,15 +185,16 @@ pub fn heal_amount(b: &SummonerBalance, level: u8) -> f32 {
 }
 
 /// Validates a summoner spell for `seat` and pays for it: its cooldown starts now
-/// (ability haste does not shorten it). It resolves with the next tick's casts (see
-/// `champions::resolve_casts`). Checks in order: `NotAvailable` (Smite outside the
-/// jungle seat, Heal in it); `Dead`; `Disabled` (stunned or dashing, or for Flash
-/// rooted); `OnCooldown`; `Disabled` again for a Flash when the caster already has a
-/// move pending this tick; then the target: a finite point for Flash (else
-/// `InvalidPoint`), pulled to within range and into the map; for Smite a unit in
-/// sight (else `NotVisible`, whether it is hidden, dead, removed or never existed)
-/// that is a living enemy or neutral minion or monster (else `InvalidTarget`) within
-/// range (else `OutOfRange`); nothing for Heal. A rejected spell costs nothing.
+/// (ability haste does not shorten it) and any recall is cancelled. It resolves with
+/// the next tick's casts (see `champions::resolve_casts`). Checks in order:
+/// `NotAvailable` (Smite outside the jungle seat, Heal in it); `Dead`; `Disabled`
+/// (stunned or dashing, or for Flash rooted); `OnCooldown`; `Disabled` again for a
+/// Flash when the caster already has a move pending this tick; then the target: a
+/// finite point for Flash (else `InvalidPoint`), pulled to within range and into the
+/// map; for Smite a unit in sight (else `NotVisible`, whether it is hidden, dead,
+/// removed or never existed) that is a living enemy or neutral minion or monster
+/// (else `InvalidTarget`) within range (else `OutOfRange`); nothing for Heal. A
+/// rejected spell costs nothing.
 pub(crate) fn cast_summoner(
     game: &mut Game,
     seat: Seat,
@@ -261,6 +262,7 @@ pub(crate) fn cast_summoner(
         Summoner::Flash => c.flash_ready_at = ready_at,
         Summoner::Smite | Summoner::Heal => c.spell_ready_at = ready_at,
     }
+    c.recall_done_at = None;
     game.summoners.push(PendingSummoner {
         caster,
         spell,
@@ -344,15 +346,15 @@ pub fn max_rank(slot: Slot, level: u8) -> u8 {
     }
 }
 
-/// Validates a cast for `seat` and pays for it: the mana is spent and the hasted
-/// cooldown starts now. The cast resolves at the start of the next tick (see
-/// `champions::resolve_casts`). Checks in order: `Dead`; `Disabled` (stunned or
-/// dashing, or rooted for an ability that moves the caster); `NotLearned`;
-/// `OnCooldown`; `NotEnoughMana`; `Disabled` again for an ability that moves the
-/// caster when it already has a move pending (see `move_pending`); then the target:
-/// `InvalidTarget` for the wrong kind of target; for a unit, `NotVisible` when the
-/// caster's team does not see it (whether it is hidden, dead, removed or never
-/// existed), then `InvalidTarget` for the wrong team or kind of unit and
+/// Validates a cast for `seat` and pays for it: the mana is spent, the hasted
+/// cooldown starts now, and any recall is cancelled. The cast resolves at the start
+/// of the next tick (see `champions::resolve_casts`). Checks in order: `Dead`;
+/// `Disabled` (stunned or dashing, or rooted for an ability that moves the caster);
+/// `NotLearned`; `OnCooldown`; `NotEnoughMana`; `Disabled` again for an ability that
+/// moves the caster when it already has a move pending (see `move_pending`); then the
+/// target: `InvalidTarget` for the wrong kind of target; for a unit, `NotVisible`
+/// when the caster's team does not see it (whether it is hidden, dead, removed or
+/// never existed), then `InvalidTarget` for the wrong team or kind of unit and
 /// `OutOfRange` beyond range; for a point, `InvalidPoint` when it is not finite or,
 /// for a directional ability, on the caster. A rejected cast costs nothing.
 pub(crate) fn cast(
@@ -392,7 +394,9 @@ pub(crate) fn cast(
     let (caster, now) = (me.id, game.tick);
     let u = game.unit_mut(caster).expect("champions are never removed");
     u.mana -= def.mana[r];
-    u.champion_mut().expect("champion state").ready_at[slot.index()] = now + cooldown;
+    let c = u.champion_mut().expect("champion state");
+    c.ready_at[slot.index()] = now + cooldown;
+    c.recall_done_at = None;
     game.casts.push(PendingCast {
         caster,
         slot,
@@ -404,7 +408,7 @@ pub(crate) fn cast(
 
 /// Stunned during tick `now`, when the cast would resolve; statuses that expire at
 /// `now` are removed as it starts.
-fn stunned_during(u: &Unit, now: Tick) -> bool {
+pub(crate) fn stunned_during(u: &Unit, now: Tick) -> bool {
     u.statuses
         .iter()
         .any(|s| s.kind == StatusKind::Stun && s.expires_at > now)

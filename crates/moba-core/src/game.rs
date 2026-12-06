@@ -12,7 +12,7 @@ use crate::jungle::{self, JungleState};
 use crate::map::MapData;
 use crate::math::Vec2;
 use crate::minions;
-use crate::orders::StandingOrder;
+use crate::orders::{PingKind, StandingOrder};
 use crate::rng::Rng;
 use crate::stats::{DamageType, StatMods, Stats, effective_stats};
 use crate::structures;
@@ -93,6 +93,15 @@ pub struct TeamStats {
     pub ember_stacks: u8,
 }
 
+/// A map marker a champion placed for its teammates (spec section 7.2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ping {
+    pub seat: Seat,
+    pub pos: Vec2,
+    pub kind: PingKind,
+    pub tick: Tick,
+}
+
 #[derive(Clone, Debug)]
 pub struct Game {
     pub tick: Tick,
@@ -103,6 +112,8 @@ pub struct Game {
     pub projectiles: Vec<Projectile>,
     pub zones: Vec<Zone>,
     pub events: Vec<(Tick, Event)>,
+    /// Every ping so far, in the order placed.
+    pub pings: Vec<Ping>,
     pub outcome: Option<Outcome>,
     /// Indexed by `Team::index()`.
     pub teams: [TeamStats; 2],
@@ -137,6 +148,7 @@ impl Game {
             projectiles: Vec::new(),
             zones: Vec::new(),
             events: Vec::new(),
+            pings: Vec::new(),
             outcome: None,
             teams: [TeamStats::default(), TeamStats::default()],
             next_id: 0,
@@ -250,7 +262,8 @@ impl Game {
     }
 
     /// Advances the match by one tick: casts issued since the last tick resolve,
-    /// then the phases run. Does nothing once the match has an outcome.
+    /// then the phases run; recalls that survived the tick's damage complete just
+    /// before vision. Does nothing once the match has an outcome.
     pub fn tick(&mut self) {
         if self.outcome.is_some() {
             return;
@@ -262,6 +275,7 @@ impl Game {
         self.movement_phase();
         combat::combat_phase(self);
         self.death_phase();
+        controller::recall_phase(self);
         vision::vision_phase(self);
         self.cleanup_phase();
     }
@@ -277,8 +291,8 @@ impl Game {
     }
 
     /// Fingerprint of the tick, every unit's id, position, HP, mana, liveness and
-    /// status count, each champion's gold, experience, level, order kind, items, and
-    /// ward charges, and each ward's owner, kind, and expiry.
+    /// status count, each champion's gold, experience, level, order kind, items, ward
+    /// charges, and recall, and each ward's owner, kind, and expiry.
     pub fn state_hash(&self) -> u64 {
         let mut h = StateHasher::new();
         h.u32(self.tick);
@@ -300,6 +314,7 @@ impl Game {
                 }
                 h.u32(u32::from(c.ward_charges));
                 h.u32(c.ward_recharge_at);
+                h.u32(c.recall_done_at.map_or(0, |t| t + 1));
             }
             if let UnitKind::Ward(w) = &u.kind {
                 h.u32(u32::from(w.owner.0));
@@ -357,11 +372,13 @@ impl Game {
         structures::fountain_phase(self);
     }
 
-    /// Champions carry out their standing orders; minions, towers, and monsters pick
-    /// targets and act.
+    /// Champions carry out their standing orders, each seeing the others' attack
+    /// targets as they were when the phase began (so seat order does not matter);
+    /// minions, towers, and monsters pick targets and act.
     fn ai_phase(&mut self) {
+        let targets = Seat::ALL.map(|s| self.champion(s).attack.target);
         for seat in Seat::ALL {
-            controller::run_champion(self, self.champion_id(seat));
+            controller::run_champion(self, self.champion_id(seat), &targets);
         }
         minions::minion_phase(self);
         structures::tower_phase(self);

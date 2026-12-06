@@ -102,6 +102,14 @@ pub fn finish_dash(g: &mut Game, id: UnitId) -> Tick {
     panic!("the dash never ended");
 }
 
+/// Keeps a champion from starting basic attacks, so that `Hold`, which attacks
+/// enemies in range, leaves a test's targets alone.
+pub fn hold_fire(g: &mut Game, seat: Seat) {
+    let id = g.champion_id(seat);
+    let u = g.unit_mut(id).expect("champions are never removed");
+    u.attack.next_attack_at = Tick::MAX;
+}
+
 /// HP a unit regenerates over `ticks` ticks at its current regeneration.
 pub fn regen(g: &Game, id: UnitId, ticks: u32) -> f32 {
     g.unit(id).unwrap().stats.hp_regen * DT * ticks as f32

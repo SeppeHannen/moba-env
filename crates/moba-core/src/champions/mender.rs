@@ -344,6 +344,9 @@ mod tests {
         place(&mut g, Seat(3), c + east(reach));
         place(&mut g, Seat(0), c - east(reach + 1.0));
         place(&mut g, RED_VESPER, c);
+        for s in [MENDER, Seat(3), Seat(0), RED_VESPER] {
+            hold_fire(&mut g, s);
+        }
         let [inside, outside, enemy] = [Seat(3), Seat(0), RED_VESPER].map(|s| g.champion_id(s));
         for id in [inside, outside, enemy] {
             g.unit_mut(id).unwrap().hp = 200.0;

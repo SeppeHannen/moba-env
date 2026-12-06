@@ -279,6 +279,9 @@ mod tests {
         place(&mut g, Seat(4), p + east(900.0));
         place(&mut g, RED_VESPER, p + east(2000.0));
         place(&mut g, Seat(8), p + east(2300.0));
+        for s in [QUILL, Seat(4)] {
+            hold_fire(&mut g, s);
+        }
         let full = [Seat(4), RED_VESPER, Seat(8)].map(|s| g.champion(s).hp);
         let hit = physical(&g, RED_VESPER, r.damage[0] + r.ad_ratio * ad);
         issue_cast(&mut g, QUILL, Slot::R, CastTarget::Point(p + east(3000.0))).unwrap();

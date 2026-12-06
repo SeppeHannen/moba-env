@@ -3,7 +3,7 @@ use crate::game::Game;
 use crate::jungle;
 use crate::math::Vec2;
 use crate::stats::{DamageType, mitigate};
-use crate::types::{DT, Team, UnitId, secs};
+use crate::types::{DT, Team, Tick, UnitId, secs};
 use crate::unit::{StatusKind, Unit, UnitKind};
 use crate::vision;
 
@@ -396,11 +396,43 @@ fn land_hit(game: &mut Game, hit: &Hit) {
     }
 }
 
+/// What `amount` of `kind` damage from `source` comes to on `target` before shields:
+/// scaled by the source's `damage_dealt_pct` and the target's `damage_taken_pct`
+/// (epic objective bonuses included, see `jungle::objective_mods`), then mitigated
+/// by armor or magic resist.
+pub(crate) fn damage_after_mods(
+    game: &Game,
+    source: Option<&Unit>,
+    target: &Unit,
+    amount: f32,
+    kind: DamageType,
+) -> f32 {
+    let dealt_pct = source.map_or(0.0, |s| {
+        (s.mods() + jungle::objective_mods(game, s)).damage_dealt_pct
+    });
+    let taken_pct = (target.mods() + jungle::objective_mods(game, target)).damage_taken_pct;
+    let scaled = amount.max(0.0) * (1.0 + dealt_pct).max(0.0) * (1.0 + taken_pct).max(0.0);
+    mitigate(scaled, kind, target.stats.armor, target.stats.mr)
+}
+
+/// The physical damage `u`'s next basic attack carries, before modifiers and
+/// mitigation (see `damage_after_mods`).
+pub(crate) fn basic_attack_damage(u: &Unit) -> f32 {
+    u.stats.ad + empowerment(u).0
+}
+
+/// How long `u`'s basic attack winds up, in ticks, and the speed of its projectile
+/// (`None` for melee). `None` for units that do not attack.
+pub(crate) fn attack_timing(game: &Game, u: &Unit) -> Option<(Tick, Option<f32>)> {
+    let profile = attack_profile(game, u)?;
+    let speed = u.stats.attack_speed;
+    (speed > 0.0).then(|| (secs(profile.windup_frac / speed), profile.projectile_speed))
+}
+
 impl Game {
-    /// Deals damage and returns the HP lost. The amount is scaled by the source's
-    /// `damage_dealt_pct` and the target's `damage_taken_pct` (epic objective bonuses
-    /// included, see `jungle::objective_mods`), then mitigated by armor or magic
-    /// resist, then absorbed by shields (soonest-expiring first) before reaching HP.
+    /// Deals damage and returns the HP lost. The amount is scaled and mitigated (see
+    /// `damage_after_mods`), then absorbed by shields (soonest-expiring first) before
+    /// reaching HP. Any damage to a champion cancels its recall.
     /// Damage between enemy champions updates assist and aggro tracking and the
     /// source's damage log; a champion damaging a monster makes it and its campmates
     /// ready to fight back. A champion standing in a bush that damages an enemy
@@ -427,12 +459,7 @@ impl Game {
             return 0.0;
         }
         let src = source.and_then(|s| self.unit(s));
-        let dealt_pct = src.map_or(0.0, |s| {
-            (s.mods() + jungle::objective_mods(self, s)).damage_dealt_pct
-        });
-        let taken_pct = (t.mods() + jungle::objective_mods(self, t)).damage_taken_pct;
-        let scaled = amount.max(0.0) * (1.0 + dealt_pct).max(0.0) * (1.0 + taken_pct).max(0.0);
-        let damage = mitigate(scaled, kind, t.stats.armor, t.stats.mr);
+        let damage = damage_after_mods(self, src, t, amount, kind);
         // The source champion's seat when an enemy champion is hit.
         let champion_hit = src
             .filter(|s| t.champion().is_some() && s.team != t.team)
@@ -461,6 +488,11 @@ impl Game {
         }
         t.statuses
             .retain(|s| !matches!(s.kind, StatusKind::Shield(v) if v <= 0.0));
+        if damage > 0.0
+            && let Some(c) = t.champion_mut()
+        {
+            c.recall_done_at = None;
+        }
         let before = t.hp;
         t.hp = (t.hp - left).max(0.0);
         let lost = before - t.hp;

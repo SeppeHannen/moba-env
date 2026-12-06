@@ -1,9 +1,11 @@
-use crate::abilities::{self, Summoner};
-use crate::game::Game;
+use crate::abilities::{self, Summoner, Targeting};
+use crate::controller;
+use crate::game::{Game, Ping};
 use crate::items::{self, ItemId};
-use crate::map::{CampId, Objective};
+use crate::map::{CampId, MAP_SIZE, Objective};
 use crate::math::Vec2;
 use crate::types::{Lane, Seat, Slot, UnitId};
+use crate::unit::Unit;
 use crate::vision;
 
 /// What a seat can tell its champion to do.
@@ -87,18 +89,27 @@ pub enum Reject {
     NoCharges,
     NotAvailable,
     InvalidPoint,
-    NotImplemented,
 }
 
 impl Game {
     /// Validates a command for `seat`. Standing orders take effect on the next tick;
     /// re-issuing the current standing order changes nothing. A cast or summoner
     /// spell is paid for at once and resolves at the start of the next tick; a
-    /// level-up applies at once.
-    /// A seat outside `Seat::ALL` is rejected as `InvalidTarget`.
+    /// level-up, a recall's start, and a ping apply at once.
+    /// A seat outside `Seat::ALL` is rejected as `InvalidTarget`. A dead champion may
+    /// only buy, sell, level up, and ping; anything else answers `Dead`.
     pub fn issue(&mut self, seat: Seat, cmd: Command) -> Result<(), Reject> {
         if !Seat::ALL.contains(&seat) {
             return Err(Reject::InvalidTarget);
+        }
+        let while_dead = matches!(
+            cmd,
+            Command::Act(
+                Action::Buy(_) | Action::Sell(_) | Action::LevelUp(_) | Action::Ping { .. }
+            )
+        );
+        if !while_dead && !self.champion(seat).can_act() {
+            return Err(Reject::Dead);
         }
         match cmd {
             Command::Order(order) => self.set_order(seat, order),
@@ -115,40 +126,58 @@ impl Game {
             Command::Act(Action::Heal) => {
                 abilities::cast_summoner(self, seat, Summoner::Heal, CastTarget::None)
             }
+            Command::Act(Action::Recall) => controller::start_recall(self, seat),
             Command::Act(Action::Buy(item)) => items::buy(self, seat, item),
             Command::Act(Action::Sell(item)) => items::sell(self, seat, item),
             Command::Act(Action::UsePotion) => items::use_potion(self, seat),
             Command::Act(Action::PlaceWard { pos, kind }) => {
                 vision::place_ward(self, seat, pos, kind)
             }
-            Command::Act(_) => Err(Reject::NotImplemented),
+            Command::Act(Action::Ping { pos, kind }) => self.ping(seat, pos, kind),
         }
     }
 
-    /// Replacing the order cancels any attack windup and makes the controller plan a new
-    /// path on the next tick, regardless of the automatic re-path throttle. An
-    /// `AttackUnit` target must be one the seat's team sees (`NotVisible`, whether it
-    /// is hidden, dead, removed or never existed), then a living unit of another team
+    /// Replacing the order cancels any attack windup and any recall, and makes the
+    /// controller plan a new path on the next tick, regardless of the automatic
+    /// re-path throttle. Points must be finite (`InvalidPoint`). An `AttackUnit`
+    /// target must be one the seat's team sees (`NotVisible`, whether it is hidden,
+    /// dead, removed or never existed), then a living unit of another team that every
+    /// listed ability can be cast on (`InvalidTarget`; see `cast_list_fits`). A camp
+    /// must exist, and `Follow` needs another living champion of the seat's team
     /// (`InvalidTarget`).
     fn set_order(&mut self, seat: Seat, order: StandingOrder) -> Result<(), Reject> {
         let me = self.champion(seat);
-        if !me.alive {
-            return Err(Reject::Dead);
-        }
         match &order {
-            StandingOrder::Hold => {}
-            StandingOrder::MoveTo(p) => {
+            StandingOrder::Hold
+            | StandingOrder::Farm(_)
+            | StandingOrder::Push(_)
+            | StandingOrder::TakeObjective(_)
+            | StandingOrder::Retreat => {}
+            StandingOrder::MoveTo(p) | StandingOrder::AttackMove(p) => {
                 if !(p.x.is_finite() && p.y.is_finite()) {
                     return Err(Reject::InvalidPoint);
                 }
             }
-            StandingOrder::AttackUnit { target, .. } => {
+            StandingOrder::AttackUnit { target, cast } => {
                 let t = vision::visible_unit(self, seat.team(), *target)?;
-                if !t.alive || t.team == me.team {
+                if !t.alive || t.team == me.team || !self.cast_list_fits(seat, t, cast) {
                     return Err(Reject::InvalidTarget);
                 }
             }
-            _ => return Err(Reject::NotImplemented),
+            StandingOrder::ClearCamp(camp) => {
+                if usize::from(camp.0) >= self.map.camps.len() {
+                    return Err(Reject::InvalidTarget);
+                }
+            }
+            StandingOrder::Follow(ally) => {
+                let valid = Seat::ALL.contains(ally)
+                    && *ally != seat
+                    && ally.team() == seat.team()
+                    && self.champion(*ally).can_act();
+                if !valid {
+                    return Err(Reject::InvalidTarget);
+                }
+            }
         }
         let (id, now) = (me.id, self.tick);
         let seen = match &order {
@@ -164,9 +193,42 @@ impl Game {
         }
         c.order = order;
         c.attack_seen = seen;
+        c.recall_done_at = None;
         u.attack.cancel(now);
         u.path_goal = None;
         u.repath_at = now;
+        Ok(())
+    }
+
+    /// Whether every ability in an `AttackUnit` cast list can ever be cast on `target`:
+    /// self-cast and point abilities always can, ally-targeted ones never, and
+    /// enemy-targeted ones when the target is a unit of the kind they take.
+    fn cast_list_fits(&self, seat: Seat, target: &Unit, cast: &[Slot]) -> bool {
+        let champ = self.champion_state(seat).champ;
+        let abilities = &self.balance().champion(champ).abilities;
+        cast.iter()
+            .all(|slot| match abilities[slot.index()].targeting {
+                Targeting::SelfCast | Targeting::Point => true,
+                Targeting::EnemyUnit => target.ability_targetable(),
+                Targeting::EnemyChampion => target.champion().is_some(),
+                Targeting::AllyChampion | Targeting::OtherAllyChampion => false,
+            })
+    }
+
+    /// Records a ping for `seat`'s team; the point must be finite and on the map
+    /// (`InvalidPoint`).
+    fn ping(&mut self, seat: Seat, pos: Vec2, kind: PingKind) -> Result<(), Reject> {
+        let on_map = |v: f32| (0.0..=MAP_SIZE).contains(&v);
+        if !(on_map(pos.x) && on_map(pos.y)) {
+            return Err(Reject::InvalidPoint);
+        }
+        let tick = self.tick;
+        self.pings.push(Ping {
+            seat,
+            pos,
+            kind,
+            tick,
+        });
         Ok(())
     }
 }
@@ -233,15 +295,166 @@ mod tests {
     }
 
     #[test]
-    fn later_commands_not_implemented_yet() {
+    fn new_order_targets_validated() {
         let mut g = sandbox();
-        let cmds = [
-            Command::Order(StandingOrder::Retreat),
-            Command::Order(StandingOrder::Follow(Seat(1))),
-            Command::Act(Action::Recall),
+        let s = Seat(2);
+        let refused = [
+            (
+                StandingOrder::AttackMove(Vec2::new(f32::NAN, 0.0)),
+                Reject::InvalidPoint,
+            ),
+            (StandingOrder::Follow(s), Reject::InvalidTarget),
+            (StandingOrder::Follow(Seat(7)), Reject::InvalidTarget),
+            (StandingOrder::Follow(Seat(10)), Reject::InvalidTarget),
+            (StandingOrder::ClearCamp(CampId(200)), Reject::InvalidTarget),
         ];
-        for cmd in cmds {
-            assert_eq!(g.issue(Seat(0), cmd), Err(Reject::NotImplemented));
+        for (order, reject) in refused {
+            let got = g.issue(s, Command::Order(order.clone()));
+            assert_eq!(got, Err(reject), "{order:?}");
+        }
+        let id = g.champion_id(Seat(4));
+        g.apply_damage(id, 10_000.0, DamageType::True, None);
+        g.tick();
+        let follow_dead = Command::Order(StandingOrder::Follow(Seat(4)));
+        assert_eq!(g.issue(s, follow_dead), Err(Reject::InvalidTarget));
+        assert_eq!(g.champion_state(s).order, StandingOrder::Hold);
+        let accepted = [
+            StandingOrder::AttackMove(Vec2::new(-500.0, 20_000.0)),
+            StandingOrder::Farm(Lane::Mid),
+            StandingOrder::Push(Lane::Top),
+            StandingOrder::ClearCamp(CampId(0)),
+            StandingOrder::TakeObjective(Objective::Titan),
+            StandingOrder::Follow(Seat(0)),
+            StandingOrder::Retreat,
+        ];
+        for order in accepted {
+            assert_eq!(g.issue(s, Command::Order(order.clone())), Ok(()));
+            assert_eq!(g.champion_state(s).order, order);
+        }
+    }
+
+    #[test]
+    fn attack_cast_list_must_fit_the_target() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(4), p);
+        place(&mut g, Seat(5), p + Vec2::new(300.0, 0.0));
+        let minion = spawn_dummy(&mut g, Some(Team::Red), p - Vec2::new(300.0, 0.0), 100.0);
+        let enemy = g.champion_id(Seat(5));
+        let order =
+            |target, cast: Vec<Slot>| Command::Order(StandingOrder::AttackUnit { target, cast });
+        // Mender: Mend and Bulwark only ever target allies.
+        for slot in [Slot::W, Slot::E] {
+            let got = g.issue(Seat(4), order(enemy, vec![Slot::Q, slot]));
+            assert_eq!(got, Err(Reject::InvalidTarget), "{slot:?}");
+        }
+        assert_eq!(
+            g.issue(Seat(4), order(enemy, vec![Slot::Q, Slot::R])),
+            Ok(())
+        );
+        // Thorn: Hunt needs a champion, Lunge takes any enemy unit.
+        place(&mut g, Seat(1), p);
+        let got = g.issue(Seat(1), order(minion, vec![Slot::R]));
+        assert_eq!(got, Err(Reject::InvalidTarget));
+        assert_eq!(
+            g.issue(Seat(1), order(minion, vec![Slot::Q, Slot::W])),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn ping_recorded_for_team() {
+        let mut g = sandbox();
+        g.advance(3);
+        let pos = Vec2::new(5000.0, 7000.0);
+        let ping = |pos| {
+            Command::Act(Action::Ping {
+                pos,
+                kind: PingKind::Danger,
+            })
+        };
+        assert_eq!(g.issue(Seat(7), ping(pos)), Ok(()));
+        let expected = Ping {
+            seat: Seat(7),
+            pos,
+            kind: PingKind::Danger,
+            tick: 3,
+        };
+        assert_eq!(g.pings, vec![expected]);
+        // The ping is Red's: the observation filter (Task 14) shows it to Red only.
+        assert_eq!(g.pings[0].seat.team(), Team::Red);
+        for bad in [
+            Vec2::new(f32::NAN, 100.0),
+            Vec2::new(100.0, f32::INFINITY),
+            Vec2::new(-1.0, 100.0),
+            Vec2::new(100.0, 12_001.0),
+        ] {
+            assert_eq!(g.issue(Seat(7), ping(bad)), Err(Reject::InvalidPoint));
+        }
+        assert_eq!(g.pings.len(), 1);
+    }
+
+    #[test]
+    fn dead_champion_command_rules() {
+        let mut g = sandbox();
+        let s = Seat(1);
+        let id = g.champion_id(s);
+        place(&mut g, s, open_point(0));
+        g.apply_damage(id, 10_000.0, DamageType::True, None);
+        g.tick();
+        assert!(!g.champion(s).alive);
+        let act = |a| Command::Act(a);
+        let allowed = [
+            act(Action::Buy(ItemId::HealthPotion)),
+            act(Action::Sell(ItemId::HealthPotion)),
+            act(Action::LevelUp(Slot::Q)),
+            act(Action::Ping {
+                pos: Vec2::new(6000.0, 6000.0),
+                kind: PingKind::OnMyWay,
+            }),
+        ];
+        for cmd in allowed {
+            assert_eq!(g.issue(s, cmd.clone()), Ok(()), "{cmd:?}");
+        }
+        g.issue(s, act(Action::Buy(ItemId::HealthPotion))).unwrap();
+        let enemy = g.champion_id(Seat(5));
+        let p = Vec2::new(6000.0, 6000.0);
+        let orders = [
+            StandingOrder::Hold,
+            StandingOrder::MoveTo(p),
+            StandingOrder::AttackUnit {
+                target: enemy,
+                cast: vec![],
+            },
+            StandingOrder::AttackMove(p),
+            StandingOrder::Farm(Lane::Bot),
+            StandingOrder::Push(Lane::Bot),
+            StandingOrder::ClearCamp(CampId(0)),
+            StandingOrder::TakeObjective(Objective::Ember),
+            StandingOrder::Follow(Seat(0)),
+            StandingOrder::Retreat,
+        ];
+        let actions = [
+            Action::Cast {
+                slot: Slot::Q,
+                target: CastTarget::Unit(enemy),
+            },
+            Action::Flash(p),
+            Action::Smite(enemy),
+            Action::Heal,
+            Action::Recall,
+            Action::UsePotion,
+            Action::PlaceWard {
+                pos: p,
+                kind: WardKind::Stealth,
+            },
+        ];
+        let refused = orders
+            .into_iter()
+            .map(Command::Order)
+            .chain(actions.into_iter().map(Command::Act));
+        for cmd in refused {
+            assert_eq!(g.issue(s, cmd.clone()), Err(Reject::Dead), "{cmd:?}");
         }
     }
 

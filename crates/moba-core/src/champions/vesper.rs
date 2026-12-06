@@ -210,6 +210,7 @@ mod tests {
     #[test]
     fn arc_bolt_hits_first_enemy_in_line() {
         let (mut g, p) = vesper_at_open_point();
+        hold_fire(&mut g, VESPER);
         let minion = spawn_dummy(&mut g, Some(Team::Red), p + east(400.0), 1000.0);
         place(&mut g, RED_VESPER, p + east(800.0));
         let champ = g.champion_id(RED_VESPER);
@@ -240,6 +241,7 @@ mod tests {
     #[test]
     fn gravity_well_stuns_after_delay() {
         let (mut g, p) = vesper_at_open_point();
+        hold_fire(&mut g, VESPER);
         let at = p + east(500.0);
         let target = spawn_dummy(&mut g, Some(Team::Red), at, 1000.0);
         let AbilityEffect::GravityWell(w) = def(&g, Slot::W).effect else {
@@ -339,6 +341,7 @@ mod tests {
     fn blink_and_bolt_in_one_tick_resolve_from_the_same_state() {
         for blink_first in [true, false] {
             let (mut g, p) = vesper_at_open_point();
+            hold_fire(&mut g, VESPER);
             let near = spawn_dummy(&mut g, Some(Team::Red), p + east(300.0), 1000.0);
             let casts = [(Slot::E, p + east(400.0)), (Slot::Q, p + east(1000.0))];
             let order = if blink_first { [0, 1] } else { [1, 0] };

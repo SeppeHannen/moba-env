@@ -755,8 +755,8 @@ mod tests {
             assert!(statuses.contains(&s), "{kind:?} in {statuses:?}");
         }
         assert_eq!(g.unit(d).unwrap().strongest_slow(), 0.1);
-        // The burn deals its true damage over the 3 s.
-        g.issue(THORN, Command::Order(StandingOrder::Hold)).unwrap();
+        // Thorn stops attacking; the burn deals its true damage over the 3 s.
+        hold_fire(&mut g, THORN);
         run_secs(&mut g, 4.0);
         assert_close(hp(&g, d), 1000.0 - ad - 3.0 * b.fury_burn_dps);
     }

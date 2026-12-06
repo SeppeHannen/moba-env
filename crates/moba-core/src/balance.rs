@@ -28,6 +28,7 @@ pub struct Balance {
     pub items: [ItemDef; 17],
     pub shop: ShopBalance,
     pub vision: VisionBalance,
+    pub controller: ControllerBalance,
 }
 
 impl Balance {
@@ -491,6 +492,45 @@ impl Default for VisionBalance {
     }
 }
 
+/// How the standing-order controller carries out orders (spec section 7.2), and the
+/// recall channel (spec section 6.11). Distances between units are edge to edge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControllerBalance {
+    /// `AttackMove` fights visible enemies this close on its way.
+    pub attack_move_radius: f32,
+    /// `Farm` and `Push` stand between these distances behind the lane's frontline,
+    /// measured along the lane.
+    pub farm_stand_min: f32,
+    pub farm_stand_max: f32,
+    /// `Farm` and `Push` go for a last hit they can land within this long, and plan
+    /// last hits from the damage they expect to land on a minion within this long.
+    pub last_hit_horizon_secs: f32,
+    /// `ClearCamp` takes a camp for empty once the champion is this close to the
+    /// camp's position (centre to centre) and sees none of its monsters.
+    pub camp_reach: f32,
+    /// `Follow` closes in to this distance from the ally once beyond `follow_max`.
+    pub follow_min: f32,
+    pub follow_max: f32,
+    /// Recall channel, before the Titan blessing's factor
+    /// (see `jungle::recall_time_factor`).
+    pub recall_secs: f32,
+}
+
+impl Default for ControllerBalance {
+    fn default() -> ControllerBalance {
+        ControllerBalance {
+            attack_move_radius: 700.0,
+            farm_stand_min: 150.0,
+            farm_stand_max: 350.0,
+            last_hit_horizon_secs: 2.0,
+            camp_reach: 300.0,
+            follow_min: 300.0,
+            follow_max: 450.0,
+            recall_secs: 8.0,
+        }
+    }
+}
+
 fn item(name: &'static str, cost: f32, max_stack: u8, flat: Stats, mods: StatMods) -> ItemDef {
     ItemDef {
         name,
@@ -689,6 +729,7 @@ impl Default for Balance {
             items: default_items(),
             shop: ShopBalance::default(),
             vision: VisionBalance::default(),
+            controller: ControllerBalance::default(),
         }
     }
 }

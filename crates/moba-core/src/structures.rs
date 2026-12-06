@@ -475,8 +475,9 @@ mod tests {
             pos + Vec2::new(0.0, 500.0),
             100_000.0,
         );
+        // Out of each other's attack range until Seat(5) is ordered to attack.
         place(&mut g, Seat(0), pos + Vec2::new(300.0, 0.0));
-        place(&mut g, Seat(5), pos + Vec2::new(380.0, 0.0));
+        place(&mut g, Seat(5), pos + Vec2::new(700.0, 0.0));
         make_tank(&mut g, Seat(0));
         make_tank(&mut g, Seat(5));
         run_secs(&mut g, 1.0);
@@ -704,6 +705,7 @@ mod tests {
         let red_tower = tower_pos(&g, Team::Red, MID_OUTER);
         let near = red_tower + Vec2::new(300.0, 0.0);
         place(&mut g, Seat(5), near);
+        hold_fire(&mut g, Seat(5));
         let minion = spawn_dummy(
             &mut g,
             Some(Team::Blue),

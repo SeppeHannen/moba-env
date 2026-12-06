@@ -882,6 +882,8 @@ mod tests {
         let neutral = spawn_dummy(&mut g, None, p + east(300.0), 100.0);
         place(&mut g, Seat(3), p + east(400.0));
         place(&mut g, Seat(7), p + east(600.0));
+        hold_fire(&mut g, Seat(3));
+        hold_fire(&mut g, Seat(7));
         let (ally, enemy) = (g.champion_id(Seat(3)), g.champion_id(Seat(7)));
         let (ally_hp, enemy_hp) = (hp(&g, ally), hp(&g, enemy));
         line(&mut g, Seat(2), p, LineHits::FirstEnemyChampion, 40.0);

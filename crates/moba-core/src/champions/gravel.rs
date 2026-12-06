@@ -364,6 +364,7 @@ mod tests {
         let left_behind = spawn_dummy(&mut g, Some(Team::Red), p - east(reach), 1000.0);
         let ally = spawn_dummy(&mut g, Some(Team::Blue), p + east(50.0), 1000.0);
         place(&mut g, RED_VESPER, p + Vec2::new(100.0, 300.0));
+        hold_fire(&mut g, RED_VESPER);
         let full = g.champion(RED_VESPER).hp;
         issue_cast(&mut g, GRAVEL, Slot::R, CastTarget::None).unwrap();
         let walk = StandingOrder::MoveTo(lands_at);
