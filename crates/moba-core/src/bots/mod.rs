@@ -1241,6 +1241,64 @@ mod tests {
         }
     }
 
+    /// Bots issue `TakeObjective` only while its objective is alive: Blue gathers at
+    /// the Titan pit and calls Titan before it spawns, after it spawns, and after it
+    /// dies. (The recorded match, which takes Titan, gets no such order refused either.)
+    #[test]
+    fn bots_take_an_objective_only_while_it_is_alive() {
+        let taking = |o: &StandingOrder| matches!(o, StandingOrder::TakeObjective(_));
+        let refused_take =
+            |r: &(Tick, Seat, Command, Reject)| matches!(&r.2, Command::Order(o) if taking(o));
+        assert!(!recording().rejects.iter().any(refused_take));
+
+        let mut g = crate::testkit::sandbox();
+        let pit = g.map.pit(Objective::Titan);
+        let blue: Vec<Seat> = Seat::ALL
+            .into_iter()
+            .filter(|s| s.team() == Team::Blue)
+            .collect();
+        for (k, &seat) in blue.iter().enumerate() {
+            let at = g
+                .map
+                .grid
+                .nearest_walkable(pit + Vec2::new(-500.0, -300.0 + 150.0 * k as f32));
+            crate::testkit::place(&mut g, seat, at);
+        }
+        let call = |g: &mut Game| {
+            let ping = Action::Ping {
+                pos: pit,
+                kind: PingKind::Objective,
+            };
+            g.issue(Seat::of(Team::Blue, Role::Jungle), Command::Act(ping))
+                .unwrap();
+        };
+        let mut seats = BotSeats::new(&g, 1);
+        // Runs the bots for `ticks` ticks; whether any Blue champion took the order.
+        let mut play = |g: &mut Game, ticks: u32| {
+            let mut took = false;
+            for _ in 0..ticks {
+                seats.decide(g);
+                took |= blue.iter().any(|&s| taking(&g.champion_state(s).order));
+                g.tick();
+            }
+            assert!(
+                !seats.rejects.iter().any(refused_take),
+                "{:?}",
+                seats.rejects
+            );
+            took
+        };
+        call(&mut g);
+        assert!(!play(&mut g, secs(3.0)), "Titan has not spawned");
+        let titan = crate::jungle::spawn_objective(&mut g, Objective::Titan);
+        call(&mut g);
+        assert!(play(&mut g, secs(3.0)), "Titan is up");
+        g.apply_damage(titan, 1e6, crate::stats::DamageType::True, None);
+        g.tick();
+        call(&mut g);
+        assert!(!play(&mut g, secs(3.0)), "Titan is dead");
+    }
+
     /// Titan is up and Blue's jungler is level 1, far below the level it calls Titan
     /// at: it calls anyway while Blue leads on the public score, and not on a tie.
     #[test]

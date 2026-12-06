@@ -443,7 +443,8 @@ fn clear_camp(game: &mut Game, i: usize, camp: CampId) {
 
 /// `TakeObjective`: fights the epic monster once the team sees it, smiting it when it
 /// is within Smite's damage (see `smite_if_lethal`), and otherwise heads for its
-/// pit. Whether it is alive is public, so the order ends as soon as it is not.
+/// pit. Whether it is alive is public: the order is refused for an objective that is
+/// not (`Game::issue`), and ends as soon as the objective dies.
 fn take_objective(game: &mut Game, i: usize, o: Objective) {
     let Some(obj) = jungle::objective_unit(game, o) else {
         finish(game, i);

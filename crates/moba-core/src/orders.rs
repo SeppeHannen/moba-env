@@ -2,6 +2,7 @@ use crate::abilities::{self, Summoner, Targeting};
 use crate::controller;
 use crate::game::{Game, Ping};
 use crate::items::{self, ItemId};
+use crate::jungle;
 use crate::map::{CampId, MAP_SIZE, Objective};
 use crate::math::Vec2;
 use crate::obs_id::{self, TeamIds};
@@ -155,7 +156,8 @@ impl Game {
     /// target must be one the seat's team sees (`NotVisible`, whether it is hidden,
     /// dead, removed or never existed), then a living unit of another team that every
     /// listed ability can be cast on (`InvalidTarget`; see `cast_list_fits`). A camp
-    /// must exist, and `Follow` needs another living champion of the seat's team
+    /// must exist, a `TakeObjective` objective must be alive (whether it is, is
+    /// public), and `Follow` needs another living champion of the seat's team
     /// (`InvalidTarget`).
     fn set_order(&mut self, seat: Seat, order: StandingOrder) -> Result<(), Reject> {
         let me = self.champion(seat);
@@ -163,7 +165,6 @@ impl Game {
             StandingOrder::Hold
             | StandingOrder::Farm(_)
             | StandingOrder::Push(_)
-            | StandingOrder::TakeObjective(_)
             | StandingOrder::Retreat => {}
             StandingOrder::MoveTo(p) | StandingOrder::AttackMove(p) => {
                 if !(p.x.is_finite() && p.y.is_finite()) {
@@ -180,6 +181,9 @@ impl Game {
                 if usize::from(camp.0) >= self.map.camps.len() {
                     return Err(Reject::InvalidTarget);
                 }
+            }
+            StandingOrder::TakeObjective(o) => {
+                jungle::objective_unit(self, *o).ok_or(Reject::InvalidTarget)?;
             }
             StandingOrder::Follow(ally) => {
                 let valid = Seat::ALL.contains(ally)
@@ -319,6 +323,11 @@ mod tests {
             (StandingOrder::Follow(Seat(7)), Reject::InvalidTarget),
             (StandingOrder::Follow(Seat(10)), Reject::InvalidTarget),
             (StandingOrder::ClearCamp(CampId(200)), Reject::InvalidTarget),
+            // The sandbox spawns no epic objectives.
+            (
+                StandingOrder::TakeObjective(Objective::Titan),
+                Reject::InvalidTarget,
+            ),
         ];
         for (order, reject) in refused {
             let got = g.issue(s, Command::Order(order.clone()));
@@ -335,7 +344,6 @@ mod tests {
             StandingOrder::Farm(Lane::Mid),
             StandingOrder::Push(Lane::Top),
             StandingOrder::ClearCamp(CampId(0)),
-            StandingOrder::TakeObjective(Objective::Titan),
             StandingOrder::Follow(Seat(0)),
             StandingOrder::Retreat,
         ];
@@ -345,6 +353,36 @@ mod tests {
             // Carrying it out is safe too, whatever the point.
             g.tick();
         }
+    }
+
+    /// Whether an epic objective is alive is public, so `TakeObjective` on one that is
+    /// dead or not yet spawned is refused, and the champion keeps its order.
+    #[test]
+    fn take_objective_needs_it_alive_and_keeps_the_order_otherwise() {
+        let mut g = Game::new(crate::game::GameConfig {
+            spawn_waves: false,
+            spawn_jungle: false,
+            ..crate::game::GameConfig::default()
+        });
+        let s = Seat(1);
+        let farm = StandingOrder::Farm(Lane::Top);
+        g.issue(s, Command::Order(farm.clone())).unwrap();
+        g.tick();
+        let take = |o| Command::Order(StandingOrder::TakeObjective(o));
+        for o in [Objective::Ember, Objective::Titan] {
+            assert_eq!(g.issue(s, take(o)), Err(Reject::InvalidTarget), "{o:?}");
+            assert_eq!(g.champion_state(s).order, farm);
+        }
+        let titan = crate::jungle::spawn_objective(&mut g, Objective::Titan);
+        assert_eq!(g.issue(s, take(Objective::Titan)), Ok(()));
+        g.issue(s, Command::Order(farm.clone())).unwrap();
+        g.apply_damage(titan, 1e6, DamageType::True, None);
+        g.tick();
+        assert_eq!(
+            g.issue(s, take(Objective::Titan)),
+            Err(Reject::InvalidTarget)
+        );
+        assert_eq!(g.champion_state(s).order, farm);
     }
 
     #[test]
