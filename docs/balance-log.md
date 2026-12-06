@@ -95,3 +95,18 @@ Over seeds 1 to 120, Red now wins 63 games (73 before), and the first tower lost
 Over seeds 1 to 400, Blue wins 197 and Red 203 (175 and 225 before), and seeds 401 to 800 give 210 and 190.
 Over seeds 1 to 80, every target is met, with Blue winning 50.0% and the gold leader losing 35.0%; over seeds 1 to 400 every target is met too, with the gold leader losing 31.0%.
 Held out, on seeds 81 to 120, Blue wins 42.5%, but the median time-to-kill of champion kills is 5.6 s, under its 6 s floor; it is 7.2 s over seeds 1 to 80 and 6.5 s over seeds 1 to 400.
+
+## Round 5: fair tie-breaks slow the first tower (balance version 4)
+
+The final review's fix wave stopped every target choice from breaking exact ties by internal unit id.
+Minions, towers, the controller's nearest-target and last-hit choices, the bots' ward spots, and the jungler's camp casts now break them by what the choosing team sees, mirrored for Red.
+Measured over seeds 1 to 80 on version 3 after those fixes, one target missed: the first outer tower fell at a median of 16.2 min, over its 16 min ceiling.
+Blue won 45.0% of games and the gold leader at 15 min lost 30.0%.
+Reverting one tie-break at a time located the cause: with minion targeting back on unit ids the first tower fell at 15.5 min again, while reverting the tower or the controller tie-break left it at 16.2 min.
+Minions in a wave walk in step, so exact distance ties among their targets are common, and the fair key changes which enemy minion each wave focuses first.
+What changed: towers deal 40% of a melee or caster minion's max HP per shot (45% before); siege and super minions are unchanged.
+Lowering every tower's HP from 3,000 to 2,800 also met every target (first tower 15.6 min), but it changes every siege, champions' included, while the minion-damage fraction only changes how long waves last under towers, the part of the game the minion tie-break moved.
+Result over seeds 1 to 80: every target met, with the first outer tower at 15.1 min, game length 30.1 min, Blue winning 42.5%, and the gold leader losing 26.2%.
+Held out, on seeds 81 to 120, every target is met too, with Blue winning 45.0%, kills taking 6.5 s, and the gold leader losing 20.0%.
+Over seeds 1 to 400 every target is met, with Blue winning 46.2%, kills taking 6.9 s, the first outer tower at 15.5 min, and the gold leader losing 28.0%.
+The balance version is now 4.

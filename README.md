@@ -65,19 +65,19 @@ Plays one match with a scripted bot in every seat and prints the result and a li
 
 ```
 $ moba run --seed 1
-seed 1: Blue wins (core destroyed) at 32:36, balance version 3
+seed 1: Red wins (core destroyed) at 28:07, balance version 4
 
 seat  team  role     champion     K/D/A  minions    gold  level
-0     Blue  Top      Gravel       0/0/0      138   11379     18
-1     Blue  Jungle   Thorn        1/0/0       11   11071     13
-2     Blue  Mid      Vesper       0/0/0      112   10396     18
-3     Blue  Bot      Quill        0/0/0      120   11017     17
-4     Blue  Support  Mender       0/0/0       24    8320     12
-5     Red   Top      Gravel       0/0/0      138   10046     18
-6     Red   Jungle   Thorn        0/0/0       10    9973     12
-7     Red   Mid      Vesper       0/0/0      130    9846     18
-8     Red   Bot      Quill        0/0/0      109    9365     16
-9     Red   Support  Mender       0/1/0       46    7775     12
+0     Blue  Top      Gravel       0/0/0       97    8015     18
+1     Blue  Jungle   Thorn        2/0/0        0    9012     11
+2     Blue  Mid      Vesper       1/0/1      109    8867     17
+3     Blue  Bot      Quill        0/1/1       88    7723     13
+4     Blue  Support  Mender       0/2/0       41    6395     11
+5     Red   Top      Gravel       0/0/0       91    9010     18
+6     Red   Jungle   Thorn        2/1/0        9   10022     11
+7     Red   Mid      Vesper       0/2/1      127    9588     17
+8     Red   Bot      Quill        0/0/1       92    8852     14
+9     Red   Support  Mender       0/0/1       46    7817     12
 ```
 
 ### `stats`: many matches against the pacing targets
@@ -87,27 +87,27 @@ The duel rows come from a sandbox mirror duel at level 6 with no items.
 
 ```
 $ moba stats --games 80
-80 bot games (seeds 1 to 80), bots deciding every 10 ticks, balance version 3
+80 bot games (seeds 1 to 80), bots deciding every 10 ticks, balance version 4
 
 metric                                           value  target        status
-game length (median)                          29.9 min  25 to 35 min  ok
-games ending by core destruction                 93.8%  80 to 100%    ok
-Blue win rate                                    50.0%  40 to 60%     ok
+game length (median)                          30.1 min  25 to 35 min  ok
+games ending by core destruction                 95.0%  80 to 100%    ok
+Blue win rate                                    42.5%  40 to 60%     ok
 laner level at 6 min (median)                      6.0  5 to 7        ok
 laner level at 16 min (median)                    12.0  10 to 12      ok
 laner level at 35 min (median)                    17.0  17 to 19      ok
-laner gold per minute (median)                   323.9  300 to 400    ok
-jungle gold per minute (median)                  326.2  280 to 360    ok
-support gold per minute (median)                 266.4  200 to 280    ok
-first item costing 2,500 or more (median)     11.3 min  9 to 13 min   ok
+laner gold per minute (median)                   317.5  300 to 400    ok
+jungle gold per minute (median)                  324.4  280 to 360    ok
+support gold per minute (median)                 263.6  200 to 280    ok
+first item costing 2,500 or more (median)     11.9 min  9 to 13 min   ok
 mirror duel time-to-kill at level 6 (Gravel)     9.9 s  6 to 12 s     ok
 mirror duel time-to-kill at level 6 (Thorn)     11.1 s  6 to 12 s     ok
 mirror duel time-to-kill at level 6 (Vesper)    11.4 s  6 to 12 s     ok
 mirror duel time-to-kill at level 6 (Quill)     11.2 s  6 to 12 s     ok
 mirror duel time-to-kill at level 6 (Mender)    10.9 s  6 to 12 s     ok
-time-to-kill of champion kills (median)          7.2 s  6 to 15 s     ok
-first outer tower destroyed (median)          15.5 min  10 to 16 min  ok
-gold leader at 15 min loses                      35.0%  15 to 35%     ok
+time-to-kill of champion kills (median)          7.3 s  6 to 15 s     ok
+first outer tower destroyed (median)          15.1 min  10 to 16 min  ok
+gold leader at 15 min loses                      26.2%  15 to 35%     ok
 
 every target met
 ```
