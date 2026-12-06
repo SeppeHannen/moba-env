@@ -4,22 +4,6 @@ Everything milestone 1 deferred, so it outlives the milestone's working notes.
 It comes from the final review's ledger triage (its DEFER rows, and the deferred parts of MUST-FIX rows), the minors the final fix wave left open, and the review's recommendations 4 and 5.
 Numbers in brackets are lines of the milestone 1 progress ledger.
 
-## Determinism, hashing, and replay
-
-- Widen `state_hash` to all simulation state before recording and replay verification (review recommendation 4).
-  Today it leaves out projectiles, zones, dashes, pending casts and hits, attack state, status contents, ability ranks and cooldowns, jungle timers and Ember stacks, monster leash state, minion waypoint and aggro state, team state, the outcome, and tower ramp and respawn timers [74, 102, 108, 121, 148].
-- When widening it, hash an item's id and stack count separately, since `(index + 1) * 16 + count` collides once a stack can reach 16 [157].
-- Add known-answer vectors for SplitMix64, FNV-1a, and the observed-id permutation, so a change to any of them fails a test instead of silently changing observed ids, ties, and hashes (review recommendation 4) [36].
-- Pin one golden full-match state hash in CI on Linux (review recommendation 4).
-
-## Seeds and randomness
-
-- Derive a separate seed for each purpose (observed ids, ties, each bot) from the game seed with domain separation, instead of keying all of them on `config.seed` (review recommendation 5) [210].
-  SplitMix64 is a bijection, so a key derived by SplitMix64 alone can be inverted back to the seed; use a one-way derivation.
-- Decide whether game seeds are secret before publishing recordings, since a known seed reveals observed-id permutations and tie outcomes (review recommendation 5).
-- Same-site ties on the same tick are perfectly correlated; add the context unit's observable key to the hash salt in `ties::pick` [203].
-- The `ties.rs` doc overclaims that units with equal observable keys are indistinguishable to an observer; reword it [203].
-
 ## Code structure
 
 - `controller.rs` repeats blocks (stop, cancel, and Hold three times; current target else nearest three times; the visible enemy minion test twice) and is due a `controller/farm.rs` split [184].
@@ -97,6 +81,14 @@ These deferred rows needed no further work after the final fix wave.
 - The controller's Retreat picking a tower that may lie ahead [184]: it heads for the nearest standing allied tower closer to the fountain than the champion, and for the fountain when there is none.
 - Camp buffs and the Titan blessing staying on a dead champion [147]: the death phase drops them.
 - `landmark("mid lane")` returning `None` [197]: it resolves to "map center" through `map::LANDMARK_ALIASES`.
+- `state_hash` leaving out most simulation state (review recommendation 4) [74, 102, 108, 121, 148]: it feeds every field the simulation carries across ticks, each struct unpacked by name so a new field fails to compile until it is hashed, and its doc comment names what it leaves out (the map, the balance beyond its version, and the sighting index).
+- Item slots colliding in the hash [157]: a slot's id and stack count are hashed as separate words.
+- No known-answer vectors for SplitMix64, FNV-1a, and the observed-id permutation (review recommendation 4) [36]: tests pin values computed in Python, and each seed domain is pinned at its call site.
+- No golden full-match state hash (review recommendation 4): `GOLDEN_SEED1_HASH` in `tests/full_game.rs` pins the final hash of the default seed 1 bot match, and the CI release step checks it on Linux.
+- Every purpose keyed on `config.seed` (review recommendation 5) [210]: each draws from its own key, `rng::derive_seed(seed, domain)`, the first 8 bytes of SHA-256 over a domain string and the seed, which cannot be inverted back to the seed.
+- Whether game seeds are secret (review recommendation 5): seeds are public once a match is over, since replays publish them, and no observation shows them.
+- Same-site ties on one tick drawing alike [203]: `ties::pick` salts its hash with the observable key of the unit the tie is broken for.
+- The `ties.rs` doc claiming that units with equal observable keys are indistinguishable [203]: it now says they are ordered alike, though an observer may still tell them apart.
 
 ## Kept, with reason
 
