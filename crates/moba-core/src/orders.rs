@@ -1,6 +1,6 @@
 use crate::abilities::{self, Summoner};
 use crate::game::Game;
-use crate::items::ItemId;
+use crate::items::{self, ItemId};
 use crate::map::{CampId, Objective};
 use crate::math::Vec2;
 use crate::types::{Lane, Seat, Slot, UnitId};
@@ -114,6 +114,9 @@ impl Game {
             Command::Act(Action::Heal) => {
                 abilities::cast_summoner(self, seat, Summoner::Heal, CastTarget::None)
             }
+            Command::Act(Action::Buy(item)) => items::buy(self, seat, item),
+            Command::Act(Action::Sell(item)) => items::sell(self, seat, item),
+            Command::Act(Action::UsePotion) => items::use_potion(self, seat),
             Command::Act(_) => Err(Reject::NotImplemented),
         }
     }
@@ -225,7 +228,6 @@ mod tests {
             Command::Order(StandingOrder::Retreat),
             Command::Order(StandingOrder::Follow(Seat(1))),
             Command::Act(Action::Recall),
-            Command::Act(Action::UsePotion),
         ];
         for cmd in cmds {
             assert_eq!(g.issue(Seat(0), cmd), Err(Reject::NotImplemented));

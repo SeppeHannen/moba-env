@@ -7,8 +7,9 @@ use crate::champions::quill::{Focus, Longshot, Tumble, Volley};
 use crate::champions::thorn::{Bramble, Hamstring, Hunt, Lunge};
 use crate::champions::vesper::{ArcBolt, GravityWell, Starfall};
 use crate::champions::{ChampionDef, ChampionKind};
+use crate::items::{ItemDef, ItemId};
 use crate::map::StructureKind;
-use crate::stats::Stats;
+use crate::stats::{StatMods, Stats};
 use crate::unit::MonsterKind;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -23,9 +24,16 @@ pub struct Balance {
     pub minions: MinionBalance,
     pub summoners: SummonerBalance,
     pub jungle: JungleBalance,
+    /// Indexed by `ItemId::index()`.
+    pub items: [ItemDef; 17],
+    pub shop: ShopBalance,
 }
 
 impl Balance {
+    pub fn item(&self, id: ItemId) -> &ItemDef {
+        &self.items[id.index()]
+    }
+
     pub fn champion(&self, kind: ChampionKind) -> &ChampionDef {
         &self.champions[kind.index()]
     }
@@ -410,6 +418,183 @@ impl JungleBalance {
     }
 }
 
+/// Shop rules that are numbers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShopBalance {
+    /// Fraction of an item's cost refunded when it is sold.
+    pub sell_refund_frac: f32,
+    /// HP one Health Potion restores in total.
+    pub potion_heal: f32,
+    /// Seconds over which a Health Potion restores it.
+    pub potion_secs: f32,
+}
+
+impl Default for ShopBalance {
+    fn default() -> ShopBalance {
+        ShopBalance {
+            sell_refund_frac: 0.7,
+            potion_heal: 120.0,
+            potion_secs: 15.0,
+        }
+    }
+}
+
+fn item(name: &'static str, cost: f32, max_stack: u8, flat: Stats, mods: StatMods) -> ItemDef {
+    ItemDef {
+        name,
+        cost,
+        mods: StatMods { flat, ..mods },
+        max_stack,
+    }
+}
+
+/// The catalog in `ItemId::index()` order.
+fn default_items() -> [ItemDef; 17] {
+    let none = StatMods::default();
+    let flat = Stats::default;
+    [
+        item("Iron Blade", 400.0, 1, Stats { ad: 12.0, ..flat() }, none),
+        item(
+            "Apprentice Tome",
+            435.0,
+            1,
+            Stats { ap: 25.0, ..flat() },
+            none,
+        ),
+        item(
+            "Quick Dagger",
+            300.0,
+            1,
+            flat(),
+            StatMods {
+                attack_speed_pct: 0.15,
+                ..none
+            },
+        ),
+        item(
+            "Padded Vest",
+            300.0,
+            1,
+            Stats {
+                armor: 18.0,
+                ..flat()
+            },
+            none,
+        ),
+        item("Woven Cloak", 400.0, 1, Stats { mr: 20.0, ..flat() }, none),
+        item(
+            "Vitality Gem",
+            400.0,
+            1,
+            Stats {
+                max_hp: 150.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Mana Crystal",
+            350.0,
+            1,
+            Stats {
+                max_mana: 250.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Boots",
+            300.0,
+            1,
+            Stats {
+                move_speed: 45.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Warcleaver",
+            3000.0,
+            1,
+            Stats {
+                ad: 50.0,
+                ability_haste: 15.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Stormbow",
+            2800.0,
+            1,
+            Stats { ad: 25.0, ..flat() },
+            StatMods {
+                attack_speed_pct: 0.35,
+                ..none
+            },
+        ),
+        item(
+            "Archmage Staff",
+            3000.0,
+            1,
+            Stats {
+                ap: 90.0,
+                ability_haste: 15.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Focus Orb",
+            2600.0,
+            1,
+            Stats {
+                ap: 60.0,
+                max_mana: 400.0,
+                ability_haste: 20.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Bastion Plate",
+            2800.0,
+            1,
+            Stats {
+                max_hp: 400.0,
+                armor: 45.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Null Mantle",
+            2800.0,
+            1,
+            Stats {
+                max_hp: 350.0,
+                mr: 50.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Spirit Charm",
+            2000.0,
+            1,
+            Stats {
+                max_hp: 250.0,
+                ability_haste: 20.0,
+                mana_regen: 3.0,
+                ..flat()
+            },
+            none,
+        ),
+        item("Health Potion", 50.0, 5, flat(), none),
+        item("Sentry Ward", 75.0, 2, flat(), none),
+    ]
+}
+
 impl Default for Balance {
     fn default() -> Balance {
         Balance {
@@ -450,6 +635,8 @@ impl Default for Balance {
             minions: MinionBalance::default(),
             summoners: SummonerBalance::default(),
             jungle: JungleBalance::default(),
+            items: default_items(),
+            shop: ShopBalance::default(),
         }
     }
 }

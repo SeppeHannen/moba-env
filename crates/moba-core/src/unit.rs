@@ -291,6 +291,10 @@ pub enum StatusKind {
         dps: f32,
     },
     Revealed,
+    /// A Health Potion: this much HP per second until the status ends.
+    HealOverTime {
+        per_sec: f32,
+    },
     /// Haste camp buff: these modifiers.
     HasteBuff(StatMods),
     /// Fury camp buff: basic attacks give their target a burn of `burn_dps` true damage

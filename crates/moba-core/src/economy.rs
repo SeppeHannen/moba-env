@@ -2,6 +2,7 @@
 
 use crate::balance::EconomyBalance;
 use crate::game::{Game, spawn_point};
+use crate::items;
 use crate::stats::effective_stats;
 use crate::types::{Seat, Tick, UnitId, secs};
 use crate::unit::{AttackState, MinionKind, MonsterKind, Unit, UnitKind};
@@ -61,7 +62,8 @@ pub(crate) fn grant_xp(game: &mut Game, seat: Seat, amount: f32) {
     let (old_hp, old_mana) = (u.hp, u.mana);
     let (old_max_hp, old_max_mana) = (u.stats.max_hp, u.stats.max_mana);
     u.base = balance.champion(champ).stats_at(level);
-    u.stats = effective_stats(&balance.combat, &u.base, &u.mods(), u.strongest_slow());
+    let mods = u.mods() + items::persistent_mods(&balance, u);
+    u.stats = effective_stats(&balance.combat, &u.base, &mods, u.strongest_slow());
     u.hp = keep_ratio(old_hp, old_max_hp, u.stats.max_hp);
     u.mana = keep_ratio(old_mana, old_max_mana, u.stats.max_mana);
 }
@@ -342,7 +344,8 @@ fn respawn(game: &mut Game, seat: Seat) {
     u.pos = pos;
     // Statuses end with the death; whatever else feeds `mods()` persists.
     u.statuses.clear();
-    u.stats = effective_stats(&balance.combat, &u.base, &u.mods(), u.strongest_slow());
+    let mods = u.mods() + items::persistent_mods(&balance, u);
+    u.stats = effective_stats(&balance.combat, &u.base, &mods, u.strongest_slow());
     u.hp = u.stats.max_hp;
     u.mana = u.stats.max_mana;
     u.path.clear();

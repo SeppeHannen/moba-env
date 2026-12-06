@@ -7,6 +7,7 @@ use crate::economy;
 use crate::effects::{self, Zone};
 use crate::events::Event;
 use crate::hash::StateHasher;
+use crate::items;
 use crate::jungle::{self, JungleState};
 use crate::map::MapData;
 use crate::math::Vec2;
@@ -271,7 +272,7 @@ impl Game {
     }
 
     /// Fingerprint of the tick, every unit's id, position, HP, mana, liveness and
-    /// status count, and each champion's gold, experience, level, and order kind.
+    /// status count, and each champion's gold, experience, level, order kind, and items.
     pub fn state_hash(&self) -> u64 {
         let mut h = StateHasher::new();
         h.u32(self.tick);
@@ -288,6 +289,9 @@ impl Game {
                 h.f32(c.xp);
                 h.u32(u32::from(c.level));
                 h.u32(order_code(&c.order));
+                for slot in &c.items {
+                    h.u32(slot.map_or(0, |s| (s.id.index() as u32 + 1) * 16 + u32::from(s.count)));
+                }
             }
         }
         h.finish()
@@ -312,6 +316,7 @@ impl Game {
             self.units[i].statuses.retain(|s| s.expires_at > now);
             let u = &self.units[i];
             let (id, hp_regen, mana_regen) = (u.id, u.stats.hp_regen, u.stats.mana_regen);
+            let potion_hps = items::heal_rate(u);
             let burns: Vec<(f32, Option<UnitId>)> = u
                 .statuses
                 .iter()
@@ -323,11 +328,12 @@ impl Game {
             for (dps, source) in burns {
                 self.apply_damage(id, dps * DT, DamageType::True, source);
             }
-            self.heal(id, hp_regen * DT);
-            let combat = &self.config.balance.combat;
+            self.heal(id, (hp_regen + potion_hps) * DT);
+            let balance = &self.config.balance;
             let u = &mut self.units[i];
+            let mods = u.mods() + items::persistent_mods(balance, u);
             u.mana = (u.mana + mana_regen * DT).min(u.stats.max_mana);
-            u.stats = effective_stats(combat, &u.base, &u.mods(), u.strongest_slow());
+            u.stats = effective_stats(&balance.combat, &u.base, &mods, u.strongest_slow());
             u.hp = u.hp.min(u.stats.max_hp);
             u.mana = u.mana.min(u.stats.max_mana);
             if u.is_stunned() {
