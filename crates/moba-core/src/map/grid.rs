@@ -21,14 +21,29 @@ impl Default for NavGrid {
     }
 }
 
-/// Cell containing `p`, or `None` outside the map.
+/// Cell containing `p`, or `None` outside the map. A cell holds its left and top
+/// edges, not its right and bottom ones, so the map spans `0 <= x < MAP_SIZE` and
+/// `0 < y <= MAP_SIZE`. `mirror` turns left edges into top edges, so a point on a
+/// cell edge or corner, as every authored map point is, and its mirror image fall in
+/// mirror-image cells; with every cell holding its bottom edge instead, Red's paths
+/// and sight lines from such points differed from Blue's.
 pub(crate) fn cell_of(p: Vec2) -> Option<(usize, usize)> {
-    if !(p.x >= 0.0 && p.y >= 0.0 && p.x < MAP_SIZE && p.y < MAP_SIZE) {
+    if !(p.x >= 0.0 && p.y > 0.0 && p.x < MAP_SIZE && p.y <= MAP_SIZE) {
         return None;
     }
-    let ix = ((p.x / CELL).floor() as usize).min(GRID_W - 1);
-    let iy = ((p.y / CELL).floor() as usize).min(GRID_W - 1);
+    let ix = (column(p.x / CELL) as usize).min(GRID_W - 1);
+    let iy = (row(p.y / CELL) as usize).min(GRID_W - 1);
     Some((ix, iy))
+}
+
+/// The column holding `x`, in cells: a vertical edge belongs to the cell on its right.
+fn column(x: f32) -> f32 {
+    x.floor()
+}
+
+/// The row holding `y`, in cells: a horizontal edge belongs to the cell below it.
+fn row(y: f32) -> f32 {
+    y.ceil() - 1.0
 }
 
 pub(crate) fn cell_center(ix: usize, iy: usize) -> Vec2 {
@@ -120,8 +135,8 @@ impl NavGrid {
     fn first_blocked(&self, a: Vec2, b: Vec2) -> Option<f32> {
         let (ax, ay) = (a.x / CELL, a.y / CELL);
         let (bx, by) = (b.x / CELL, b.y / CELL);
-        let (mut cx, mut cy) = (ax.floor() as i32, ay.floor() as i32);
-        let (ex, ey) = (bx.floor() as i32, by.floor() as i32);
+        let (mut cx, mut cy) = (column(ax) as i32, row(ay) as i32);
+        let (ex, ey) = (column(bx) as i32, row(by) as i32);
         if !self.cell_open_signed(cx, cy) {
             return Some(0.0);
         }
@@ -200,20 +215,26 @@ impl NavGrid {
         }
     }
 
+    /// `p` if walkable, else the centre of the open cell nearest it. Of cells equally
+    /// near, as often happens from a point on a cell corner, the one nearer the line
+    /// `mirror` reflects across wins, then the lower `ix - iy`. `mirror` keeps both, so
+    /// a point and its mirror image get mirror-image answers; only a point on that line
+    /// can have two, and it takes the one on Blue's side.
     pub fn nearest_walkable(&self, p: Vec2) -> Vec2 {
-        let max = MAP_SIZE - 0.5;
-        let p = Vec2::new(p.x.clamp(0.0, max), p.y.clamp(0.0, max));
+        let p = Vec2::new(p.x.clamp(0.0, MAP_SIZE - 0.5), p.y.clamp(0.5, MAP_SIZE));
         let Some((cx, cy)) = cell_of(p) else {
             return p;
         };
         if self.cell_open(cx, cy) {
             return p;
         }
+        let axis = GRID_W as i32 - 1;
+        let key = |ix: i32, iy: i32, d: f32| (d, (ix + iy - axis).abs(), ix - iy, ix + iy);
         let (cx, cy) = (cx as i32, cy as i32);
-        let mut best: Option<(f32, Vec2)> = None;
+        let mut best: Option<((f32, i32, i32, i32), Vec2)> = None;
         for r in 1..GRID_W as i32 {
             // Every cell in ring `r` is at least (r - 1) cells from `p`.
-            if let Some((d, _)) = best {
+            if let Some(((d, ..), _)) = best {
                 let ring_min = (r - 1) as f32 * CELL;
                 if ring_min * ring_min >= d {
                     break;
@@ -226,9 +247,9 @@ impl NavGrid {
                 while ix <= cx + r {
                     if self.cell_open_signed(ix, iy) {
                         let c = cell_center(ix as usize, iy as usize);
-                        let d = c.distance_sq(p);
-                        if best.is_none_or(|(bd, _)| d < bd) {
-                            best = Some((d, c));
+                        let k = key(ix, iy, c.distance_sq(p));
+                        if best.is_none_or(|(bk, _)| k < bk) {
+                            best = Some((k, c));
                         }
                     }
                     ix += step;
@@ -335,6 +356,62 @@ mod tests {
         }
         assert!(g.is_walkable(Vec2::new(6000.0, 6000.0)));
     }
+    /// `mirror` swaps x with y and reverses both, so the closed side of a cell must
+    /// swap with it: a point on a cell edge or corner (every authored map point is
+    /// one) falls in the mirror image of the cell its mirror image falls in.
+    #[test]
+    fn cell_of_commutes_with_mirror() {
+        let flip = |(ix, iy): (usize, usize)| (GRID_W - 1 - iy, GRID_W - 1 - ix);
+        for i in 0..=2 * GRID_W {
+            for j in 0..=2 * GRID_W {
+                let p = Vec2::new(i as f32 * CELL / 2.0, j as f32 * CELL / 2.0);
+                assert_eq!(cell_of(mirror(p)), cell_of(p).map(flip), "{p:?}");
+            }
+        }
+    }
+
+    /// On a mirror-symmetric grid, walkability, bushes, the nearest walkable point, and
+    /// sight from points on cell edges and corners next to a wall and a bush give the
+    /// mirrored answers.
+    #[test]
+    fn grid_queries_on_cell_edges_commute_with_mirror() {
+        let mut g = NavGrid::new_open();
+        let wall = rect(1000.0, 2000.0, 1500.0, 2600.0);
+        let bush = rect(1500.0, 2200.0, 1800.0, 2600.0);
+        let flip = |poly: &[Vec2]| poly.iter().map(|&p| mirror(p)).collect::<Vec<_>>();
+        g.add_wall_polygon(&wall);
+        g.add_wall_polygon(&flip(&wall));
+        g.add_bush_polygon(0, &bush);
+        g.add_bush_polygon(1, &flip(&bush));
+        let lattice: Vec<Vec2> = (36..=76)
+            .flat_map(|i| (76..=108).map(move |j| Vec2::new(i as f32 * 25.0, j as f32 * 25.0)))
+            .collect();
+        let targets = [
+            (900.0, 1900.0),
+            (1250.0, 2800.0),
+            (1900.0, 2400.0),
+            (1650.0, 1900.0),
+        ];
+        for &a in &lattice {
+            assert_eq!(g.is_walkable(a), g.is_walkable(mirror(a)), "{a:?}");
+            assert_eq!(
+                g.bush_at(a).is_some(),
+                g.bush_at(mirror(a)).is_some(),
+                "{a:?}"
+            );
+            assert_eq!(
+                mirror(g.nearest_walkable(a)),
+                g.nearest_walkable(mirror(a)),
+                "{a:?}"
+            );
+            for b in targets.map(|(x, y)| Vec2::new(x, y)) {
+                let (los, mirrored) =
+                    (g.line_of_sight(a, b), g.line_of_sight(mirror(a), mirror(b)));
+                assert_eq!(los, mirrored, "{a:?} to {b:?}");
+            }
+        }
+    }
+
     #[test]
     fn diagonal_sight_does_not_slip_between_wall_corners() {
         let mut g = NavGrid::new_open();

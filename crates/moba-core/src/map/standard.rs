@@ -377,6 +377,43 @@ mod tests {
             }
         }
     }
+    /// Authored points sit on cell corners. Paths from Blue's fountain to every
+    /// authored point of Blue's, and between Blue's camps, must be the mirror images
+    /// of Red's: a cell convention that did not commute with `mirror` gave Red the
+    /// shorter path for many of them, up to 36 units per camp-to-camp walk.
+    #[test]
+    fn paths_between_authored_points_are_mirrored() {
+        let m = m();
+        let camps: Vec<Vec2> = m
+            .camps
+            .iter()
+            .filter(|c| c.side == Team::Blue)
+            .map(|c| c.pos)
+            .collect();
+        let mut pairs: Vec<(Vec2, Vec2)> = Vec::new();
+        let mut targets = camps.clone();
+        targets.extend(
+            m.structures
+                .iter()
+                .filter(|s| s.team == Team::Blue)
+                .map(|s| s.pos),
+        );
+        targets.extend(m.lanes[Team::Blue.index()].iter().flatten());
+        targets.extend(m.pits);
+        pairs.extend(targets.iter().map(|&t| (m.fountains[0], t)));
+        for &a in &camps {
+            pairs.extend(camps.iter().filter(|&&b| b != a).map(|&b| (a, b)));
+        }
+        for (a, b) in pairs {
+            let blue = find_path(&m.grid, a, b).map(|p| p.into_iter().map(mirror).collect());
+            assert_eq!(
+                blue,
+                find_path(&m.grid, mirror(a), mirror(b)),
+                "{a:?} to {b:?}"
+            );
+        }
+    }
+
     #[test]
     fn structures_are_mirrored() {
         let m = m();
