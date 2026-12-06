@@ -115,7 +115,7 @@ impl NavGrid {
     }
 
     /// Signed-coordinate variant: cells outside the map are not open.
-    fn cell_open_signed(&self, cx: i32, cy: i32) -> bool {
+    pub(crate) fn cell_open_signed(&self, cx: i32, cy: i32) -> bool {
         let w = GRID_W as i32;
         cx >= 0 && cy >= 0 && cx < w && cy < w && self.cell_open(cx as usize, cy as usize)
     }
@@ -131,7 +131,9 @@ impl NavGrid {
     /// Parameter `t` in `[0, 1]` at which the segment `a -> b` first enters a
     /// non-walkable cell (`0.0` if it starts in one), or `None` if it never does.
     /// Grid DDA; a segment passing exactly through a cell corner checks both
-    /// side cells so it cannot slip between two diagonal walls.
+    /// side cells so it cannot slip between two diagonal walls. Neither axis steps
+    /// past the end cell's, so the walk always reaches the end cell, even when the
+    /// crossing into it rounds to just past the segment's end (reported as `1.0`).
     fn first_blocked(&self, a: Vec2, b: Vec2) -> Option<f32> {
         let (ax, ay) = (a.x / CELL, a.y / CELL);
         let (bx, by) = (b.x / CELL, b.y / CELL);
@@ -174,10 +176,13 @@ impl NavGrid {
             if cx == ex && cy == ey {
                 break;
             }
-            let t = tmax_x.min(tmax_y);
-            if t > 1.0 {
-                break;
+            if cx == ex {
+                tmax_x = f32::INFINITY;
             }
+            if cy == ey {
+                tmax_y = f32::INFINITY;
+            }
+            let t = tmax_x.min(tmax_y).min(1.0);
             if tmax_x < tmax_y {
                 cx += sx;
                 tmax_x += tdelta_x;
@@ -410,6 +415,20 @@ mod tests {
                 assert_eq!(los, mirrored, "{a:?} to {b:?}");
             }
         }
+    }
+
+    /// A segment ending on the near edge of a wall cell ends inside the wall (a cell
+    /// holds its left and top edges), though the crossing into that cell rounds to
+    /// just past the segment's end.
+    #[test]
+    fn segment_ending_on_a_wall_cell_edge_is_blocked() {
+        let mut g = NavGrid::new_open();
+        g.add_wall_polygon(&rect(4150.0, 5700.0, 4200.0, 5750.0));
+        let (a, b) = (Vec2::new(3675.0, 5750.0), Vec2::new(4150.0, 5725.0));
+        assert!(g.is_walkable(a) && !g.is_walkable(b));
+        assert_eq!(g.first_blocked(a, b), Some(1.0));
+        assert!(!g.line_of_sight(a, b));
+        assert!(g.is_walkable(g.advance_until_wall(a, b)));
     }
 
     #[test]

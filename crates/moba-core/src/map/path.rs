@@ -50,13 +50,7 @@ fn astar(grid: &NavGrid, start: (usize, usize), goal: (usize, usize)) -> Option<
             return Some(path);
         }
         let (cx, cy) = ((cur % GRID_W) as i32, (cur / GRID_W) as i32);
-        let open = |x: i32, y: i32| {
-            x >= 0
-                && y >= 0
-                && (x as usize) < GRID_W
-                && (y as usize) < GRID_W
-                && grid.cell_open(x as usize, y as usize)
-        };
+        let open = |x: i32, y: i32| grid.cell_open_signed(x, y);
         for dy in -1i32..=1 {
             for dx in -1i32..=1 {
                 if dx == 0 && dy == 0 {
