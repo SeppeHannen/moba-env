@@ -39,13 +39,19 @@ The full check run before every commit:
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-Some tests play many full matches or measure speed, so they are ignored by default and meant for release builds:
+Some tests play many full matches or measure speed, so they are ignored by default and meant for release builds.
+The correctness ones, which CI runs too, check that 80 bot games hit every pacing target and that every level 6 mirror duel lands in its target range:
 
 ```sh
-cargo test --release -- --ignored
+cargo test --release -- --ignored --skip bench_
 ```
 
-They check that 80 bot games hit every pacing target, that every level 6 mirror duel lands in its target range, that one full match simulates in under 2 seconds, and that the hot paths (pathfinding, vision, the controller) stay fast.
+The timing ones, named `bench_`, check that one full match simulates in under 2 seconds and that the hot paths (pathfinding, vision, the controller) stay fast.
+Run them apart from everything else and one at a time, since the 80-game test uses every core and would slow them down:
+
+```sh
+cargo test --release -- --ignored bench_ --test-threads 1
+```
 
 ## Command-line tool
 

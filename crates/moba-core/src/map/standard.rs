@@ -662,7 +662,7 @@ mod tests {
         }
         assert_eq!(reached, walkable);
     }
-    /// Wall-clock benchmark, kept out of CI. Run locally with `cargo test --release -p moba-core -- --ignored bench_ --nocapture`.
+    /// Wall-clock benchmark, kept out of CI. Run locally with `cargo test --release -p moba-core -- --ignored bench_ --test-threads 1 --nocapture`.
     #[test]
     #[ignore]
     fn bench_standard_map_path_costs() {

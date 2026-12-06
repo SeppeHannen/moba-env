@@ -204,7 +204,7 @@ mod tests {
         assert!(g.is_walkable(last));
         assert!(last.distance(Vec2::new(5050.0, 500.0)) < 100.0);
     }
-    /// Wall-clock benchmark, kept out of CI. Run locally with `cargo test --release -p moba-core -- --ignored bench_ --nocapture`.
+    /// Wall-clock benchmark, kept out of CI. Run locally with `cargo test --release -p moba-core -- --ignored bench_ --test-threads 1 --nocapture`.
     #[test]
     #[ignore]
     fn bench_astar_cross_map_detour() {

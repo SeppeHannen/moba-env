@@ -1076,7 +1076,7 @@ mod tests {
         assert_ne!(g.state_hash(), hash);
     }
 
-    /// Wall-clock benchmark, kept out of CI. Run locally with `cargo test --release -p moba-core -- --ignored bench_ --nocapture`.
+    /// Wall-clock benchmark, kept out of CI. Run locally with `cargo test --release -p moba-core -- --ignored bench_ --test-threads 1 --nocapture`.
     #[test]
     #[ignore]
     fn bench_vision_phase() {

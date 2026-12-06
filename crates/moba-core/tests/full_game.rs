@@ -1,6 +1,8 @@
 //! Whole bot matches through the public API: determinism, and, ignored because they
 //! need a release build, the spec section 6.13 pacing targets and simulation speed.
-//! Run those with `cargo test --release -- --ignored`.
+//! Run the targets with `cargo test --release -- --ignored --skip bench_`, and the
+//! timing test on its own with `cargo test --release -- --ignored bench_ --test-threads 1`:
+//! the 80-game target test uses every core, so a timing taken beside it fails.
 
 use moba_core::bots::{run_bot_match, run_bot_match_with};
 use moba_core::champions::ChampionKind;

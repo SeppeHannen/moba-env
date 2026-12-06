@@ -127,7 +127,7 @@ Commands issued between ticks via `Game::issue` take effect on the next `tick()`
 
 `Cargo.toml` workspace with `resolver = "3"`, both members, `[workspace.package] edition = "2024"`, `[profile.release] debug = 1`.
 `moba-cli` depends on `moba-core` (path) and `clap` with the `derive` feature; `main.rs` has a clap `Cli` with no subcommands yet besides `version`.
-CI workflow on push and pull request: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `cargo test --release -- --ignored`.
+CI workflow on push and pull request: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `cargo test --release -- --ignored --skip bench_`.
 
 - [ ] **Step 2: Write failing tests**
 
@@ -794,5 +794,5 @@ Plus `moba-cli` tests: `tune_objective_zero_inside_targets`, `tune_knob_setters_
 - [ ] **Step 2: Run `cargo run --release -p moba-cli -- stats --games 40`; record the misses.**
 - [ ] **Step 3: Tune.** Derive first-pass values on paper from the targets (gold per minute from wave value and passive income, item costs from gold curve, HP and damage growth from duel time-to-kill), then use `moba tune` for the rest. Fix bot behaviour where a miss comes from bots playing badly rather than from numbers (for example games stalling because bots never push). Fix bugs at their source with a regression test in the owning module. Bump `Balance.version` once at the end. Record each round (what missed, what changed, result) in `docs/balance-log.md`, one sentence per line.
 - [ ] **Step 4: Write `README.md`: what the project is, how to build, the CLI commands, a short rules summary pointing at the spec, and the balance workflow. One sentence per line.**
-- [ ] **Step 5: Run the full check command and `cargo test --release -- --ignored`; expect pass.**
+- [ ] **Step 5: Run the full check command, `cargo test --release -- --ignored --skip bench_`, and `cargo test --release -- --ignored bench_ --test-threads 1`; expect pass.**
 - [ ] **Step 6: Commit `feat: tuned balance, full-game tests, README` and push.**

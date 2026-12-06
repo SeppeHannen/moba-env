@@ -2004,7 +2004,7 @@ mod tests {
         assert_eq!(got, Err(crate::orders::Reject::Disabled));
     }
 
-    /// Wall-clock benchmark, kept out of CI. Run locally with `cargo test --release -p moba-core -- --ignored bench_ --nocapture`.
+    /// Wall-clock benchmark, kept out of CI. Run locally with `cargo test --release -p moba-core -- --ignored bench_ --test-threads 1 --nocapture`.
     #[test]
     #[ignore]
     fn bench_tick_with_every_champion_farming() {
