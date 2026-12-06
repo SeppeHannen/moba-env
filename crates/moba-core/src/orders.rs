@@ -1,4 +1,4 @@
-use crate::abilities;
+use crate::abilities::{self, Summoner};
 use crate::game::Game;
 use crate::items::ItemId;
 use crate::map::{CampId, Objective};
@@ -91,8 +91,9 @@ pub enum Reject {
 
 impl Game {
     /// Validates a command for `seat`. Standing orders take effect on the next tick;
-    /// re-issuing the current standing order changes nothing. A cast is paid for at
-    /// once and resolves at the start of the next tick; a level-up applies at once.
+    /// re-issuing the current standing order changes nothing. A cast or summoner
+    /// spell is paid for at once and resolves at the start of the next tick; a
+    /// level-up applies at once.
     /// A seat outside `Seat::ALL` is rejected as `InvalidTarget`.
     pub fn issue(&mut self, seat: Seat, cmd: Command) -> Result<(), Reject> {
         if !Seat::ALL.contains(&seat) {
@@ -104,6 +105,15 @@ impl Game {
                 abilities::cast(self, seat, slot, target)
             }
             Command::Act(Action::LevelUp(slot)) => abilities::level_up(self, seat, slot),
+            Command::Act(Action::Flash(to)) => {
+                abilities::cast_summoner(self, seat, Summoner::Flash, CastTarget::Point(to))
+            }
+            Command::Act(Action::Smite(target)) => {
+                abilities::cast_summoner(self, seat, Summoner::Smite, CastTarget::Unit(target))
+            }
+            Command::Act(Action::Heal) => {
+                abilities::cast_summoner(self, seat, Summoner::Heal, CastTarget::None)
+            }
             Command::Act(_) => Err(Reject::NotImplemented),
         }
     }
@@ -215,7 +225,7 @@ mod tests {
             Command::Order(StandingOrder::Retreat),
             Command::Order(StandingOrder::Follow(Seat(1))),
             Command::Act(Action::Recall),
-            Command::Act(Action::Heal),
+            Command::Act(Action::UsePotion),
         ];
         for cmd in cmds {
             assert_eq!(g.issue(Seat(0), cmd), Err(Reject::NotImplemented));

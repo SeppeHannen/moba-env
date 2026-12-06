@@ -1,4 +1,4 @@
-use crate::abilities::PendingCast;
+use crate::abilities::{PendingCast, PendingSummoner};
 use crate::balance::Balance;
 use crate::champions;
 use crate::combat::{self, Hit, Projectile};
@@ -111,6 +111,8 @@ pub struct Game {
     killing_blows: Vec<(UnitId, Option<UnitId>)>,
     /// Casts paid for since the last tick, in the order they were issued.
     pub(crate) casts: Vec<PendingCast>,
+    /// Summoner spells paid for since the last tick, in the order they were issued.
+    pub(crate) summoners: Vec<PendingSummoner>,
     /// Hits that land in this tick's combat phase (dash strikes, instant hits of casts).
     pub(crate) pending_hits: Vec<Hit>,
 }
@@ -134,6 +136,7 @@ impl Game {
             champion_ids: [UnitId(0); 10],
             killing_blows: Vec::new(),
             casts: Vec::new(),
+            summoners: Vec::new(),
             pending_hits: Vec::new(),
         };
         let balance = Arc::clone(&g.config.balance);

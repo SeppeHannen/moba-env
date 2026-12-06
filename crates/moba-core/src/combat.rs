@@ -358,7 +358,8 @@ fn land_hit(game: &mut Game, hit: &Hit) {
 impl Game {
     /// Deals damage and returns the HP lost. The amount is scaled by the source's
     /// `damage_dealt_pct` and the target's `damage_taken_pct`, then mitigated by armor
-    /// or magic resist, then absorbed by shields (oldest first) before reaching HP.
+    /// or magic resist, then absorbed by shields (soonest-expiring first) before
+    /// reaching HP.
     /// Damage between enemy champions updates assist and aggro tracking and the
     /// source's damage log. A unit at zero HP that the death phase has not yet
     /// processed loses no more HP, but champion hits on it still register for credit.
@@ -389,8 +390,17 @@ impl Game {
         let now = self.tick;
         let t = &mut self.units[ti];
         let (mut left, mut absorbed) = (damage, 0.0);
-        for s in &mut t.statuses {
-            if let StatusKind::Shield(shield) = &mut s.kind {
+        // Soonest-expiring first, the smaller first between equal expiries, so the
+        // order shields were given in never matters.
+        let mut shields: Vec<_> = (t.statuses.iter().enumerate())
+            .filter_map(|(i, s)| match s.kind {
+                StatusKind::Shield(v) => Some((s.expires_at, v, i)),
+                _ => None,
+            })
+            .collect();
+        shields.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        for (_, _, i) in shields {
+            if let StatusKind::Shield(shield) = &mut t.statuses[i].kind {
                 let a = shield.min(left);
                 *shield -= a;
                 left -= a;
@@ -651,6 +661,7 @@ mod tests {
                 },
             },
             source: me,
+            follows_source: false,
         });
         g.tick();
         let u = g.champion(Seat(1));

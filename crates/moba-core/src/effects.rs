@@ -30,16 +30,8 @@ pub(crate) enum Effect {
     Projectile(Projectile),
     Zone(Zone),
     /// Lands in this tick's combat phase.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first built by the kits of Task 9")
-    )]
     Hit(Hit),
     /// See `apply_status`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first built by the kits of Task 9")
-    )]
     Status {
         target: UnitId,
         kind: StatusKind,
@@ -47,28 +39,22 @@ pub(crate) enum Effect {
         source: Option<UnitId>,
     },
     /// See `add_shield`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first built by the kits of Task 9")
-    )]
     Shield {
         target: UnitId,
         amount: f32,
         secs: f32,
     },
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first built by the kits of Task 9")
-    )]
     Heal {
         target: UnitId,
         amount: f32,
     },
+    /// Heals one of `among` (not empty), which are tied for the heal: the only one,
+    /// or one the game's seeded `Rng` picks as the effect applies.
+    HealOneOf {
+        among: Vec<UnitId>,
+        amount: f32,
+    },
     /// See `start_dash`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first built by the kits of Task 9")
-    )]
     Dash {
         unit: UnitId,
         dash: Dash,
@@ -100,6 +86,10 @@ pub(crate) fn apply_effects(game: &mut Game, effects: Vec<Effect>) {
                 secs,
             } => add_shield(game, target, amount, secs),
             Effect::Heal { target, amount } => game.heal(target, amount),
+            Effect::HealOneOf { among, amount } => {
+                let target = pick(&mut game.rng, &among);
+                game.heal(target, amount);
+            }
             Effect::Dash { unit, dash } => start_dash(game, unit, dash),
             Effect::Teleport { unit, to } => teleport(game, unit, to),
         }
@@ -157,7 +147,7 @@ pub enum Area {
         radius: f32,
     },
     /// Starts at `from` and runs `length` along `dir` (a unit vector), `width` across
-    /// and centred on that line.
+    /// and centred on that line. A zero `dir` has no extent and touches nothing.
     Rect {
         from: Vec2,
         dir: Vec2,
@@ -171,6 +161,7 @@ impl Area {
     pub fn touches(&self, pos: Vec2, radius: f32) -> bool {
         match *self {
             Area::Circle { center, radius: r } => pos.distance(center) <= r + radius,
+            Area::Rect { dir, .. } if dir == Vec2::ZERO => false,
             Area::Rect {
                 from,
                 dir,
@@ -200,6 +191,9 @@ pub struct Zone {
     pub next_pulse: Tick,
     pub effect: ZoneEffect,
     pub source: UnitId,
+    /// A circle that stays centred on `source`; the zone ends once its source
+    /// cannot act.
+    pub follows_source: bool,
 }
 
 /// What a zone does to the units inside it on each pulse.
@@ -421,6 +415,9 @@ pub(crate) fn advance_zones(game: &mut Game) -> Vec<Hit> {
     let now = game.tick;
     let mut hits = Vec::new();
     for zi in 0..game.zones.len() {
+        if game.zones[zi].follows_source && !follow_source(game, zi) {
+            continue;
+        }
         let z = game.zones[zi].clone();
         if now < z.starts_at || now < z.next_pulse || now >= z.ends_at {
             continue;
@@ -462,6 +459,26 @@ pub(crate) fn advance_zones(game: &mut Game) -> Vec<Hit> {
         game.zones[zi].next_pulse = now + z.pulse_every.max(1);
     }
     hits
+}
+
+/// Centres a zone that follows its source on it, or ends the zone (now, before it
+/// pulses) when the source cannot act; returns whether the zone goes on.
+fn follow_source(game: &mut Game, zi: usize) -> bool {
+    let now = game.tick;
+    let source = game.unit(game.zones[zi].source);
+    let at = source.filter(|u| u.can_act()).map(|u| u.pos);
+    let z = &mut game.zones[zi];
+    match (at, &mut z.area) {
+        (Some(pos), Area::Circle { center, .. }) => {
+            *center = pos;
+            true
+        }
+        (Some(_), Area::Rect { .. }) => true,
+        (None, _) => {
+            z.ends_at = now;
+            false
+        }
+    }
 }
 
 fn affects(effect: &ZoneEffect, team: Team, u: &Unit) -> bool {
@@ -519,7 +536,7 @@ pub(crate) fn push_status(
 }
 
 /// Gives `target` a shield absorbing `amount` damage for `duration` seconds, timed
-/// like `apply_status`. Shields stack; damage drains the oldest first.
+/// like `apply_status`. Shields stack; damage drains the soonest-expiring first.
 pub(crate) fn add_shield(game: &mut Game, target: UnitId, amount: f32, duration: f32) {
     let expires_at = game.tick + secs(duration);
     if let Some(u) = game.unit_mut(target).filter(|u| u.alive) {
@@ -619,6 +636,7 @@ mod tests {
             next_pulse: 5,
             effect,
             source: z_source(g),
+            follows_source: false,
         }
     }
 
@@ -1150,5 +1168,77 @@ mod tests {
         g.advance(secs(2.0) + 1);
         assert!(g.unit(d).unwrap().statuses.is_empty());
         assert_eq!(g.apply_damage(d, 30.0, DamageType::True, None), 30.0);
+    }
+
+    #[test]
+    fn zero_direction_rect_touches_nothing() {
+        let c = open_point(0);
+        let flat = Area::Rect {
+            from: c,
+            dir: Vec2::ZERO,
+            length: 600.0,
+            width: 250.0,
+        };
+        for at in [c, c + east(100.0), c + Vec2::new(5000.0, 5000.0)] {
+            assert!(!flat.touches(at, 35.0), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn following_zone_moves_with_its_source_and_ends_with_it() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(2), p);
+        let near_start = spawn_dummy(&mut g, Some(Team::Red), p - east(100.0), 1000.0);
+        let near_end = spawn_dummy(&mut g, Some(Team::Red), p + east(300.0), 1000.0);
+        let effect = ZoneEffect::Damage {
+            amount: 30.0,
+            dtype: DamageType::True,
+            on_hit: OnHit::None,
+        };
+        let mut z = zone(&g, p, 100.0, effect);
+        z.follows_source = true;
+        g.zones.push(z.clone());
+        place(&mut g, Seat(2), p + east(200.0));
+        g.advance(6);
+        let Area::Circle { center, .. } = g.zones[0].area else {
+            panic!("a circle");
+        };
+        assert_eq!(center, p + east(200.0));
+        assert_eq!((hp(&g, near_start), hp(&g, near_end)), (1000.0, 970.0));
+        // Once its source cannot act, the zone is gone.
+        let id = g.champion_id(Seat(2));
+        g.apply_damage(id, 10_000.0, DamageType::True, None);
+        g.advance(10);
+        assert!(g.zones.is_empty());
+        assert_eq!(hp(&g, near_end), 970.0);
+    }
+
+    #[test]
+    fn shields_drain_soonest_expiring_first() {
+        let mut g = sandbox();
+        let d = spawn_dummy(&mut g, None, open_point(0), 1000.0);
+        add_shield(&mut g, d, 20.0, 2.0);
+        add_shield(&mut g, d, 20.0, 1.0);
+        assert_eq!(g.apply_damage(d, 30.0, DamageType::True, None), 0.0);
+        let left: Vec<_> = g.unit(d).unwrap().statuses.clone();
+        let later = Status {
+            kind: StatusKind::Shield(10.0),
+            expires_at: secs(2.0),
+            source: None,
+        };
+        assert_eq!(left, vec![later]);
+        // Among shields ending together the smaller drains first, so the result does
+        // not depend on the order they were added in.
+        for amounts in [[50.0, 30.0], [30.0, 50.0]] {
+            let mut g = sandbox();
+            let d = spawn_dummy(&mut g, None, open_point(0), 1000.0);
+            for a in amounts {
+                add_shield(&mut g, d, a, 1.0);
+            }
+            g.apply_damage(d, 40.0, DamageType::True, None);
+            let kinds: Vec<_> = g.unit(d).unwrap().statuses.iter().map(|s| s.kind).collect();
+            assert_eq!(kinds, vec![StatusKind::Shield(40.0)]);
+        }
     }
 }

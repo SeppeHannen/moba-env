@@ -1,6 +1,10 @@
 //! Every tunable number in the game. Game code reads these through `Game::balance()`.
 
 use crate::abilities::{AbilityDef, AbilityEffect, Targeting};
+use crate::champions::gravel::{Charge, Landslide, ShatterStrike, StoneSkin};
+use crate::champions::mender::{Bind, Bulwark, Mend, Sanctuary};
+use crate::champions::quill::{Focus, Longshot, Tumble, Volley};
+use crate::champions::thorn::{Bramble, Hamstring, Hunt, Lunge};
 use crate::champions::vesper::{ArcBolt, GravityWell, Starfall};
 use crate::champions::{ChampionDef, ChampionKind};
 use crate::map::StructureKind;
@@ -16,6 +20,7 @@ pub struct Balance {
     pub structures: StructureBalance,
     pub economy: EconomyBalance,
     pub minions: MinionBalance,
+    pub summoners: SummonerBalance,
 }
 
 impl Balance {
@@ -234,6 +239,47 @@ impl Default for MinionBalance {
     }
 }
 
+/// Flash, Smite, and Heal (spec section 6.7). Smite's growth and Heal's amounts are
+/// the builder's starting values, to be tuned by simulation. Ability haste does not
+/// shorten these cooldowns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SummonerBalance {
+    /// Farthest Flash goes toward its point.
+    pub flash_range: f32,
+    pub flash_cooldown_secs: f32,
+    /// Edge to edge.
+    pub smite_range: f32,
+    /// True damage at level 1.
+    pub smite_damage: f32,
+    /// Added for each level after the first.
+    pub smite_damage_per_level: f32,
+    pub smite_cooldown_secs: f32,
+    /// An allied champion this close (edge to edge) can share the heal.
+    pub heal_range: f32,
+    /// HP restored to each champion healed, at level 1.
+    pub heal_amount: f32,
+    /// Added for each level after the first.
+    pub heal_per_level: f32,
+    pub heal_cooldown_secs: f32,
+}
+
+impl Default for SummonerBalance {
+    fn default() -> SummonerBalance {
+        SummonerBalance {
+            flash_range: 400.0,
+            flash_cooldown_secs: 300.0,
+            smite_range: 500.0,
+            smite_damage: 450.0,
+            smite_damage_per_level: 30.0,
+            smite_cooldown_secs: 60.0,
+            heal_range: 800.0,
+            heal_amount: 90.0,
+            heal_per_level: 15.0,
+            heal_cooldown_secs: 240.0,
+        }
+    }
+}
+
 impl Default for Balance {
     fn default() -> Balance {
         Balance {
@@ -272,6 +318,7 @@ impl Default for Balance {
             },
             economy: EconomyBalance::default(),
             minions: MinionBalance::default(),
+            summoners: SummonerBalance::default(),
         }
     }
 }
@@ -513,52 +560,239 @@ fn vesper_abilities() -> [AbilityDef; 4] {
     ]
 }
 
-/// An ability whose kit is not built yet: its spec name, targeting, and range, with
-/// no cost or cooldown. Task 9 replaces these.
-fn unbuilt(name: &'static str, targeting: Targeting, range: f32) -> AbilityDef {
-    AbilityDef {
-        name,
-        targeting,
-        range,
-        cooldown: [0.0; 5],
-        mana: [0.0; 5],
-        effect: AbilityEffect::Unimplemented,
-    }
-}
-
+/// Spec section 6.7 Gravel kit. Per-rank numbers are the builder's starting values,
+/// to be tuned by simulation.
 fn gravel_abilities() -> [AbilityDef; 4] {
     [
-        unbuilt("Shatter Strike", Targeting::SelfCast, 0.0),
-        unbuilt("Stone Skin", Targeting::SelfCast, 0.0),
-        unbuilt("Charge", Targeting::Point, 450.0),
-        unbuilt("Landslide", Targeting::SelfCast, 0.0),
+        AbilityDef {
+            name: "Shatter Strike",
+            targeting: Targeting::SelfCast,
+            range: 0.0,
+            cooldown: [8.0, 7.5, 7.0, 6.5, 6.0],
+            mana: [30.0; 5],
+            effect: AbilityEffect::ShatterStrike(ShatterStrike {
+                bonus: [30.0, 55.0, 80.0, 105.0, 130.0],
+                ad_ratio: 0.3,
+                slow: 0.3,
+                slow_secs: 1.5,
+                window_secs: 4.0,
+            }),
+        },
+        AbilityDef {
+            name: "Stone Skin",
+            targeting: Targeting::SelfCast,
+            range: 0.0,
+            cooldown: [16.0, 15.0, 14.0, 13.0, 12.0],
+            mana: [60.0, 65.0, 70.0, 75.0, 80.0],
+            effect: AbilityEffect::StoneSkin(StoneSkin {
+                shield: [70.0, 105.0, 140.0, 175.0, 210.0],
+                hp_ratio: 0.06,
+                armor: [20.0, 25.0, 30.0, 35.0, 40.0],
+                duration_secs: 3.0,
+            }),
+        },
+        AbilityDef {
+            name: "Charge",
+            targeting: Targeting::Point,
+            range: 450.0,
+            cooldown: [14.0, 13.0, 12.0, 11.0, 10.0],
+            mana: [50.0, 55.0, 60.0, 65.0, 70.0],
+            effect: AbilityEffect::Charge(Charge {
+                damage: [60.0, 95.0, 130.0, 165.0, 200.0],
+                ad_ratio: 0.5,
+                speed: 1200.0,
+                stun_secs: 0.75,
+            }),
+        },
+        AbilityDef {
+            name: "Landslide",
+            targeting: Targeting::SelfCast,
+            range: 0.0,
+            cooldown: [110.0, 95.0, 80.0, 0.0, 0.0],
+            mana: [100.0, 100.0, 100.0, 0.0, 0.0],
+            effect: AbilityEffect::Landslide(Landslide {
+                damage: [200.0, 325.0, 450.0],
+                ad_ratio: 0.6,
+                radius: 350.0,
+                delay_secs: 0.5,
+                stun_secs: 1.0,
+            }),
+        },
     ]
 }
 
+/// Spec section 6.7 Thorn kit. Per-rank numbers are the builder's starting values,
+/// to be tuned by simulation. Dash speeds stay far above any move speed, since a
+/// dash after a unit has no time limit.
 fn thorn_abilities() -> [AbilityDef; 4] {
     [
-        unbuilt("Lunge", Targeting::EnemyUnit, 500.0),
-        unbuilt("Bramble", Targeting::SelfCast, 0.0),
-        unbuilt("Hamstring", Targeting::EnemyUnit, 300.0),
-        unbuilt("Hunt", Targeting::EnemyChampion, 900.0),
+        AbilityDef {
+            name: "Lunge",
+            targeting: Targeting::EnemyUnit,
+            range: 500.0,
+            cooldown: [10.0, 9.0, 8.0, 7.0, 6.0],
+            mana: [40.0; 5],
+            effect: AbilityEffect::Lunge(Lunge {
+                damage: [60.0, 90.0, 120.0, 150.0, 180.0],
+                ad_ratio: 0.6,
+                speed: 1500.0,
+            }),
+        },
+        AbilityDef {
+            name: "Bramble",
+            targeting: Targeting::SelfCast,
+            range: 0.0,
+            cooldown: [9.0, 8.5, 8.0, 7.5, 7.0],
+            mana: [45.0, 50.0, 55.0, 60.0, 65.0],
+            effect: AbilityEffect::Bramble(Bramble {
+                damage: [50.0, 80.0, 110.0, 140.0, 170.0],
+                ad_ratio: 0.4,
+                radius: 300.0,
+                heal: [8.0, 11.0, 14.0, 17.0, 20.0],
+                heal_champion_or_monster: [25.0, 35.0, 45.0, 55.0, 65.0],
+            }),
+        },
+        AbilityDef {
+            name: "Hamstring",
+            targeting: Targeting::EnemyUnit,
+            range: 300.0,
+            cooldown: [12.0, 11.0, 10.0, 9.0, 8.0],
+            mana: [40.0; 5],
+            effect: AbilityEffect::Hamstring(Hamstring {
+                damage: [50.0, 75.0, 100.0, 125.0, 150.0],
+                ad_ratio: 0.5,
+                slow: 0.4,
+                slow_secs: 2.0,
+            }),
+        },
+        AbilityDef {
+            name: "Hunt",
+            targeting: Targeting::EnemyChampion,
+            range: 900.0,
+            cooldown: [100.0, 85.0, 70.0, 0.0, 0.0],
+            mana: [100.0, 100.0, 100.0, 0.0, 0.0],
+            effect: AbilityEffect::Hunt(Hunt {
+                damage: [150.0, 250.0, 350.0],
+                ad_ratio: 0.75,
+                missing_hp_ratio: [0.2, 0.25, 0.3],
+                speed: 2000.0,
+            }),
+        },
     ]
 }
 
+/// Spec section 6.7 Quill kit. Per-rank numbers are the builder's starting values,
+/// to be tuned by simulation.
 fn quill_abilities() -> [AbilityDef; 4] {
     [
-        unbuilt("Volley", Targeting::Point, 600.0),
-        unbuilt("Focus", Targeting::SelfCast, 0.0),
-        unbuilt("Tumble", Targeting::Point, 300.0),
-        unbuilt("Longshot", Targeting::Point, 3000.0),
+        AbilityDef {
+            name: "Volley",
+            targeting: Targeting::Point,
+            range: 600.0,
+            cooldown: [8.0, 7.5, 7.0, 6.5, 6.0],
+            mana: [50.0, 55.0, 60.0, 65.0, 70.0],
+            effect: AbilityEffect::Volley(Volley {
+                damage: [50.0, 80.0, 110.0, 140.0, 170.0],
+                ad_ratio: 0.7,
+                length: 600.0,
+                width: 250.0,
+            }),
+        },
+        AbilityDef {
+            name: "Focus",
+            targeting: Targeting::SelfCast,
+            range: 0.0,
+            cooldown: [16.0, 15.0, 14.0, 13.0, 12.0],
+            mana: [40.0; 5],
+            effect: AbilityEffect::Focus(Focus {
+                attack_speed_pct: 0.4,
+                duration_secs: 4.0,
+            }),
+        },
+        AbilityDef {
+            name: "Tumble",
+            targeting: Targeting::Point,
+            range: 300.0,
+            cooldown: [16.0, 14.5, 13.0, 11.5, 10.0],
+            mana: [40.0; 5],
+            effect: AbilityEffect::Tumble(Tumble {
+                distance: 300.0,
+                speed: 1200.0,
+            }),
+        },
+        AbilityDef {
+            name: "Longshot",
+            targeting: Targeting::Point,
+            range: 3000.0,
+            cooldown: [120.0, 100.0, 80.0, 0.0, 0.0],
+            mana: [100.0, 100.0, 100.0, 0.0, 0.0],
+            effect: AbilityEffect::Longshot(Longshot {
+                damage: [250.0, 400.0, 550.0],
+                ad_ratio: 1.0,
+                speed: 2000.0,
+                width: 120.0,
+            }),
+        },
     ]
 }
 
+/// Spec section 6.7 Mender kit. Per-rank numbers are the builder's starting values,
+/// to be tuned by simulation.
 fn mender_abilities() -> [AbilityDef; 4] {
     [
-        unbuilt("Bind", Targeting::Point, 900.0),
-        unbuilt("Mend", Targeting::AllyChampion, 700.0),
-        unbuilt("Bulwark", Targeting::AllyChampion, 700.0),
-        unbuilt("Sanctuary", Targeting::Point, 700.0),
+        AbilityDef {
+            name: "Bind",
+            targeting: Targeting::Point,
+            range: 900.0,
+            cooldown: [12.0, 11.0, 10.0, 9.0, 8.0],
+            mana: [60.0, 65.0, 70.0, 75.0, 80.0],
+            effect: AbilityEffect::Bind(Bind {
+                damage: [70.0, 110.0, 150.0, 190.0, 230.0],
+                ap_ratio: 0.5,
+                speed: 1200.0,
+                width: 70.0,
+                root_secs: 1.5,
+            }),
+        },
+        AbilityDef {
+            name: "Mend",
+            targeting: Targeting::AllyChampion,
+            range: 700.0,
+            cooldown: [10.0, 9.5, 9.0, 8.5, 8.0],
+            mana: [60.0, 70.0, 80.0, 90.0, 100.0],
+            effect: AbilityEffect::Mend(Mend {
+                heal: [70.0, 95.0, 120.0, 145.0, 170.0],
+                ap_ratio: 0.4,
+            }),
+        },
+        AbilityDef {
+            name: "Bulwark",
+            targeting: Targeting::OtherAllyChampion,
+            range: 700.0,
+            cooldown: [14.0, 13.0, 12.0, 11.0, 10.0],
+            mana: [50.0, 55.0, 60.0, 65.0, 70.0],
+            effect: AbilityEffect::Bulwark(Bulwark {
+                shield: [60.0, 90.0, 120.0, 150.0, 180.0],
+                ap_ratio: 0.4,
+                duration_secs: 2.5,
+                move_speed_pct: 0.2,
+            }),
+        },
+        AbilityDef {
+            name: "Sanctuary",
+            targeting: Targeting::Point,
+            range: 700.0,
+            cooldown: [120.0, 105.0, 90.0, 0.0, 0.0],
+            mana: [100.0, 100.0, 100.0, 0.0, 0.0],
+            effect: AbilityEffect::Sanctuary(Sanctuary {
+                heal: [150.0, 250.0, 350.0],
+                ap_ratio: 0.5,
+                radius: 400.0,
+                duration_secs: 3.0,
+                pulses: 6,
+                damage_reduction: 0.25,
+            }),
+        },
     ]
 }
 

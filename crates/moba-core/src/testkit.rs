@@ -3,9 +3,10 @@
 use crate::game::{Game, GameConfig};
 use crate::map::{CELL, MAP_SIZE, MapData};
 use crate::math::Vec2;
+use crate::orders::{Action, CastTarget, Command, Reject};
 use crate::stats::Stats;
-use crate::types::{Lane, Seat, Team, UnitId, secs};
-use crate::unit::{MinionKind, MinionState, UnitKind};
+use crate::types::{DT, Lane, Seat, Slot, Team, Tick, UnitId, secs};
+use crate::unit::{MinionKind, MinionState, MonsterState, UnitKind};
 
 /// Radius of walkable, bush-free ground around every `open_point`.
 const OPEN_RADIUS: f32 = 450.0;
@@ -52,6 +53,53 @@ pub fn spawn_minion(
         radius,
         base,
     )
+}
+
+/// A stationary neutral monster with only HP.
+pub fn spawn_monster(g: &mut Game, pos: Vec2, hp: f32) -> UnitId {
+    let radius = g.balance().combat.small_monster_radius;
+    let base = Stats {
+        max_hp: hp,
+        ..Stats::default()
+    };
+    let monster = UnitKind::Monster(MonsterState::default());
+    g.spawn_unit(None, monster, pos, radius, base)
+}
+
+/// Sets every ability of `seat`'s champion to rank 1.
+pub fn learn_all(g: &mut Game, seat: Seat) {
+    let id = g.champion_id(seat);
+    g.unit_mut(id).unwrap().champion_mut().unwrap().ranks = [1; 4];
+}
+
+/// Issues an ability cast for `seat`.
+pub fn issue_cast(g: &mut Game, seat: Seat, slot: Slot, target: CastTarget) -> Result<(), Reject> {
+    g.issue(seat, Command::Act(Action::Cast { slot, target }))
+}
+
+/// Ticks until `id`'s dash is over; returns the tick it ended on.
+pub fn finish_dash(g: &mut Game, id: UnitId) -> Tick {
+    for _ in 0..100 {
+        g.tick();
+        if g.unit(id).unwrap().dash.is_none() {
+            return g.tick - 1;
+        }
+    }
+    panic!("the dash never ended");
+}
+
+/// HP a unit regenerates over `ticks` ticks at its current regeneration.
+pub fn regen(g: &Game, id: UnitId, ticks: u32) -> f32 {
+    g.unit(id).unwrap().stats.hp_regen * DT * ticks as f32
+}
+
+/// Asserts two amounts agree to within 0.01.
+#[track_caller]
+pub fn assert_close(actual: f32, expected: f32) {
+    assert!(
+        (actual - expected).abs() < 0.01,
+        "{actual} is not close to {expected}"
+    );
 }
 
 pub fn run_secs(g: &mut Game, s: f32) {

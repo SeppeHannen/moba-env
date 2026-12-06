@@ -1,14 +1,14 @@
 //! Vesper, the mid lane mage (spec section 6.7). Blink (E) has no numbers beyond
 //! its `AbilityDef`.
 
+use super::{caster_and_direction, caster_and_point};
 use crate::abilities::{self, AbilityDef, PendingCast};
 use crate::combat::{OnHit, Projectile, ProjectileKind};
 use crate::effects::{Area, Effect, LineHits, Zone, ZoneEffect};
 use crate::game::Game;
-use crate::math::Vec2;
 use crate::stats::DamageType;
-use crate::types::{Team, secs};
-use crate::unit::{StatusKind, Unit};
+use crate::types::secs;
+use crate::unit::StatusKind;
 
 /// Q: a line skillshot flying the ability's range; the first enemy hit takes magic damage.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,15 +42,9 @@ pub struct Starfall {
     pub pulses: u32,
 }
 
-/// The caster, its team, and where a resolving cast is aimed (see
-/// `abilities::cast_point`).
-fn caster_and_point<'a>(game: &'a Game, cast: &PendingCast) -> Option<(&'a Unit, Team, Vec2)> {
-    let u = game.unit(cast.caster)?;
-    Some((u, u.team?, abilities::cast_point(game, cast.target)?))
-}
-
 /// Fires the bolt from Vesper toward the target point. A point on Vesper herself
-/// gives no direction, so nothing is fired.
+/// is rejected when the cast is issued; one that still gives no direction fires
+/// nothing.
 pub(crate) fn arc_bolt(
     game: &Game,
     cast: &PendingCast,
@@ -58,13 +52,9 @@ pub(crate) fn arc_bolt(
     p: &ArcBolt,
     out: &mut Vec<Effect>,
 ) {
-    let Some((u, team, aim)) = caster_and_point(game, cast) else {
+    let Some((u, team, dir)) = caster_and_direction(game, cast) else {
         return;
     };
-    let dir = (aim - u.pos).normalized();
-    if dir == Vec2::ZERO {
-        return;
-    }
     out.push(Effect::Projectile(Projectile {
         owner: u.id,
         team,
@@ -112,6 +102,7 @@ pub(crate) fn gravity_well(
             },
         },
         source: u.id,
+        follows_source: false,
     }));
 }
 
@@ -150,6 +141,7 @@ pub(crate) fn starfall(game: &Game, cast: &PendingCast, p: &Starfall, out: &mut 
             on_hit: OnHit::None,
         },
         source: u.id,
+        follows_source: false,
     }));
 }
 
@@ -163,9 +155,10 @@ mod tests {
     use crate::events::Event;
     use crate::game::GameConfig;
     use crate::map::MAP_SIZE;
+    use crate::math::Vec2;
     use crate::orders::{Action, CastTarget, Command, Reject};
     use crate::testkit::*;
-    use crate::types::{Seat, Slot, UnitId};
+    use crate::types::{Seat, Slot, Team, UnitId};
     use std::sync::Arc;
 
     const VESPER: Seat = Seat(2);
