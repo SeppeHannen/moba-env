@@ -136,8 +136,8 @@ pub(crate) fn resolve_casts(game: &mut Game) {
             AbilityEffect::Sanctuary(p) => mender::sanctuary(game, &cast, p, out),
         }
     }
-    // In caster order, so the `Rng` draws that break Heal's ties never follow issue
-    // order.
+    // In caster order, so issue order never shows in how the spells' effects apply;
+    // Heal's exact ties go to `ties::pick`, which no order sways.
     let mut spells = std::mem::take(&mut game.summoners);
     spells.sort_by_key(|s| s.caster);
     for spell in spells {

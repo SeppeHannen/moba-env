@@ -26,7 +26,7 @@ A full 30-minute scripted game takes about 1.6 seconds single-threaded in a rele
 
 ## Building and testing
 
-You need Rust 1.94 or newer.
+You need Rust 1.88 or newer (the `rust-version` in `Cargo.toml`).
 
 ```sh
 cargo build --release
