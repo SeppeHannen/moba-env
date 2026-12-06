@@ -4,6 +4,7 @@ use crate::game::{Game, Ping};
 use crate::items::{self, ItemId};
 use crate::map::{CampId, MAP_SIZE, Objective};
 use crate::math::Vec2;
+use crate::obs_id::{self, TeamIds};
 use crate::types::{Lane, Seat, Slot, UnitId};
 use crate::unit::Unit;
 use crate::vision;
@@ -98,6 +99,8 @@ impl Game {
     /// level-up, a recall's start, and a ping apply at once.
     /// A seat outside `Seat::ALL` is rejected as `InvalidTarget`. A dead champion may
     /// only buy, sell, level up, and ping; anything else answers `Dead`.
+    /// Unit ids here are internal ids, for engine code and its tests; bots and the
+    /// harness use `issue_observed` with the ids their observations show.
     pub fn issue(&mut self, seat: Seat, cmd: Command) -> Result<(), Reject> {
         if !Seat::ALL.contains(&seat) {
             return Err(Reject::InvalidTarget);
@@ -135,6 +138,15 @@ impl Game {
             }
             Command::Act(Action::Ping { pos, kind }) => self.ping(seat, pos, kind),
         }
+    }
+
+    /// `issue` with unit ids as `seat`'s team observes them (`Game::observe`): the
+    /// only way bots and the harness command a champion. An id naming no unit the
+    /// team sees is refused as `NotVisible`, as `issue` refuses a hidden unit.
+    pub fn issue_observed(&mut self, seat: Seat, cmd: Command) -> Result<(), Reject> {
+        let ids = TeamIds::new(self, seat.team());
+        let cmd = obs_id::map_command(cmd, |id| ids.internal(id));
+        self.issue(seat, cmd)
     }
 
     /// Replacing the order cancels any attack windup and any recall, and makes the

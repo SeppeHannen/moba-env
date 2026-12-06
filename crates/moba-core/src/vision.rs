@@ -32,7 +32,8 @@ pub(crate) fn initial_visibility(team: Option<Team>, kind: &UnitKind) -> [bool; 
 }
 
 /// A unit giving its team vision, as the vision phase found it.
-struct Source {
+#[derive(Clone, Debug)]
+pub(crate) struct Source {
     pos: Vec2,
     /// Sight radius plus the source's own radius.
     reach: f32,
@@ -63,6 +64,42 @@ fn sight(b: &VisionBalance, u: &Unit) -> Option<f32> {
     }
 }
 
+/// The vision sources among `team`'s units, where they stand now.
+fn sources(game: &Game, team: Team) -> Vec<Source> {
+    let (b, grid) = (&game.config.balance.vision, &game.map.grid);
+    let source = |u: &Unit| {
+        Some(Source {
+            pos: u.pos,
+            reach: sight(b, u)? + u.radius,
+            bush: grid.bush_at(u.pos),
+            sentry: matches!(&u.kind, UnitKind::Ward(w) if w.kind == WardKind::Sentry),
+        })
+    };
+    let own = game.units.iter().filter(|u| u.team == Some(team));
+    own.filter_map(source).collect()
+}
+
+/// Whether source `s` sees something of `radius` at `pos`, standing in `bush`: within
+/// the sight radius edge to edge, allowed by the bush rule, with a clear line between
+/// their centres. The cheap tests come first.
+fn reaches(grid: &NavGrid, s: &Source, pos: Vec2, radius: f32, bush: Option<BushId>) -> bool {
+    let reach = s.reach + radius;
+    s.pos.distance_sq(pos) <= reach * reach
+        && bush.is_none_or(|b| s.bush == Some(b))
+        && grid.line_of_sight(s.pos, pos)
+}
+
+/// Whether `team` sees the point `p`, by the rule for a unit of no size standing there
+/// (bushes and walls included). Like `Unit::visible_to`, it is as of the last vision
+/// phase, so it never runs ahead of what the team's observations show.
+pub(crate) fn sees_point(game: &Game, team: Team, p: Vec2) -> bool {
+    let grid = &game.map.grid;
+    let bush = grid.bush_at(p);
+    game.vision_sources[team.index()]
+        .iter()
+        .any(|s| reaches(grid, s, p, 0.0, bush))
+}
+
 /// Vision phase: sets every unit's `visible_to`. A team always sees its own units
 /// and every structure, alive or not. It sees another living unit that is revealed
 /// (`StatusKind::Revealed`), or that is within the sight radius (edge to edge) of
@@ -70,19 +107,8 @@ fn sight(b: &VisionBalance, u: &Unit) -> Option<f32> {
 /// bush is seen only from inside the same bush and a stealth ward only by sentry
 /// wards. Every unit is judged from the same state, so unit order cannot matter.
 pub(crate) fn vision_phase(game: &mut Game) {
-    let b = &game.config.balance.vision;
     let grid = &game.map.grid;
-    let mut sources: [Vec<Source>; 2] = [Vec::new(), Vec::new()];
-    for u in &game.units {
-        if let (Some(team), Some(sight)) = (u.team, sight(b, u)) {
-            sources[team.index()].push(Source {
-                pos: u.pos,
-                reach: sight + u.radius,
-                bush: grid.bush_at(u.pos),
-                sentry: matches!(&u.kind, UnitKind::Ward(w) if w.kind == WardKind::Sentry),
-            });
-        }
-    }
+    let sources = Team::ALL.map(|team| sources(game, team));
     let seen: Vec<[bool; 2]> = game
         .units
         .iter()
@@ -96,25 +122,27 @@ pub(crate) fn vision_phase(game: &mut Game) {
         })
         .collect();
     for (u, v) in game.units.iter_mut().zip(seen) {
+        for team in Team::ALL {
+            let t = team.index();
+            if v[t] && !u.visible_to[t] {
+                game.sightings[t].note(u.id);
+            }
+        }
         u.visible_to = v;
     }
+    game.vision_sources = sources;
 }
 
 /// Whether a team with `sources` sees `u`, a living unit of another team or none.
-/// The cheap tests come first; line of sight is walked only for sources in reach.
 fn seen_by(grid: &NavGrid, sources: &[Source], u: &Unit) -> bool {
     if u.statuses.iter().any(|s| s.kind == StatusKind::Revealed) {
         return true;
     }
     let stealth = matches!(&u.kind, UnitKind::Ward(w) if w.kind == WardKind::Stealth);
     let bush = grid.bush_at(u.pos);
-    sources.iter().any(|s| {
-        let reach = s.reach + u.radius;
-        (s.sentry || !stealth)
-            && s.pos.distance_sq(u.pos) <= reach * reach
-            && bush.is_none_or(|b| s.bush == Some(b))
-            && grid.line_of_sight(s.pos, u.pos)
-    })
+    sources
+        .iter()
+        .any(|s| (s.sentry || !stealth) && reaches(grid, s, u.pos, u.radius, bush))
 }
 
 /// Places a ward for `seat` at `pos`: a stealth ward uses one of the champion's
@@ -450,6 +478,28 @@ mod tests {
         // Stays true through a tick.
         g.tick();
         assert!(sees(&g, BLUE, RED));
+    }
+
+    #[test]
+    fn sees_point_follows_the_rules_for_units() {
+        let mut g = sandbox();
+        let clear = Vec2::new(2350.0, 6300.0);
+        place(&mut g, BLUE, WEST_OF_BLOCK);
+        assert!(!sees_point(&g, Team::Blue, EAST_OF_BLOCK), "behind a wall");
+        assert!(sees_point(&g, Team::Blue, clear), "in the open");
+        assert!(!sees_point(&g, Team::Red, clear), "Red does not share it");
+        let far = WEST_OF_BLOCK + Vec2::new(0.0, -(vb().champion_sight + 200.0));
+        assert!(g.map.grid.line_of_sight(WEST_OF_BLOCK, far));
+        assert!(!sees_point(&g, Team::Blue, far), "beyond sight");
+        place(&mut g, BLUE, OUTSIDE_BUSH);
+        assert!(
+            !sees_point(&g, Team::Blue, IN_BUSH),
+            "in a bush, from outside"
+        );
+        place(&mut g, BLUE, OTHER_BUSH);
+        assert!(!sees_point(&g, Team::Blue, IN_BUSH), "from another bush");
+        place(&mut g, BLUE, IN_BUSH_2);
+        assert!(sees_point(&g, Team::Blue, IN_BUSH), "from the same bush");
     }
 
     #[test]

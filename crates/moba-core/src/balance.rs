@@ -505,9 +505,6 @@ pub struct ControllerBalance {
     /// `Farm` and `Push` go for a last hit they can land within this long, and plan
     /// last hits from the damage they expect to land on a minion within this long.
     pub last_hit_horizon_secs: f32,
-    /// `ClearCamp` takes a camp for empty once the champion is this close to the
-    /// camp's position (centre to centre) and sees none of its monsters.
-    pub camp_reach: f32,
     /// `Follow` closes in to this distance from the ally once beyond `follow_max`.
     pub follow_min: f32,
     pub follow_max: f32,
@@ -523,7 +520,6 @@ impl Default for ControllerBalance {
             farm_stand_min: 150.0,
             farm_stand_max: 350.0,
             last_hit_horizon_secs: 2.0,
-            camp_reach: 300.0,
             follow_min: 300.0,
             follow_max: 450.0,
             recall_secs: 8.0,

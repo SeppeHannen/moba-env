@@ -12,6 +12,7 @@ use crate::jungle::{self, JungleState};
 use crate::map::MapData;
 use crate::math::Vec2;
 use crate::minions;
+use crate::obs_id::Sightings;
 use crate::orders::{PingKind, StandingOrder};
 use crate::rng::Rng;
 use crate::stats::{DamageType, StatMods, Stats, effective_stats};
@@ -131,6 +132,10 @@ pub struct Game {
     pub(crate) summoners: Vec<PendingSummoner>,
     /// Hits that land in this tick's combat phase (dash strikes, instant hits of casts).
     pub(crate) pending_hits: Vec<Hit>,
+    /// The units each team has seen, for its observed ids; indexed by `Team::index()`.
+    pub(crate) sightings: [Sightings; 2],
+    /// Each team's vision sources as the last vision phase found them.
+    pub(crate) vision_sources: [Vec<vision::Source>; 2],
 }
 
 impl Game {
@@ -157,6 +162,8 @@ impl Game {
             casts: Vec::new(),
             summoners: Vec::new(),
             pending_hits: Vec::new(),
+            sightings: Default::default(),
+            vision_sources: Default::default(),
         };
         let balance = Arc::clone(&g.config.balance);
         let map = Arc::clone(&g.map);
@@ -224,6 +231,11 @@ impl Game {
         self.next_id += 1;
         let stats = effective_stats(&self.balance().combat, &base, &StatMods::default(), 0.0);
         let visible_to = vision::initial_visibility(team, &kind);
+        for team in Team::ALL {
+            if visible_to[team.index()] {
+                self.sightings[team.index()].note(id);
+            }
+        }
         self.units.push(Unit {
             id,
             team,

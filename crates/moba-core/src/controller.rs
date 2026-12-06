@@ -213,22 +213,31 @@ fn note_sighting(game: &mut Game, i: usize) {
 /// Attacks the target while the team sees it (see `engage`), casting the listed
 /// abilities on it (see `cast_listed`). Out of sight, the champion starts no attack
 /// and heads for where it last saw the target; once that has lasted
-/// `lose_target_secs`, the order ends (see `note_sighting`). It also ends when the
-/// target dies or disappears.
+/// `lose_target_secs`, the order ends (see `note_sighting`). Whether a target out of
+/// sight lives makes no difference, so the order reveals nothing hidden. It ends at
+/// once when the team saw the target go: a structure seen destroyed, or a unit that
+/// was in sight when the tick it died (or expired, for a ward) began.
 fn attack_unit(game: &mut Game, i: usize, target: UnitId, cast: &[Slot]) {
-    let Some(t) = game.unit(target).filter(|t| t.alive) else {
-        finish(game, i);
-        return;
-    };
     let now = game.tick;
     let u = &game.units[i];
-    if u.team.is_some_and(|team| t.visible_to[team.index()]) {
-        cast_listed(game, i, target, cast);
-        engage(game, i, target);
-        return;
+    let seen = |t: &&Unit| u.team.is_some_and(|team| t.visible_to[team.index()]);
+    match game.unit(target).filter(seen) {
+        Some(t) if t.alive => {
+            cast_listed(game, i, target, cast);
+            engage(game, i, target);
+            return;
+        }
+        Some(_) => {
+            finish(game, i);
+            return;
+        }
+        None => {}
     }
+    let gone = game.unit(target).is_none_or(|t| !t.alive);
     let lose_after = secs(game.balance().vision.lose_target_secs);
     match u.champion().and_then(|c| c.attack_seen) {
+        // `note_sighting` saw it at the start of the previous tick, the tick it went.
+        Some((at, _)) if gone && at + 1 >= now => finish(game, i),
         Some((at, pos)) if now - at < lose_after => {
             // A windup already under way still lands; no new attack starts.
             if u.attack.windup_done_at.is_none() {
@@ -399,11 +408,13 @@ fn retreat(game: &mut Game, i: usize) {
 }
 
 /// `ClearCamp`: fights the camp's monsters its team sees (its current target while it
-/// lives, else the nearest), and otherwise heads for the camp. Once at the camp
-/// (within `camp_reach`) with none of its monsters in sight, the camp is empty and
-/// the order ends.
+/// lives, else the nearest), and otherwise heads for the camp. The order ends once
+/// the team sees the camp empty: none of its monsters in sight, and every spot where
+/// one spawns in the team's vision. A camp out of sight is walked to whether it is
+/// up or not.
 fn clear_camp(game: &mut Game, i: usize, camp: CampId) {
-    let Some(pos) = game.map.camps.get(usize::from(camp.0)).map(|c| c.pos) else {
+    let map = Arc::clone(&game.map);
+    let Some(spec) = map.camps.get(usize::from(camp.0)) else {
         finish(game, i);
         return;
     };
@@ -422,10 +433,11 @@ fn clear_camp(game: &mut Game, i: usize, camp: CampId) {
         .and_then(|id| game.unit(id))
         .filter(|u| of_camp(u));
     let target = current.or_else(|| nearest(me.pos, game.units.iter().filter(|u| of_camp(u))));
+    let mut spots = spec.monster_offsets.iter().map(|&o| spec.pos + o);
     match target.map(|t| t.id) {
         Some(t) => engage(game, i, t),
-        None if me.pos.distance(pos) <= game.balance().controller.camp_reach => finish(game, i),
-        None => go_to(game, i, pos),
+        None if spots.all(|p| crate::vision::sees_point(game, team, p)) => finish(game, i),
+        None => go_to(game, i, spec.pos),
     }
 }
 
@@ -1056,8 +1068,9 @@ mod tests {
     use crate::stats::{DamageType, StatMods};
     use crate::structures::structure_id;
     use crate::testkit::*;
-    use crate::types::{Lane, Seat, Slot, Team, secs};
+    use crate::types::{Lane, Role, Seat, Slot, Team, secs};
     use crate::unit::{AttackState, Status, StatusKind, UnitKind};
+    use crate::vision;
 
     fn order(g: &mut Game, seat: Seat, o: StandingOrder) {
         g.issue(seat, Command::Order(o)).unwrap();
@@ -1294,6 +1307,27 @@ mod tests {
         order(&mut g, Seat(0), target);
         run_secs(&mut g, 1.0);
         assert!(g.unit(d).is_none(), "dead minions are removed");
+        assert_eq!(g.champion_state(Seat(0)).order, StandingOrder::Hold);
+    }
+
+    #[test]
+    fn attack_order_ends_at_once_when_target_dies_in_sight() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, Seat(0), p);
+        hold_fire(&mut g, Seat(0));
+        let d = spawn_dummy(&mut g, Some(Team::Red), p + Vec2::new(600.0, 0.0), 1000.0);
+        let target = StandingOrder::AttackUnit {
+            target: d,
+            cast: vec![],
+        };
+        order(&mut g, Seat(0), target.clone());
+        g.tick();
+        // It dies in the next tick, in Blue's sight; the order ends on the tick after.
+        g.apply_damage(d, 1e6, DamageType::True, None);
+        g.tick();
+        assert_eq!(g.champion_state(Seat(0)).order, target);
+        g.tick();
         assert_eq!(g.champion_state(Seat(0)).order, StandingOrder::Hold);
     }
 
@@ -1662,6 +1696,91 @@ mod tests {
         order(&mut g, thorn, StandingOrder::ClearCamp(camp));
         g.tick();
         assert_eq!(g.champion_state(thorn).order, StandingOrder::Hold);
+    }
+
+    /// Whether `team` sees every spot where a monster of `camp` stands when it spawns.
+    fn sees_camp(g: &Game, team: Team, camp: CampId) -> bool {
+        let spec = &g.map.camps[camp.0 as usize];
+        let spots = spec.monster_offsets.iter().map(|&o| spec.pos + o);
+        spots.into_iter().all(|p| vision::sees_point(g, team, p))
+    }
+
+    #[test]
+    fn every_camp_is_seen_whole_from_its_centre() {
+        let mut g = sandbox();
+        for camp in g.map.camps.clone() {
+            let team = camp.side;
+            let seat = Seat::of(team, Role::Jungle);
+            place(&mut g, seat, camp.pos);
+            assert!(sees_camp(&g, team, camp.id), "{:?}", camp.kind);
+            let home = g.map.fountains[team.index()];
+            place(&mut g, seat, home);
+        }
+    }
+
+    #[test]
+    fn clear_camp_ends_only_once_the_camp_is_seen_empty() {
+        // The camp never spawned (sandbox), and at first Blue cannot see it, so it may
+        // as well be alive: the order walks there until the camp is seen empty.
+        let mut g = sandbox();
+        let thorn = Seat(1);
+        let camp = blue_camp(&g, CampKind::Boars);
+        let pos = g.map.camps[camp.0 as usize].pos;
+        let start = g.map.grid.nearest_walkable(pos + Vec2::new(-2500.0, 0.0));
+        place(&mut g, thorn, start);
+        assert!(!sees_camp(&g, Team::Blue, camp));
+        order(&mut g, thorn, StandingOrder::ClearCamp(camp));
+        let limit = g.tick + secs(30.0);
+        while !sees_camp(&g, Team::Blue, camp) {
+            assert!(g.tick < limit, "never came into sight of the camp");
+            assert_eq!(
+                g.champion_state(thorn).order,
+                StandingOrder::ClearCamp(camp)
+            );
+            g.tick();
+        }
+        let gap = g.champion(thorn).pos.distance(pos);
+        assert!(gap < start.distance(pos) - 500.0, "it walked to the camp");
+        g.tick();
+        assert_eq!(g.champion_state(thorn).order, StandingOrder::Hold);
+        assert!(
+            gap > 500.0,
+            "it ends on seeing the camp, not on reaching it"
+        );
+    }
+
+    #[test]
+    fn clear_camp_does_not_end_on_flashing_into_sight_of_a_live_camp() {
+        // Where the walk to the camp first brings it into sight, and a point a Flash
+        // short of there.
+        let mut g = sandbox();
+        let thorn = Seat(1);
+        let camp = blue_camp(&g, CampKind::Boars);
+        let pos = g.map.camps[camp.0 as usize].pos;
+        let start = g.map.grid.nearest_walkable(pos + Vec2::new(-2500.0, 0.0));
+        place(&mut g, thorn, start);
+        order(&mut g, thorn, StandingOrder::ClearCamp(camp));
+        let mut walked = vec![g.champion(thorn).pos];
+        while !sees_camp(&g, Team::Blue, camp) {
+            g.tick();
+            walked.push(g.champion(thorn).pos);
+        }
+        let to = *walked.last().unwrap();
+        let from = *walked.iter().rfind(|p| p.distance(to) >= 300.0).unwrap();
+        // The camp is up: the Flash shows it only at the vision phase that follows.
+        let mut g = sandbox();
+        let monsters = spawn_camp(&mut g, camp);
+        place(&mut g, thorn, from);
+        assert!(!sees_camp(&g, Team::Blue, camp));
+        order(&mut g, thorn, StandingOrder::ClearCamp(camp));
+        g.issue(thorn, Command::Act(Action::Flash(to))).unwrap();
+        g.tick();
+        assert!(g.champion(thorn).pos.distance(to) < 50.0, "flashed");
+        assert!(monsters.iter().all(|&m| g.unit(m).unwrap().visible_to[0]));
+        assert_eq!(
+            g.champion_state(thorn).order,
+            StandingOrder::ClearCamp(camp)
+        );
     }
 
     #[test]
