@@ -420,8 +420,9 @@ impl Game {
         }
     }
 
-    /// Units at zero HP die, all at once so that rewards do not depend on id order;
-    /// then gold, experience, buffs, and respawn timers are settled and champion,
+    /// Units at zero HP die, all at once so that rewards do not depend on id order,
+    /// and lose their camp buffs and Titan blessing (`jungle::ends_at_death`); then
+    /// gold, experience, buffs, and respawn timers are settled and champion,
     /// structure, and epic objective deaths are recorded as events.
     fn death_phase(&mut self) {
         let blows = std::mem::take(&mut self.killing_blows);
@@ -436,6 +437,7 @@ impl Game {
             u.path_goal = None;
             u.dash = None;
             u.attack.cancel(self.tick);
+            u.statuses.retain(|s| !jungle::ends_at_death(s.kind));
             let sources: Vec<Option<UnitId>> = blows
                 .iter()
                 .filter(|(victim, _)| *victim == u.id)

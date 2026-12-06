@@ -364,6 +364,16 @@ fn is_blessed(u: &Unit) -> bool {
         .any(|s| matches!(s.kind, StatusKind::TitanBlessing(_)))
 }
 
+/// Whether `kind` is a reward of the jungle, a camp buff or the Titan blessing, which
+/// ends when its holder dies (the death phase drops it; a dead champion's other
+/// statuses no longer act, and respawning clears them).
+pub(crate) fn ends_at_death(kind: StatusKind) -> bool {
+    matches!(
+        kind,
+        StatusKind::HasteBuff(_) | StatusKind::FuryBuff { .. } | StatusKind::TitanBlessing(_)
+    )
+}
+
 /// What `u`'s recall time is multiplied by: halved under the Titan blessing.
 pub fn recall_time_factor(b: &JungleBalance, u: &Unit) -> f32 {
     if is_blessed(u) {
@@ -719,6 +729,36 @@ mod tests {
         assert_eq!(status_until(&g, RED_THORN, haste_buff), None);
         run_until(&mut g, 60.0, |g| g.champion(THORN).alive);
         assert_eq!(status_until(&g, THORN, haste_buff), None);
+    }
+
+    /// Thorn takes both buff camps and Titan, then dies: its camp buffs and blessing
+    /// end in the death tick, not at its respawn.
+    #[test]
+    fn camp_buffs_and_blessing_end_when_their_holder_dies() {
+        let mut g = jungle_only();
+        g.advance(secs(75.0));
+        for kind in [CampKind::Haste, CampKind::Fury] {
+            let guardian = camp_monsters(&g, camp(&g, Team::Blue, kind))[0];
+            kill(&mut g, guardian, THORN);
+        }
+        let titan = spawn_objective(&mut g, Objective::Titan);
+        kill(&mut g, titan, THORN);
+        g.tick();
+        let rewards: [fn(StatusKind) -> bool; 3] = [
+            haste_buff,
+            |k| matches!(k, StatusKind::FuryBuff { .. }),
+            blessing,
+        ];
+        for (k, held) in rewards.iter().enumerate() {
+            assert!(status_until(&g, THORN, held).is_some(), "reward {k} held");
+        }
+        let thorn = g.champion_id(THORN);
+        kill(&mut g, thorn, RED_THORN);
+        g.tick();
+        assert!(!g.champion(THORN).alive);
+        for (k, held) in rewards.iter().enumerate() {
+            assert_eq!(status_until(&g, THORN, held), None, "reward {k} ended");
+        }
     }
 
     #[test]
