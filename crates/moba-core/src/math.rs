@@ -39,8 +39,15 @@ impl Vec2 {
         if len > 0.0 { self / len } else { Vec2::ZERO }
     }
 
+    /// This vector, shortened to length `max` if it is longer. Finite for every finite
+    /// vector: one too long to square in `f32` is scaled down by its largest
+    /// component first.
     pub fn clamp_length(self, max: f32) -> Vec2 {
         let len = self.length();
+        if len.is_infinite() {
+            let unit = self / self.x.abs().max(self.y.abs());
+            return unit * (max / unit.length());
+        }
         if len > max && len > 0.0 {
             self * (max / len)
         } else {
@@ -120,6 +127,25 @@ mod tests {
         let p = Vec2::new(0.0, 0.0).move_towards(Vec2::new(10.0, 0.0), 25.0);
         assert_eq!(p, Vec2::new(10.0, 0.0));
     }
+    #[test]
+    fn clamp_length_stays_finite_up_to_f32_max() {
+        for v in [
+            Vec2::new(f32::MAX, f32::MAX),
+            Vec2::new(-f32::MAX, 3.0e38),
+            Vec2::new(0.0, -f32::MAX),
+            Vec2::new(2.0e19, 1.0e19),
+        ] {
+            let c = v.clamp_length(400.0);
+            assert!((c.length() - 400.0).abs() < 0.01, "{v:?} -> {c:?}");
+            assert!(c.dot(v) > 0.0, "{v:?} -> {c:?} keeps the direction");
+        }
+        assert_eq!(Vec2::new(3.0, 4.0).clamp_length(400.0), Vec2::new(3.0, 4.0));
+        assert_eq!(
+            Vec2::new(300.0, 400.0).clamp_length(50.0),
+            Vec2::new(30.0, 40.0)
+        );
+    }
+
     #[test]
     fn distance_to_segment_perpendicular() {
         assert_eq!(

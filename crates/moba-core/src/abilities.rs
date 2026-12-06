@@ -969,6 +969,17 @@ mod tests {
         g.unit(id).unwrap().hp
     }
 
+    /// A point too far to square in `f32` still gives the direction.
+    #[test]
+    fn flash_toward_a_huge_point_moves_400() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, VESPER, p);
+        assert_eq!(flash(&mut g, VESPER, Vec2::new(f32::MAX, p.y)), Ok(()));
+        g.tick();
+        assert_eq!(g.champion(VESPER).pos, p + east(400.0));
+    }
+
     #[test]
     fn flash_moves_400_and_crosses_walls() {
         let mut g = sandbox();
