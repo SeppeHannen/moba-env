@@ -17,7 +17,7 @@ from moba_env import Engine
 from moba_env.catalog import Catalog
 from moba_env.llm import prompt
 from moba_env.llm.actions import ACTION_FORMAT
-from moba_env.llm.prompt import system_prompt
+from moba_env.llm.prompt import HistoryEntry, TurnInput, system_prompt, user_message
 from moba_env.llm.render import render_observation
 
 GOLDEN = Path(__file__).parent / "golden"
@@ -159,6 +159,7 @@ def test_prompt_identical_for_any_model(catalog: Catalog) -> None:
         "chat_enabled",
     ]
     assert list(inspect.signature(render_observation).parameters) == ["obs", "catalog"]
+    assert list(inspect.signature(user_message).parameters) == ["turn", "catalog"]
     blue, red = (
         words(system_prompt(seat, catalog, decision_interval=4.0, chat_enabled=True))
         for seat in (0, 5)
@@ -251,3 +252,59 @@ def test_rules_are_written_for_this_balance_and_map(catalog: Catalog) -> None:
         prompt.RULES_BALANCE_VERSION,
         prompt.RULES_MAP_VERSION,
     )
+
+
+def full_turn(obs: dict[str, Any]) -> TurnInput:
+    return TurnInput(
+        obs=obs,
+        notes="Red jungler started bot. Ward top river at 2:00.\nBuy boots on first recall.",
+        history=[
+            HistoryEntry(
+                game_secs=82.0,
+                decision='{"standing_order": {"type": "push", "lane": "top"}}',
+                results=["standing_order: accepted"],
+            ),
+            HistoryEntry(
+                game_secs=86.0,
+                decision="invalid: reply cut off inside a JSON object",
+                results=[],
+            ),
+        ],
+        results=[
+            "actions[0] level_up Q: accepted",
+            "actions[1] buy boots: rejected, not_in_shop",
+            'actions[2]: unknown item "sword"',
+        ],
+        chat=[(1, "Boars done, coming top for a gank at 1:50"), (4, 'bot is 2v2,\n"even"')],
+    )
+
+
+def test_user_message_matches_golden(
+    catalog: Catalog, observations: dict[str, dict[str, Any]]
+) -> None:
+    assert_golden("user_message.txt", user_message(full_turn(observations["seat0_1m30s"]), catalog))
+
+
+def test_user_message_parts_in_order(
+    catalog: Catalog, observations: dict[str, dict[str, Any]]
+) -> None:
+    """Notes, history oldest first, the last decision's results, chat, then the
+    observation; an empty part leaves no line."""
+    obs = observations["seat0_1m30s"]
+    text = user_message(full_turn(obs), catalog)
+    marks = [
+        "Red jungler started bot",
+        "1:22 ",
+        "1:26 invalid",
+        "not_in_shop",
+        "seat 1 blue jungle thorn",
+        "seat 4 blue support mender",
+        render_observation(obs, catalog),
+    ]
+    assert [text.index(mark) for mark in marks] == sorted(text.index(mark) for mark in marks)
+    assert text.endswith(render_observation(obs, catalog))
+    # A chat message stays on its own line, quoted.
+    assert 'seat 4 blue support mender: "bot is 2v2,\\n\\"even\\""' in text.splitlines()
+    empty = TurnInput(obs=obs, notes=None, history=[], results=[], chat=[])
+    assert user_message(empty, catalog) == render_observation(obs, catalog)
+    assert user_message(TurnInput(obs, "", [], [], []), catalog) == render_observation(obs, catalog)

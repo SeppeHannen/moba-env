@@ -4,12 +4,14 @@ Every seat gets the same scaffold: nothing here takes or depends on which model 
 seat, and two seats of one role differ only in the words naming their team.
 """
 
+import json
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from moba_env.catalog import Catalog
 from moba_env.llm.actions import ACTION_FORMAT, MAX_CHAT_CHARS
-from moba_env.llm.render import TEAMS, mods_text, num
+from moba_env.llm.render import TEAMS, champion_tag, clock, mods_text, num, render_observation
 
 # The rules below quote numbers the catalog does not carry (tower range, gold, recall,
 # wards, respawn, camps...), as balance and map these versions define them.
@@ -230,4 +232,51 @@ def system_prompt(
         chat,
         ACTION_FORMAT,
     ]
+    return "\n".join(lines)
+
+
+@dataclass
+class HistoryEntry:
+    """One of a seat's past decisions: when it was made, what was read of it (the parsed
+    decision as compact JSON, or the failure), and what came of it."""
+
+    game_secs: float
+    decision: str
+    results: list[str]
+
+
+@dataclass
+class TurnInput:
+    """What one decision's user message is made of: the seat's observation, its notes,
+    its recent decisions, what happened to its previous decision (each element accepted
+    or rejected with its reason, parse errors, or a timeout), and the team chat, as
+    (seat, message), received since then."""
+
+    obs: dict[str, Any]
+    notes: str | None
+    history: list[HistoryEntry]
+    results: list[str]
+    chat: list[tuple[int, str]]
+
+
+def user_message(turn: TurnInput, catalog: Catalog) -> str:
+    """The seat's notes, its history oldest first, the previous decision's results, the
+    chat received, then the observation; a part with nothing in it leaves no line."""
+    lines = []
+    if turn.notes:
+        lines.append(f"your notes: {turn.notes}")
+    if turn.history:
+        lines.append("your recent decisions, oldest first:")
+        for entry in turn.history:
+            results = f" -> {'; '.join(entry.results)}" if entry.results else ""
+            lines.append(f"{clock(entry.game_secs)} {entry.decision}{results}")
+    if turn.results:
+        lines.append("results of your last decision: " + "; ".join(turn.results))
+    if turn.chat:
+        lines.append("team chat since your last decision:")
+        lines += [
+            f"{champion_tag(seat, catalog)}: {json.dumps(message, ensure_ascii=False)}"
+            for seat, message in turn.chat
+        ]
+    lines.append(render_observation(turn.obs, catalog))
     return "\n".join(lines)
