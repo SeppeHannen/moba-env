@@ -241,6 +241,50 @@ def test_transcripts_survive_unpaired_surrogates(tmp_path: Path) -> None:
     assert (tmp_path / "transcripts" / "seat-0.jsonl").read_bytes().isascii()
 
 
+NO_REPLY = {
+    "timed out": {"error": None, "timed_out": True, "latency_s": 120.0, "attempts": 1},
+    # Provider text in an error may hold anything, an unpaired surrogate too.
+    "failed": {
+        "error": "HTTP 500: overloaded \ud800",
+        "timed_out": False,
+        "latency_s": 3.5,
+        "attempts": 5,
+    },
+}
+
+
+@pytest.mark.parametrize("call", NO_REPLY)
+def test_transcripts_of_calls_without_a_reply(tmp_path: Path, call: str) -> None:
+    """A call that timed out or failed has its line too: no text, no decision, nothing
+    issued, and why."""
+    fields = NO_REPLY[call]
+    reply = Completion(
+        text=None,
+        reasoning=None,
+        prompt_tokens=None,
+        completion_tokens=None,
+        reasoning_tokens=None,
+        **fields,
+    )
+    result = record(stubs(8), tmp_path, adapters={0: Model(reply)})
+    seat = result["seats"][0]
+    assert (seat["timeouts"], seat["adapter_errors"]) == ((2, 0) if call == "timed out" else (0, 2))
+    calls = lines(tmp_path / "transcripts" / "seat-0.jsonl")
+    assert [line["tick"] for line in calls] == [0, 80]
+    for line in calls:
+        assert set(line) == TRANSCRIPT_KEYS
+        assert {
+            key: line[key] for key in TRANSCRIPT_KEYS - {"tick", "game_secs", "user_message"}
+        } == {
+            "text": None,
+            "reasoning": None,
+            "usage": {"prompt_tokens": None, "completion_tokens": None, "reasoning_tokens": None},
+            "decision": None,
+            "issued": [],
+            **fields,
+        }
+
+
 def test_refuses_non_empty_out_dir(tmp_path: Path) -> None:
     (tmp_path / "used").mkdir()
     (tmp_path / "used" / "result.json").write_text("{}", encoding="utf-8")
