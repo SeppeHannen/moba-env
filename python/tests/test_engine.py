@@ -1,8 +1,9 @@
 """The engine binding: bot seats inside `advance`, game over, the GIL, and argument checks."""
 
+import itertools
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from importlib.metadata import version
 from typing import Any
 
@@ -124,6 +125,32 @@ def test_bad_bot_seat_raises(seats: list[int]) -> None:
 def test_duplicate_bot_seat_raises() -> None:
     with pytest.raises(ValueError, match="bot_seats"):
         Engine(1, bot_seats=[3, 4, 3])
+
+
+def test_bot_seats_checked_while_iterating() -> None:
+    """The bad seat raises before the iterable is drawn on further."""
+    drawn = 0
+
+    def seats() -> Iterator[int]:
+        nonlocal drawn
+        for seat in range(100):
+            drawn += 1
+            yield seat
+
+    with pytest.raises(ValueError, match="bot_seats"):
+        Engine(1, bot_seats=seats())
+    assert drawn == 11
+
+
+def test_bot_seat_of_wrong_type_names_bot_seats() -> None:
+    with pytest.raises(TypeError, match="bot_seats"):
+        Engine(1, bot_seats=[0, "1"])
+
+
+@pytest.mark.parametrize("seats", [itertools.count(), itertools.repeat(3)])
+def test_endless_bot_seats_raise(seats: Iterator[int]) -> None:
+    with pytest.raises(ValueError, match="bot_seats"):
+        Engine(1, bot_seats=seats)
 
 
 @pytest.mark.parametrize(

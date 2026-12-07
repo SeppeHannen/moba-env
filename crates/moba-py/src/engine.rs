@@ -9,9 +9,9 @@
 
 use moba_core::bots::run_bot_match;
 use moba_core::{BotSeats, EndReason, Game, GameConfig, Seat, TICKS_PER_SEC, Team};
-use pyo3::exceptions::{PyOverflowError, PyValueError};
+use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyIterator};
 
 /// A match on the standard map under the default balance. Seats listed in
 /// `bot_seats` are played by scripted bots inside `advance`; the others hold until
@@ -38,7 +38,7 @@ impl Engine {
     fn new(
         seed: IntArg,
         max_game_secs: IntArg,
-        bot_seats: IntsArg,
+        bot_seats: IntsArg<'_>,
         bot_decide_every_ticks: IntArg,
     ) -> PyResult<Engine> {
         let config = GameConfig {
@@ -180,25 +180,34 @@ impl IntArg {
     }
 }
 
-/// Any iterable of Python ints, each kept as an `IntArg`.
+/// Any iterable of Python ints, drawn on only as `seats` checks each one.
 #[derive(Default)]
-pub struct IntsArg(Vec<IntArg>);
+pub struct IntsArg<'py>(Option<Bound<'py, PyIterator>>);
 
-impl FromPyObject<'_, '_> for IntsArg {
+impl<'py> FromPyObject<'_, 'py> for IntsArg<'py> {
     type Error = PyErr;
 
-    fn extract(ob: Borrowed<'_, '_, PyAny>) -> PyResult<IntsArg> {
-        let ints = ob.try_iter()?.map(|item| item?.extract::<IntArg>());
-        Ok(IntsArg(ints.collect::<PyResult<_>>()?))
+    fn extract(ob: Borrowed<'_, 'py, PyAny>) -> PyResult<IntsArg<'py>> {
+        Ok(IntsArg(Some(ob.try_iter()?)))
     }
 }
 
-impl IntsArg {
+impl IntsArg<'_> {
     /// The seats listed, each from 0 to 9 and listed once, else a `ValueError` naming
-    /// `name`.
+    /// `name` (a `TypeError` for one that is not an int). Each is checked as it is
+    /// drawn, so an endless iterable raises by its eleventh item rather than being
+    /// collected first.
     fn seats(&self, name: &str) -> PyResult<Vec<Seat>> {
         let mut seats = Vec::new();
-        for int in &self.0 {
+        let Some(ints) = &self.0 else {
+            return Ok(seats);
+        };
+        for item in ints.clone() {
+            let item = item?;
+            let int: IntArg = item.extract().map_err(|_| {
+                let given = item.get_type().name().map_or("?".into(), |n| n.to_string());
+                PyTypeError::new_err(format!("a seat in {name} must be an int, got {given}"))
+            })?;
             let seat = Seat(int.get(&format!("a seat in {name}"), 0, 9)?);
             if seats.contains(&seat) {
                 return Err(PyValueError::new_err(format!(
