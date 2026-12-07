@@ -484,6 +484,23 @@ def test_damaged_replay_fails(tmp_path: Path, short_replay: list[Any], damage: s
     assert said in report.mismatches[0], report.mismatches
 
 
+def test_snapshot_off_the_grid_fails(tmp_path: Path) -> None:
+    """A true snapshot at tick 45 (stub seats that reply `{}` issue nothing after tick
+    0) is still one off the 10-tick grid before the game's end."""
+    record(stubs(8), tmp_path)
+    replay = lines(tmp_path / "replay.jsonl")
+    engine = Engine(1, max_game_secs=8)
+    for entry in replay[where(replay, "commands", 0)]["entries"]:
+        engine.issue(entry["seat"], entry["command"], source=entry["source"])
+    engine.advance(45)
+    replay.insert(where(replay, "snapshot", 50), {"type": "snapshot", **engine.snapshot()})
+    report = verify_replay(write(tmp_path / "off.jsonl", replay))
+    assert (report.ok, report.ticks) == (False, 40)
+    assert report.mismatches[0].endswith(
+        "a snapshot at tick 45, off the grid, before the game's end"
+    )
+
+
 def test_invalid_utf8_fails(tmp_path: Path, short_replay: list[Any]) -> None:
     path = write(tmp_path / "replay.jsonl", short_replay)
     path.write_bytes(path.read_bytes().replace(b'"stub"', b'"\xff"', 1))

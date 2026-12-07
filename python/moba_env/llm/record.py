@@ -18,7 +18,8 @@
 - `result.json`: the match's result (`run_match`), once it finishes or aborts.
 
 Every line is flushed as it is written and `result.json` is replaced whole, so a match
-stopped midway leaves files that parse line by line. JSON escapes every character
+stopped midway leaves files that parse line by line (only a process killed in the
+middle of a write can leave its last line cut short). JSON escapes every character
 beyond ASCII, so a model's text, whatever it holds (unpaired surrogates included),
 is written as valid JSON and never fails to encode.
 """

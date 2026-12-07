@@ -175,8 +175,6 @@ class _Replay:
         if not (tick == due or self.last is not None and self.last < tick < due):
             raise _Mismatch(f"no snapshot at tick {due}, before the one at tick {tick}")
         self._play_to(engine, tick, f"the snapshot at tick {tick}")
-        if tick != due and engine.outcome is None:
-            raise _Mismatch(f"a snapshot at tick {tick}, off the grid, before the game's end")
         mine = engine.snapshot()
         if mine["hash"] != snap["hash"]:
             raise _Mismatch(
@@ -187,6 +185,8 @@ class _Replay:
             raise _Mismatch(
                 f"tick {tick}: the snapshot differs from the recorded one, its hash the same"
             )
+        if tick != due and engine.outcome is None:
+            raise _Mismatch(f"a snapshot at tick {tick}, off the grid, before the game's end")
         events = engine.events(self.events_checked)
         pairs = itertools.zip_longest(events, self.events)
         for i, (event, recorded) in enumerate(pairs, self.events_checked):
