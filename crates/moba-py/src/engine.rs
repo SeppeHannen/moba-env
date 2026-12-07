@@ -1,0 +1,204 @@
+//! `Engine`, one match driven from Python, and `bot_match_hash`.
+//!
+//! Every integer argument is range-checked here: one out of range raises `ValueError`
+//! naming the argument, never a panic and never PyO3's `OverflowError`; one that is
+//! not an int raises `TypeError`.
+
+use moba_core::bots::run_bot_match;
+use moba_core::{BotSeats, EndReason, Game, GameConfig, Seat, Team};
+use pyo3::exceptions::{PyOverflowError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+/// A match on the standard map under the default balance. Seats listed in
+/// `bot_seats` are played by scripted bots inside `advance`; the others hold until
+/// told otherwise.
+#[pyclass(module = "moba_env._core")]
+pub struct Engine {
+    game: Game,
+    bots: BotSeats,
+}
+
+#[pymethods]
+impl Engine {
+    #[new]
+    #[pyo3(
+        signature = (
+            seed,
+            *,
+            max_game_secs = IntArg::Fits(2400),
+            bot_seats = IntsArg::default(),
+            bot_decide_every_ticks = IntArg::Fits(10),
+        ),
+        text_signature = "(seed, *, max_game_secs=2400, bot_seats=(), bot_decide_every_ticks=10)",
+    )]
+    fn new(
+        seed: IntArg,
+        max_game_secs: IntArg,
+        bot_seats: IntsArg,
+        bot_decide_every_ticks: IntArg,
+    ) -> PyResult<Engine> {
+        let config = GameConfig {
+            seed: seed.get("seed", 0, u64::MAX)?,
+            max_game_secs: max_game_secs.get("max_game_secs", 1, u32::MAX)?,
+            ..GameConfig::default()
+        };
+        let every = bot_decide_every_ticks.get("bot_decide_every_ticks", 1, u32::MAX)?;
+        let seats = bot_seats.seats("bot_seats")?;
+        let game = Game::new(config);
+        let bots = BotSeats::for_seats(&game, every, &seats);
+        Ok(Engine { game, bots })
+    }
+
+    /// Ticks played so far.
+    #[getter]
+    fn tick(&self) -> u32 {
+        self.game.tick
+    }
+
+    /// Game time in seconds.
+    #[getter]
+    fn game_secs(&self) -> f32 {
+        self.game.game_secs()
+    }
+
+    /// `None` while the game runs; once it has ended, `winner` (`"blue"`, `"red"`,
+    /// or `None` for a draw), `reason` (`"core_destroyed"` or `"time_cap"`), and
+    /// `tick`, the tick it ended on.
+    #[getter]
+    fn outcome<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let Some(outcome) = self.game.outcome else {
+            return Ok(None);
+        };
+        let dict = PyDict::new(py);
+        let winner = outcome.winner.map(|team| match team {
+            Team::Blue => "blue",
+            Team::Red => "red",
+        });
+        let reason = match outcome.reason {
+            EndReason::CoreDestroyed => "core_destroyed",
+            EndReason::TimeCap => "time_cap",
+        };
+        dict.set_item("winner", winner)?;
+        dict.set_item("reason", reason)?;
+        dict.set_item("tick", outcome.tick)?;
+        Ok(Some(dict))
+    }
+
+    /// Plays up to `ticks` ticks and returns how many it played, fewer when the game
+    /// ends first. Each tick the bots due decide, then the game ticks, as in
+    /// `run_bot_match`.
+    fn advance(&mut self, ticks: IntArg) -> PyResult<u64> {
+        let ticks = ticks.get("ticks", 0, u64::MAX)?;
+        let mut played = 0;
+        while played < ticks && self.game.outcome.is_none() {
+            self.bots.decide(&mut self.game);
+            self.game.tick();
+            played += 1;
+        }
+        Ok(played)
+    }
+
+    /// Fingerprint of all simulation state: equal for two games that would play on
+    /// alike.
+    fn state_hash(&self) -> u64 {
+        self.game.state_hash()
+    }
+}
+
+/// The final state hash of the match `run_bot_match` plays for `seed`, every seat a
+/// bot deciding every `decide_every_ticks` ticks.
+#[pyfunction]
+#[pyo3(
+    signature = (seed, decide_every_ticks = IntArg::Fits(10)),
+    text_signature = "(seed, decide_every_ticks=10)",
+)]
+pub fn bot_match_hash(seed: IntArg, decide_every_ticks: IntArg) -> PyResult<u64> {
+    let config = GameConfig {
+        seed: seed.get("seed", 0, u64::MAX)?,
+        ..GameConfig::default()
+    };
+    let every = decide_every_ticks.get("decide_every_ticks", 1, u32::MAX)?;
+    Ok(run_bot_match(config, every).state_hash())
+}
+
+/// A Python int argument of any size. PyO3 raises `OverflowError` for an int that
+/// does not fit the Rust type asked for; this keeps such an int so that `get` can
+/// raise `ValueError` naming the argument. A value that is not an int still raises
+/// `TypeError`.
+pub enum IntArg {
+    Fits(u64),
+    /// Below 0 or above `u64::MAX`, as Python prints it.
+    Beyond(String),
+}
+
+impl FromPyObject<'_, '_> for IntArg {
+    type Error = PyErr;
+
+    fn extract(ob: Borrowed<'_, '_, PyAny>) -> PyResult<IntArg> {
+        match ob.extract::<u64>() {
+            Ok(n) => Ok(IntArg::Fits(n)),
+            Err(e) if e.is_instance_of::<PyOverflowError>(ob.py()) => {
+                // `str` fails only for an int too long for Python to print.
+                let text = ob
+                    .str()
+                    .map_or("an int too long to print".into(), |s| s.to_string());
+                Ok(IntArg::Beyond(text))
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl IntArg {
+    /// The value if it lies from `min` to `max`, else a `ValueError` naming `name`.
+    fn get<T: Into<u64> + TryFrom<u64>>(&self, name: &str, min: T, max: T) -> PyResult<T> {
+        let (min, max) = (min.into(), max.into());
+        let given = match self {
+            IntArg::Fits(n) => {
+                if (min..=max).contains(n)
+                    && let Ok(value) = T::try_from(*n)
+                {
+                    return Ok(value);
+                }
+                n.to_string()
+            }
+            IntArg::Beyond(text) => text.clone(),
+        };
+        Err(PyValueError::new_err(format!(
+            "{name} must be from {min} to {max}, got {given}"
+        )))
+    }
+}
+
+/// Any iterable of Python ints, each kept as an `IntArg`.
+#[derive(Default)]
+pub struct IntsArg(Vec<IntArg>);
+
+impl FromPyObject<'_, '_> for IntsArg {
+    type Error = PyErr;
+
+    fn extract(ob: Borrowed<'_, '_, PyAny>) -> PyResult<IntsArg> {
+        let ints = ob.try_iter()?.map(|item| item?.extract::<IntArg>());
+        Ok(IntsArg(ints.collect::<PyResult<_>>()?))
+    }
+}
+
+impl IntsArg {
+    /// The seats listed, each from 0 to 9 and listed once, else a `ValueError` naming
+    /// `name`.
+    fn seats(&self, name: &str) -> PyResult<Vec<Seat>> {
+        let mut seats = Vec::new();
+        for int in &self.0 {
+            let seat = Seat(int.get(&format!("a seat in {name}"), 0, 9)?);
+            if seats.contains(&seat) {
+                return Err(PyValueError::new_err(format!(
+                    "{name} lists seat {} twice",
+                    seat.0
+                )));
+            }
+            seats.push(seat);
+        }
+        Ok(seats)
+    }
+}

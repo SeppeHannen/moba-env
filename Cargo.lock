@@ -132,6 +132,7 @@ version = "0.1.0"
 name = "moba-py"
 version = "0.1.0"
 dependencies = [
+ "moba-core",
  "pyo3",
 ]
 
