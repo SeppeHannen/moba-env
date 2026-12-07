@@ -29,7 +29,7 @@ impl Engine {
         signature = (
             seed,
             *,
-            max_game_secs = IntArg::Fits(2400),
+            max_game_secs = IntArg::Fits(GameConfig::default().max_game_secs.into()),
             bot_seats = IntsArg::default(),
             bot_decide_every_ticks = IntArg::Fits(10),
         ),
