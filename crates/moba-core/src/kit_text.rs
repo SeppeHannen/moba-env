@@ -18,20 +18,15 @@ pub fn ability_text(balance: &Balance, kind: ChampionKind, slot: Slot) -> String
         Slot::Q | Slot::W | Slot::E => usize::from(MAX_BASIC_RANK),
         Slot::R => ULT_LEVELS.len(),
     };
+    let range = num(def.range);
     let aim = match def.targeting {
         Targeting::SelfCast => "no target".to_string(),
-        Targeting::EnemyUnit => format!(
-            "enemy champion, minion, or monster within {}",
-            num(def.range)
-        ),
-        Targeting::EnemyChampion => format!("enemy champion within {}", num(def.range)),
-        Targeting::AllyChampion => format!("allied champion or self within {}", num(def.range)),
-        Targeting::OtherAllyChampion => {
-            format!("another allied champion within {}", num(def.range))
-        }
-        Targeting::Point => format!("point within {}", num(def.range)),
+        Targeting::EnemyUnit => format!("enemy champion, minion, or monster within {range}"),
+        Targeting::EnemyChampion => format!("enemy champion within {range}"),
+        Targeting::AllyChampion => format!("allied champion or self within {range}"),
+        Targeting::OtherAllyChampion => format!("another allied champion within {range}"),
+        Targeting::Point => format!("point within {range}"),
     };
-    let length = num(def.range);
     let does = match &def.effect {
         AbilityEffect::ShatterStrike(p) => format!(
             "The next basic attack within {} deals {} (+{} AD) bonus physical damage and \
@@ -100,7 +95,7 @@ pub fn ability_text(balance: &Balance, kind: ChampionKind, slot: Slot) -> String
             per_rank(&p.missing_hp_ratio),
         ),
         AbilityEffect::ArcBolt(p) => format!(
-            "Fires a bolt {length} long and {} wide toward the point at speed {}; the first \
+            "Fires a bolt {range} long and {} wide toward the point at speed {}; the first \
              enemy it hits takes {} (+{} AP) magic damage.",
             num(p.width),
             num(p.speed),
@@ -127,7 +122,7 @@ pub fn ability_text(balance: &Balance, kind: ChampionKind, slot: Slot) -> String
             duration(p.duration_secs),
         ),
         AbilityEffect::Volley(p) => format!(
-            "Deals {} (+{} AD) physical damage to every enemy in a strip {length} long and \
+            "Deals {} (+{} AD) physical damage to every enemy in a strip {range} long and \
              {} wide from the caster toward the point.",
             per_rank(&p.damage),
             num(p.ad_ratio),
@@ -139,11 +134,11 @@ pub fn ability_text(balance: &Balance, kind: ChampionKind, slot: Slot) -> String
             duration(p.duration_secs),
         ),
         AbilityEffect::Tumble(p) => format!(
-            "Dashes {length} toward the point at speed {}, stopping at walls.",
+            "Dashes {range} toward the point at speed {}, stopping at walls.",
             num(p.speed),
         ),
         AbilityEffect::Longshot(p) => format!(
-            "Fires an arrow {length} long and {} wide toward the point at speed {}, passing \
+            "Fires an arrow {range} long and {} wide toward the point at speed {}, passing \
              through everything but enemy champions; the first enemy champion it hits takes \
              {} (+{} AD) physical damage.",
             num(p.width),
@@ -152,7 +147,7 @@ pub fn ability_text(balance: &Balance, kind: ChampionKind, slot: Slot) -> String
             num(p.ad_ratio),
         ),
         AbilityEffect::Bind(p) => format!(
-            "Fires a bind {length} long and {} wide toward the point at speed {}; the first \
+            "Fires a bind {range} long and {} wide toward the point at speed {}; the first \
              enemy it hits takes {} (+{} AP) magic damage and is rooted for {}.",
             num(p.width),
             num(p.speed),
