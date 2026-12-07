@@ -72,6 +72,54 @@ class Engine:
         Every seat can be observed, bots' included. `seat` outside 0 to 9 or a negative
         `since` raises `ValueError`.
         """
+    def issue(self, seat: int, command: dict[str, Any]) -> str | None:
+        """Issues `command` for `seat`'s champion.
+
+        Returns `None` when it is accepted, else why it was refused, in snake_case
+        (`"not_enough_gold"`, `"not_visible"`, ...); a refused command changes nothing.
+        A seat a bot plays cannot be commanded: that raises `ValueError`.
+
+        A command is a dict with a `"type"`; standing orders and actions share one
+        namespace. A standing order replaces the previous one and is carried out every
+        tick until replaced or done; an action happens now.
+
+        Standing orders:
+            {"type": "hold"}
+            {"type": "move_to", "point": [x, y]}
+            {"type": "attack_unit", "target": id, "cast": ["Q", ...]}  (`cast` optional)
+            {"type": "attack_move", "point": [x, y]}
+            {"type": "farm", "lane": lane}
+            {"type": "push", "lane": lane}
+            {"type": "clear_camp", "camp": "blue haste camp"}
+            {"type": "take_objective", "objective": "ember" | "titan"}
+            {"type": "follow", "ally": seat}
+            {"type": "retreat"}
+
+        Actions:
+            {"type": "cast", "ability": "Q"}  (plus `"unit": id` or `"point": [x, y]`,
+                                               not both, as the ability aims)
+            {"type": "flash", "point": [x, y]}
+            {"type": "smite", "target": id}
+            {"type": "heal"}
+            {"type": "recall"}
+            {"type": "buy", "item": "iron_blade"}
+            {"type": "sell", "item": "iron_blade"}
+            {"type": "use_potion"}
+            {"type": "level_up", "ability": "Q"}
+            {"type": "place_ward", "point": [x, y], "kind": "stealth" | "sentry"}
+            {"type": "ping", "point": [x, y],
+             "kind": "danger" | "on_my_way" | "assist" | "objective"}
+
+        `point` is a list (or tuple) of two finite numbers; `lane` is `"top"`, `"mid"`,
+        or `"bot"`; an ability is `"Q"`, `"W"`, `"E"`, or `"R"`; an item is its
+        snake_case id; a camp is its landmark name; `id` is a unit id as this seat's
+        observations show it; `seat` is an int from 0 to 9.
+        A `command` that is not a dict raises `TypeError`. Anything wrong inside one
+        (an unknown type, a missing or unknown key, a value of the wrong type or out of
+        range, an unknown name, a non-finite point) raises `ValueError` with a short
+        message naming the key, such as `push: lane must be "top", "mid", or "bot",
+        got "jungle"`.
+        """
     def advance(self, ticks: int) -> int:
         """Plays up to `ticks` ticks and returns how many it played.
 

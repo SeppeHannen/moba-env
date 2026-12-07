@@ -7,7 +7,7 @@
 //! naming the argument, never a panic and never PyO3's `OverflowError`; one that is
 //! not an int raises `TypeError`.
 
-use crate::wire::{self, Wire};
+use crate::wire::{self, Named, Wire};
 use moba_core::bots::run_bot_match;
 use moba_core::{BotSeats, Game, GameConfig, Seat};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
@@ -21,6 +21,8 @@ use pyo3::types::PyIterator;
 pub struct Engine {
     game: Game,
     bots: BotSeats,
+    /// The seats `bots` plays, which Python may observe but not command.
+    bot_seats: Vec<Seat>,
 }
 
 #[pymethods]
@@ -51,7 +53,11 @@ impl Engine {
         let seats = bot_seats.seats("bot_seats")?;
         let game = Game::new(config);
         let bots = BotSeats::for_seats(&game, every, &seats);
-        Ok(Engine { game, bots })
+        Ok(Engine {
+            game,
+            bots,
+            bot_seats: seats,
+        })
     }
 
     /// Ticks played so far.
@@ -93,13 +99,33 @@ impl Engine {
         wire::to_python(py, &wire::observation::observation(&obs, &self.game.map))
     }
 
+    /// Issues `command` for `seat`'s champion: `None` once it is accepted, else why it
+    /// was refused, in snake_case (`"not_enough_gold"`). The schema is in `_core.pyi`;
+    /// unit ids in it are the seat's team's observed ids. A command that is not a dict
+    /// raises `TypeError`, a malformed one `ValueError`, as does a seat a bot plays.
+    #[pyo3(text_signature = "(self, seat, command)")]
+    fn issue(
+        &mut self,
+        seat: IntArg,
+        command: &Bound<'_, PyAny>,
+    ) -> PyResult<Option<&'static str>> {
+        let seat = Seat(seat.get("seat", 0, 9)?);
+        if self.bot_seats.contains(&seat) {
+            let message = format!("seat {} is played by a bot", seat.0);
+            return Err(PyValueError::new_err(message));
+        }
+        let command = wire::command::parse(&self.game.map, command)?;
+        let result = self.game.issue_observed(seat, command);
+        Ok(result.err().map(Named::name))
+    }
+
     /// Plays up to `ticks` ticks and returns how many it played, fewer when the game
     /// ends first. Each tick the bots due decide, then the game ticks, as in
     /// `run_bot_match`. Other threads run meanwhile, but this engine stays borrowed: a
     /// thread that uses it before `advance` returns gets a `RuntimeError`.
     fn advance(&mut self, py: Python<'_>, ticks: IntArg) -> PyResult<u64> {
         let ticks = ticks.get("ticks", 0, u64::MAX)?;
-        let Engine { game, bots } = self;
+        let Engine { game, bots, .. } = self;
         Ok(py.detach(|| {
             let mut played = 0;
             while played < ticks && game.outcome.is_none() {

@@ -19,7 +19,7 @@ use moba_core::orders::{PingKind, WardKind};
 use moba_core::stats::{StatMods, Stats};
 use moba_core::unit::{MinionKind, MonsterKind};
 use moba_core::{
-    EndReason, Lane, Outcome, Role, Seat, Slot, TICKS_PER_SEC, Team, Tick, UnitId, Vec2,
+    EndReason, Lane, Outcome, Reject, Role, Seat, Slot, TICKS_PER_SEC, Team, Tick, UnitId, Vec2,
 };
 use pyo3::prelude::*;
 use pythonize::pythonize;
@@ -159,7 +159,10 @@ impl<T: Wire, const N: usize> Wire for [T; N] {
 
 /// A field-less core enum, which crosses as its name.
 pub(crate) trait Named: Sized + Copy {
+    /// Every variant's name, in declaration order.
+    const NAMES: &'static [&'static str];
     fn name(self) -> &'static str;
+    fn from_name(name: &str) -> Option<Self>;
 }
 
 /// Implements `Named` and `Wire` for field-less enums, each from one list of its
@@ -168,9 +171,16 @@ pub(crate) trait Named: Sized + Copy {
 macro_rules! named {
     ($($ty:ident { $($variant:ident => $name:literal),+ $(,)? })+) => {$(
         impl Named for $ty {
+            const NAMES: &'static [&'static str] = &[$($name),+];
             fn name(self) -> &'static str {
                 match self {
                     $($ty::$variant => $name),+
+                }
+            }
+            fn from_name(name: &str) -> Option<$ty> {
+                match name {
+                    $($name => Some($ty::$variant),)+
+                    _ => None,
                 }
             }
         }
@@ -235,6 +245,25 @@ named! {
         SpiritCharm => "spirit_charm",
         HealthPotion => "health_potion",
         SentryWard => "sentry_ward",
+    }
+    Reject {
+        Dead => "dead",
+        Disabled => "disabled",
+        InvalidTarget => "invalid_target",
+        NotVisible => "not_visible",
+        OutOfRange => "out_of_range",
+        OnCooldown => "on_cooldown",
+        NotEnoughMana => "not_enough_mana",
+        NotLearned => "not_learned",
+        NoSkillPoint => "no_skill_point",
+        CannotLevelYet => "cannot_level_yet",
+        NotEnoughGold => "not_enough_gold",
+        NotInShop => "not_in_shop",
+        InventoryFull => "inventory_full",
+        NotOwned => "not_owned",
+        NoCharges => "no_charges",
+        NotAvailable => "not_available",
+        InvalidPoint => "invalid_point",
     }
 }
 

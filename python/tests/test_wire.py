@@ -242,3 +242,245 @@ def test_observe_since_filters_announcements() -> None:
 def test_observe_out_of_range_raises(kwargs: dict[str, Any], name: str) -> None:
     with pytest.raises(ValueError, match=name):
         Engine(1).observe(**kwargs)
+
+
+REJECTS = {
+    "dead",
+    "disabled",
+    "invalid_target",
+    "not_visible",
+    "out_of_range",
+    "on_cooldown",
+    "not_enough_mana",
+    "not_learned",
+    "no_skill_point",
+    "cannot_level_yet",
+    "not_enough_gold",
+    "not_in_shop",
+    "inventory_full",
+    "not_owned",
+    "no_charges",
+    "not_available",
+    "invalid_point",
+}
+
+COMMAND_TYPES = {
+    "hold",
+    "move_to",
+    "attack_unit",
+    "attack_move",
+    "farm",
+    "push",
+    "clear_camp",
+    "take_objective",
+    "follow",
+    "retreat",
+    "cast",
+    "flash",
+    "smite",
+    "heal",
+    "recall",
+    "buy",
+    "sell",
+    "use_potion",
+    "level_up",
+    "place_ward",
+    "ping",
+}
+
+EVERY_COMMAND: list[dict[str, Any]] = [
+    {"type": "hold"},
+    {"type": "move_to", "point": [1000.0, 1000.0]},
+    {"type": "attack_unit", "target": 12345},
+    {"type": "attack_unit", "target": 12345, "cast": ["Q", "E"]},
+    {"type": "attack_move", "point": (2000, 2000)},
+    {"type": "farm", "lane": "top"},
+    {"type": "push", "lane": "mid"},
+    {"type": "clear_camp", "camp": "blue haste camp"},
+    {"type": "take_objective", "objective": "titan"},
+    {"type": "follow", "ally": 1},
+    {"type": "retreat"},
+    {"type": "cast", "ability": "Q"},
+    {"type": "cast", "ability": "W", "unit": 7},
+    {"type": "cast", "ability": "E", "point": [1500.0, 1500.5]},
+    {"type": "flash", "point": [1200.0, 1200.0]},
+    {"type": "smite", "target": 7},
+    {"type": "heal"},
+    {"type": "recall"},
+    {"type": "buy", "item": "health_potion"},
+    {"type": "sell", "item": "health_potion"},
+    {"type": "use_potion"},
+    {"type": "level_up", "ability": "Q"},
+    {"type": "place_ward", "point": [1000.0, 1000.0], "kind": "stealth"},
+    {"type": "place_ward", "point": [1000.0, 1000.0], "kind": "sentry"},
+    {"type": "ping", "point": [6000.0, 6000.0], "kind": "on_my_way"},
+]
+
+POINT_COMMANDS: list[dict[str, Any]] = [c for c in EVERY_COMMAND if "point" in c]
+
+
+def first_enemy_minion(engine: Engine, seat: int) -> dict[str, Any]:
+    """Plays on until `seat`'s team sees an enemy minion, and returns its view."""
+    team = engine.observe(seat)["team"]
+    while engine.tick < 3000:
+        for unit in engine.observe(seat)["units"]:
+            if unit["kind"]["type"] == "minion" and unit["team"] != team:
+                return unit
+        engine.advance(20)
+    raise AssertionError("no enemy minion in sight by tick 3000")
+
+
+def distance(a: list[float], b: list[float]) -> float:
+    return float(((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5)
+
+
+def test_observed_ids_round_trip() -> None:
+    engine = Engine(1)
+    minion = first_enemy_minion(engine, 2)
+    command = {"type": "attack_unit", "target": minion["id"]}
+    assert engine.issue(2, command) is None
+    me = engine.observe(2)["me"]
+    assert me["order"] == {"type": "attack_unit", "target": minion["id"], "cast": []}
+    before = distance(me["pos"], minion["pos"])
+    engine.advance(20)
+    assert distance(engine.observe(2)["me"]["pos"], minion["pos"]) < before
+    # The id is Blue's: Red's ids are its own, so it names nothing Red sees.
+    assert engine.issue(7, command) == "not_visible"
+
+
+def test_every_command_type_parses() -> None:
+    assert {c["type"] for c in EVERY_COMMAND} == COMMAND_TYPES
+    results = []
+    for command in EVERY_COMMAND:
+        result = Engine(1).issue(0, command)
+        assert result is None or result in REJECTS, (command, result)
+        results.append(result)
+    assert None in results and set(results) - {None}
+
+
+def test_issue_reads_a_standing_order_back_as_issued() -> None:
+    engine = Engine(1)
+    for order in [
+        {"type": "move_to", "point": [1234.5, 0.1]},
+        {"type": "clear_camp", "camp": "red golem camp"},
+        {"type": "follow", "ally": 3},
+        {"type": "farm", "lane": "bot"},
+        {"type": "take_objective", "objective": "ember"},
+    ]:
+        if order["type"] == "take_objective":
+            engine.advance(6000)  # The Ember spawns at 5:00.
+        assert engine.issue(0, order) is None, order
+        assert engine.observe(0)["me"]["order"] == order
+
+
+@pytest.mark.parametrize("seat", [10, -1])
+def test_bad_seat_raises_value_error(seat: int) -> None:
+    engine = Engine(1)
+    with pytest.raises(ValueError, match="seat"):
+        engine.observe(seat)
+    with pytest.raises(ValueError, match="seat"):
+        engine.issue(seat, {"type": "hold"})
+
+
+def test_issue_to_a_bot_seat_raises() -> None:
+    engine = Engine(1, bot_seats=[3])
+    with pytest.raises(ValueError, match="seat 3 is played by a bot"):
+        engine.issue(3, {"type": "hold"})
+    assert engine.issue(2, {"type": "hold"}) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "message"),
+    [
+        ({"type": "fly"}, 'unknown command type "fly"'),
+        ({"point": [1, 2]}, 'missing key "type"'),
+        ({"type": 3}, "type must be a string, got int"),
+        ({"type": "move_to"}, 'move_to: missing key "point"'),
+        ({"type": "hold", "speed": 2}, 'hold: unknown key "speed"'),
+        ({"type": "move_to", "point": [1, 2], 5: 1}, "command keys must be strings, got int"),
+        (
+            {"type": "cast", "ability": "Q", "unit": 3, "point": [1, 2]},
+            'cast: give "unit" or "point", not both',
+        ),
+        ({"type": "farm", "lane": 1}, 'farm: lane must be "top", "mid", or "bot", got int'),
+        (
+            {"type": "push", "lane": "jungle"},
+            'push: lane must be "top", "mid", or "bot", got "jungle"',
+        ),
+        ({"type": "follow", "ally": 10}, "follow: ally must be from 0 to 9, got 10"),
+        ({"type": "follow", "ally": "1"}, "follow: ally must be an int, got str"),
+        ({"type": "smite", "target": True}, "smite: target must be an int, got bool"),
+        ({"type": "smite", "target": -1}, "smite: target must be from 0 to 4294967295, got -1"),
+        ({"type": "smite", "target": 2**32}, "smite: target must be from 0 to 4294967295"),
+        ({"type": "move_to", "point": [1, 2, 3]}, "move_to: point must be [x, y]"),
+        ({"type": "move_to", "point": "1, 2"}, "move_to: point must be [x, y]"),
+        ({"type": "move_to", "point": [1, True]}, "move_to: point must be [x, y]"),
+        ({"type": "move_to", "point": [1, "2"]}, "move_to: point must be [x, y]"),
+        ({"type": "move_to", "point": [1, 10**400]}, "move_to: point must be [x, y]"),
+        (
+            {"type": "attack_unit", "target": 1, "cast": ["Q", "q"]},
+            'attack_unit: cast[1] must be "Q", "W", "E", or "R", got "q"',
+        ),
+        (
+            {"type": "attack_unit", "target": 1, "cast": "Q"},
+            "attack_unit: cast must be a list of abilities",
+        ),
+        ({"type": "buy", "item": "sword"}, "buy: item must be one of the 17 item ids, such as"),
+        (
+            {"type": "clear_camp", "camp": "blue fountain"},
+            'clear_camp: camp must be a camp name such as "blue haste camp", got "blue fountain"',
+        ),
+        ({"type": "place_ward", "point": [1, 2]}, 'place_ward: missing key "kind"'),
+        (
+            {"type": "ping", "point": [1, 2], "kind": "help"},
+            'ping: kind must be "danger", "on_my_way", "assist", or "objective", got "help"',
+        ),
+        (
+            {"type": "take_objective", "objective": "baron"},
+            'take_objective: objective must be "ember" or "titan", got "baron"',
+        ),
+    ],
+)
+def test_malformed_commands_raise(command: dict[Any, Any], message: str) -> None:
+    engine = Engine(1)
+    with pytest.raises(ValueError) as raised:
+        engine.issue(0, command)
+    assert str(raised.value).startswith(message), str(raised.value)
+    assert engine.observe(0)["me"]["order"] == {"type": "hold"}
+
+
+def test_long_strings_are_cut_in_messages() -> None:
+    with pytest.raises(ValueError) as raised:
+        Engine(1).issue(0, {"type": "x" * 10_000})
+    assert len(str(raised.value)) < 100
+
+
+@pytest.mark.parametrize("command", [None, [("type", "hold")], "hold", 3])
+def test_command_that_is_not_a_dict_raises_type_error(command: Any) -> None:
+    with pytest.raises(TypeError, match="a command must be a dict"):
+        Engine(1).issue(0, command)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), 1e39])
+@pytest.mark.parametrize("command", POINT_COMMANDS, ids=lambda c: str(c["type"]))
+def test_non_finite_point_raises(command: dict[str, Any], bad: float) -> None:
+    """1e39 is finite in Python but beyond every 32-bit float, so it is infinite too."""
+    for point in ([bad, 100.0], [100.0, bad]):
+        with pytest.raises(ValueError, match="point"):
+            Engine(1).issue(0, {**command, "point": point})
+
+
+@pytest.mark.parametrize("point", [[3e38, -3e38], [-1e30, 1e30], [0.0, 3.4e38]])
+@pytest.mark.parametrize("command", POINT_COMMANDS, ids=lambda c: str(c["type"]))
+def test_extreme_points_never_panic(command: dict[str, Any], point: list[float]) -> None:
+    engine = Engine(1)
+    result = engine.issue(0, {**command, "point": point})
+    assert result is None or result in REJECTS
+    assert engine.advance(40) == 40
+
+
+def test_rejects_are_snake_case() -> None:
+    engine = Engine(1)
+    assert engine.issue(0, {"type": "buy", "item": "warcleaver"}) == "not_enough_gold"
+    assert engine.issue(0, {"type": "level_up", "ability": "R"}) == "cannot_level_yet"
+    assert engine.issue(0, {"type": "smite", "target": 1}) == "not_available"
