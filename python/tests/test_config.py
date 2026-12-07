@@ -144,8 +144,9 @@ def test_ten_seats_in_seat_order() -> None:
 
 
 def test_labels_default_by_kind() -> None:
-    """A label defaults to the model, `bot`, or `stub`; a role that changes its team's
-    kind does not take the team's label, which names what the team's kind plays."""
+    """A label defaults to the model, `bot`, or `stub`. A role that gives its seat
+    another kind, model, or base URL than its team's does not take the team's label,
+    which names what the team's seats play, unless it sets its own."""
     config = parse_config("""
         seed = 1
         [teams.blue]
@@ -166,12 +167,26 @@ def test_labels_default_by_kind() -> None:
         label = "scripted"
         [teams.red]
         kind = "llm"
+        label = "qwen"
+        base_url = "https://openrouter.ai/api/v1"
+        model = "qwen/qwen3"
+        [teams.red.roles.top]
+        temperature = 0.3
+        [teams.red.roles.jungle]
         base_url = "http://localhost:8000/v1"
-        model = "c"
+        [teams.red.roles.mid]
+        model = "inkling/x"
+        label = "Inkling"
+        [teams.red.roles.support]
+        model = "inkling/x"
     """)
     labels = [seat.label for seat in config.seats]
-    assert labels == ["bot", "stub", "Model A", "scripted", "Model A", *["c"] * 5]
-    assert config.seats[2].model == "b"
+    assert labels[:5] == ["bot", "stub", "b", "scripted", "Model A"]
+    assert labels[5:] == ["qwen", "qwen/qwen3", "Inkling", "qwen", "inkling/x"]
+    assert [seat.model for seat in config.seats[5:]] == ["qwen/qwen3"] * 2 + ["inkling/x"] + [
+        "qwen/qwen3",
+        "inkling/x",
+    ]
 
 
 def test_keys_that_do_not_apply_to_a_kind_are_dropped() -> None:

@@ -117,8 +117,9 @@ def parse_config(text: str) -> MatchConfig:
 
     A team's seat keys apply to its five seats and a role's to its own, over the team's;
     each seat keeps only the keys its kind uses. Its label defaults to the model, or
-    `"bot"`, or `"stub"`, and a role that gives its seat another kind than the team's
-    does not take the team's label.
+    `"bot"`, or `"stub"`. A role that gives its seat another kind, model, or base URL
+    than the team's does not take the team's label, which names what the team's seats
+    play, unless it sets its own.
     """
     try:
         raw = tomllib.loads(text)
@@ -237,6 +238,8 @@ _USES: dict[str, frozenset[str]] = {
     "bot": frozenset({"kind", "label"}),
     "stub": frozenset({"kind", "label", "response"}),
 }
+# The keys that say what plays a seat: a role that changes one takes no label from its team.
+_PLAYER = ("kind", "model", "base_url")
 _NEEDS: dict[str, tuple[str, ...]] = {
     "llm": ("base_url", "model"),
     "bot": (),
@@ -264,7 +267,7 @@ def _needed(table: dict[str, Any], key: str, path: str) -> Any:
 def _seat(team: dict[str, Any], role: dict[str, Any], team_path: str, role_path: str) -> SeatConfig:
     """The seat a team's keys and its role's make."""
     merged = {**team, **role}
-    if "kind" in role and role["kind"] != team.get("kind") and "label" not in role:
+    if "label" not in role and any(role.get(k, team.get(k)) != team.get(k) for k in _PLAYER):
         merged.pop("label", None)
     kind = _needed(merged, "kind", team_path)
     path = role_path if "kind" in role else team_path
