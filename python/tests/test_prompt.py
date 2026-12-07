@@ -187,6 +187,21 @@ def test_system_prompt_matches_golden(catalog: Catalog, seat: int) -> None:
     assert_golden(f"system_prompt_seat{seat}.txt", text)
 
 
+def test_death_rule_says_a_respawned_champion_holds(catalog: Catalog) -> None:
+    """Leaving the standing order out keeps the current one, but a death ends it, so
+    the rules say so."""
+    engine = Engine(7, bot_seats=range(1, 10))
+    assert engine.issue(0, {"type": "push", "lane": "top"}) is None
+    died = False
+    while not (died and engine.observe(0)["me"]["respawn_secs"] is None):
+        engine.advance(20)
+        died = died or engine.observe(0)["me"]["respawn_secs"] is not None
+        assert engine.tick < 300 * 20, "seat 0 did not die and respawn in 5 minutes"
+    assert engine.observe(0)["me"]["order"] == {"type": "hold"}
+    text = system_prompt(0, catalog, decision_interval=4.0, chat_readers=4)
+    assert "after 15:00, with its standing order reset to hold. While dead" in text
+
+
 def words(text: str) -> list[str]:
     return re.findall(r"\w+|[^\w\s]", text)
 

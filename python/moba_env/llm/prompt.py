@@ -139,8 +139,8 @@ def _rules(catalog: Catalog) -> list[str]:
             "Death: a champion respawns in its fountain after"
             f" {num(ec['respawn_base_secs'])} + {num(ec['respawn_per_level_secs'])} x level"
             f" seconds, {pct(ec['respawn_late_per_min'])} longer per minute after"
-            f" {clock(ec['respawn_late_start_mins'] * 60)}. While dead you can only buy, sell,"
-            " level up, and ping."
+            f" {clock(ec['respawn_late_start_mins'] * 60)}, with its standing order reset to"
+            " hold. While dead you can only buy, sell, level up, and ping."
         ),
         (
             f"Recall: {_secs(co['recall_secs'])} of standing still"
