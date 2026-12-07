@@ -209,7 +209,8 @@ fn seen_by(grid: &NavGrid, sources: &[Source], u: &Unit) -> bool {
 /// `OutOfRange` beyond the place range from the champion's centre (the rule for
 /// point casts); `InvalidPoint` for a point that is not walkable. A rejected
 /// placement costs nothing. When the champion already has the most wards of the
-/// kind allowed on the map, its oldest of that kind is removed.
+/// kind allowed on the map, its oldest of that kind is removed, and the enemy team
+/// sees it go (`Game::seen_going`) if its vision held it, as for a ward that dies.
 pub(crate) fn place_ward(
     game: &mut Game,
     seat: Seat,
@@ -264,7 +265,19 @@ pub(crate) fn place_ward(
         .collect();
     // Ids grow with placement, so the first are the oldest.
     let excess = (mine.len() + 1).saturating_sub(limit).min(mine.len());
-    game.units.retain(|u| !mine[..excess].contains(&u.id));
+    let removed = &mine[..excess];
+    // Each enemy team whose vision holds a removed ward sees it go, as if it died.
+    for &id in removed {
+        let seen = game.unit(id).expect("the champion's ward").visible_to;
+        let enemy = seat.team().other();
+        let going = &mut game.seen_going[enemy.index()];
+        if seen[enemy.index()]
+            && let Err(at) = going.binary_search(&id)
+        {
+            going.insert(at, id);
+        }
+    }
+    game.units.retain(|u| !removed.contains(&u.id));
     add_ward(game, seat, kind, pos);
     Ok(())
 }
@@ -793,6 +806,45 @@ mod tests {
         // Sentry wards do not expire.
         g.advance(secs(vb().stealth_ward_secs) * 3);
         assert_eq!(wards_of(&g, BLUE, WardKind::Sentry), second);
+    }
+
+    /// A ward its owner's next ward replaces goes the way one that dies in sight does:
+    /// an enemy whose team saw it drops an attack order on it on the next tick, rather
+    /// than heading for where it stood until `lose_target_secs` runs out. An enemy
+    /// whose team had lost sight of it keeps the order.
+    #[test]
+    fn replaced_ward_ends_an_attack_on_it_at_once_where_seen() {
+        let p = open_point(0);
+        // Red's order once Blue replaces the sentry Red attacks, with Red sent home
+        // out of its sight first or not.
+        let after_replacing = |sent_home: bool| {
+            let mut g = sandbox();
+            place(&mut g, BLUE, p);
+            give_sentries(&mut g, BLUE, 2);
+            ward(&mut g, BLUE, p + east(100.0), WardKind::Sentry).unwrap();
+            let w = wards_of(&g, BLUE, WardKind::Sentry)[0];
+            place(&mut g, RED, p + east(700.0));
+            attack(&mut g, RED, w).unwrap();
+            g.tick();
+            if sent_home {
+                home(&mut g, RED);
+            }
+            assert_eq!(is_visible(&g, Team::Red, w), !sent_home);
+            ward(&mut g, BLUE, p - east(100.0), WardKind::Sentry).unwrap();
+            assert!(g.unit(w).is_none(), "replaced");
+            g.tick();
+            (g.champion_state(RED).order.clone(), w)
+        };
+        let (order, _) = after_replacing(false);
+        assert_eq!(order, StandingOrder::Hold);
+        let (order, w) = after_replacing(true);
+        assert_eq!(
+            order,
+            StandingOrder::AttackUnit {
+                target: w,
+                cast: vec![]
+            }
+        );
     }
 
     #[test]

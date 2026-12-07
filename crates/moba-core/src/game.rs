@@ -138,6 +138,8 @@ pub struct Game {
     /// Per team, the units of others it saw go in the tick of the last vision phase
     /// (died, or a ward that expired): in its sight as that tick began, and where its
     /// vision reached them at the end of it. One that left its sight first is not here.
+    /// Wards replaced since then by their owners' new wards join it while in its sight
+    /// (see `vision::place_ward`). Sorted by id.
     pub(crate) seen_going: [Vec<UnitId>; 2],
     /// The key every tie draws from (`ties::tie_key`), derived once in `Game::new`
     /// rather than on every tie. Ties are keyed by the seed at construction:

@@ -214,8 +214,9 @@ fn note_sighting(game: &mut Game, i: usize) {
 /// `lose_target_secs`, the order ends (see `note_sighting`). Whether a target out of
 /// sight lives makes no difference, so the order reveals nothing hidden. It ends at
 /// once when the team saw the target go: a structure seen destroyed, or a unit that
-/// died (or expired, for a ward) in the team's sight (`Game::seen_going`). A unit
-/// that left sight in the tick it went counts as out of sight.
+/// died (or expired or was replaced, for a ward) in the team's sight
+/// (`Game::seen_going`). A unit that left sight in the tick it went counts as out of
+/// sight.
 fn attack_unit(game: &mut Game, i: usize, target: UnitId, cast: &[Slot]) {
     let now = game.tick;
     let u = &game.units[i];
