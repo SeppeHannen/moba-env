@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from moba_env._core import TICKS_PER_SEC
+from moba_env.llm.adapter import check_base_url, check_extra
 from moba_env.llm.errors import ConfigError
 
 __all__ = [
@@ -169,6 +170,16 @@ def _table(path: str, value: Any) -> dict[str, Any]:
     raise ConfigError(f"{path}: must be a table, got {value!r}")
 
 
+def _url(path: str, value: Any) -> str:
+    check_base_url(_text(path, value), path)
+    return str(value)
+
+
+def _extra(path: str, value: Any) -> dict[str, Any]:
+    check_extra(_table(path, value), path)
+    return dict(value)
+
+
 def _kind(path: str, value: Any) -> str:
     if value in _USES:
         return str(value)
@@ -219,14 +230,14 @@ _MATCH_KEYS: dict[str, _Check] = {
 _SEAT_KEYS: dict[str, _Check] = {
     "kind": _kind,
     "label": _text,
-    "base_url": _text,
+    "base_url": _url,
     "model": _text,
     "api_key_env": _text,
     "temperature": _number(0),
     "max_tokens": _integer(1),
     "timeout_s": _number(0, above=True),
     "retries": _integer(0),
-    "extra": _table,
+    "extra": _extra,
     "input_price_per_mtok": _number(0),
     "output_price_per_mtok": _number(0),
     "response": _text,

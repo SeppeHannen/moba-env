@@ -253,6 +253,39 @@ def test_unknown_key_raises_with_path(text: str, path: str) -> None:
             "teams.blue: input_price_per_mtok and output_price_per_mtok go together",
         ),
         ("seed = ", "not valid TOML"),
+        (
+            EXAMPLE.replace("https://openrouter.ai/api/v1", "ftp://x"),
+            "teams.blue.base_url: must be an http(s) URL with a host",
+        ),
+        (EXAMPLE.replace("https://openrouter.ai/api/v1", "http://"), "teams.blue.base_url: must"),
+        (
+            EXAMPLE.replace("https://openrouter.ai/api/v1", "http://\\u0000"),
+            "teams.blue.base_url: not",
+        ),
+        (
+            EXAMPLE + '[teams.red.roles.mid]\nkind = "llm"\nmodel = "m"\nbase_url = "x"\n',
+            "teams.red.roles.mid.base_url: must be an http(s) URL",
+        ),
+        (
+            EXAMPLE.replace("max_tokens", "extra = { when = 1979-05-27T07:32:00Z }\nmax_tokens"),
+            "teams.blue.extra.when: is not JSON",
+        ),
+        (
+            EXAMPLE.replace("max_tokens", "extra = { a = { b = nan } }\nmax_tokens"),
+            "teams.blue.extra.a: is not JSON",
+        ),
+        (
+            EXAMPLE.replace("max_tokens", 'extra = { model = "other" }\nmax_tokens'),
+            "teams.blue.extra.model: the adapter sets the model itself",
+        ),
+        (
+            EXAMPLE.replace("max_tokens", "extra = { messages = [] }\nmax_tokens"),
+            "teams.blue.extra.messages: the adapter sets the messages itself",
+        ),
+        (
+            EXAMPLE + "[teams.blue.roles.mid]\nextra = { stream = true }\n",
+            "teams.blue.roles.mid.extra.stream: the adapter reads one JSON response",
+        ),
     ],
 )
 def test_bad_config_raises_with_path(text: str, error: str) -> None:

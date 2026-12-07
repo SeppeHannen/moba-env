@@ -18,7 +18,14 @@ import httpx
 
 from moba_env.llm.errors import ConfigError
 
-__all__ = ["Adapter", "Completion", "OpenAICompatibleAdapter", "StubAdapter"]
+__all__ = [
+    "Adapter",
+    "Completion",
+    "OpenAICompatibleAdapter",
+    "StubAdapter",
+    "check_base_url",
+    "check_extra",
+]
 
 MAX_ERROR_BODY_CHARS = 500
 MAX_RETRY_AFTER_S = 60.0
@@ -123,9 +130,9 @@ class OpenAICompatibleAdapter:
                 raise ConfigError(f'api key env var "{api_key_env}" is not set')
             if not self._api_key.isascii():
                 raise ConfigError(f'api key env var "{api_key_env}" holds non-ASCII characters')
-        _check_base_url(base_url)
+        check_base_url(base_url)
         self._extra = dict(extra) if extra else {}
-        _check_extra(self._extra)
+        check_extra(self._extra)
         self._url = base_url.rstrip("/") + "/chat/completions"
         self._model = model
         self._temperature = temperature
@@ -231,21 +238,37 @@ def _quote(text: str, secret: str | None) -> str:
     return text[:MAX_ERROR_BODY_CHARS]
 
 
-def _check_base_url(base_url: str) -> None:
+def check_base_url(base_url: str, path: str = "base_url") -> None:
+    """`ConfigError`, its message starting with `path`, unless `base_url` is an http(s)
+    URL with a host."""
     try:
         url = httpx.URL(base_url)
     except httpx.InvalidURL as e:
-        raise ConfigError(f"base_url is not a valid URL: {e}") from None
+        raise ConfigError(f"{path}: not a valid URL: {e}") from None
     if url.scheme not in ("http", "https") or not url.host:
-        raise ConfigError("base_url must be an http(s) URL with a host")
+        raise ConfigError(f"{path}: must be an http(s) URL with a host, got {base_url!r}")
 
 
-def _check_extra(extra: Mapping[str, object]) -> None:
+# Why `extra` may not set a key: the adapter sends the model and the messages, and reads
+# one JSON response.
+_OWNED = {
+    "model": "the adapter sets the model itself",
+    "messages": "the adapter sets the messages itself",
+    "stream": "the adapter reads one JSON response, not a stream",
+}
+
+
+def check_extra(extra: Mapping[str, object], path: str = "extra") -> None:
+    """`ConfigError`, its message starting with `path` and the key, for an extra request
+    parameter the adapter cannot send: one it sets or reads itself, or a value that is
+    not JSON (NaN and infinities included, as httpx refuses them)."""
     for key, value in extra.items():
+        if key in _OWNED:
+            raise ConfigError(f"{path}.{key}: {_OWNED[key]}")
         try:
-            json.dumps({key: value})
+            json.dumps({key: value}, allow_nan=False)
         except (TypeError, ValueError):
-            raise ConfigError(f'extra["{key}"] is not JSON serializable') from None
+            raise ConfigError(f"{path}.{key}: is not JSON: {value!r}") from None
 
 
 def _parse_retry_after(value: str | None) -> float | None:

@@ -399,6 +399,9 @@ def _make(**kwargs: Any) -> OpenAICompatibleAdapter:
 def test_config_errors_for_inputs_that_would_raise_later(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ConfigError, match="bad"):
         _make(extra={"bad": object()})
+    # httpx refuses NaN in a JSON body.
+    with pytest.raises(ConfigError, match=r"^extra\.top_p: is not JSON"):
+        _make(extra={"top_p": float("nan")})
     for base_url in ["not a url", "ftp://host/v1", "http://"]:
         with pytest.raises(ConfigError, match="base_url"):
             _make(base_url=base_url)
@@ -406,6 +409,13 @@ def test_config_errors_for_inputs_that_would_raise_later(monkeypatch: pytest.Mon
     with pytest.raises(ConfigError, match=KEY_VAR) as info:
         _make(api_key_env=KEY_VAR)
     assert "kéy" not in str(info.value)
+
+
+@pytest.mark.parametrize("key", ["model", "messages", "stream"])
+def test_extra_cannot_set_what_the_adapter_owns(key: str) -> None:
+    """The adapter sends the model and the messages, and reads one JSON response."""
+    with pytest.raises(ConfigError, match=rf"^extra\.{key}: the adapter "):
+        _make(extra={key: True})
 
 
 def test_unexpected_exception_becomes_error_and_scrubs_key(
