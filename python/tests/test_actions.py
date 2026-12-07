@@ -1,6 +1,7 @@
 """The catalog's name lookups and the decision parser: what a model's reply becomes."""
 
 import json
+import random
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -176,6 +177,33 @@ def test_extract_survives_pathological_text(text: str) -> None:
     started = time.perf_counter()
     assert extract_last_json_object(text) is None
     assert time.perf_counter() - started < 1.0
+
+
+def plain_scan(text: str) -> dict[str, Any] | None:
+    """The brief's scan, trying every `{`: what `extract_last_json_object` must match."""
+    decoder = json.JSONDecoder()
+    found, i = None, 0
+    while (i := text.find("{", i)) != -1:
+        try:
+            found, i = decoder.raw_decode(text, i)
+        except ValueError:
+            i += 1
+    return found
+
+
+def test_extract_matches_the_plain_scan() -> None:
+    """Skipping each `{` that cannot open an object changes nothing."""
+    parts = ["{", "}", '"', ":", ",", " ", "\n", "\t", "[", "]", "1", "a", '"k"', "\\", "é"]
+    parts += ['{"a": 1}', "{ }", '{\n"x": [1, {"y": 2}]}', '{"', '"}', "NaN", "true"]
+    rng = random.Random(7)
+    found = 0
+    for _ in range(20_000):
+        text = "".join(rng.choice(parts) for _ in range(rng.randint(0, 30)))
+        expected = plain_scan(text)
+        # Compared as JSON, since a decoded NaN is not equal to itself.
+        assert json.dumps(extract_last_json_object(text)) == json.dumps(expected), text
+        found += expected is not None
+    assert found > 10_000
 
 
 def parse(catalog: Catalog, decision: dict[str, Any] | str, seat: int = 0) -> Decision:
