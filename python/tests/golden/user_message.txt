@@ -9,7 +9,7 @@ seat 1 blue jungle thorn: "Boars done, coming top for a gank at 1:50"
 seat 4 blue support mender: "bot is 2v2,\n\"even\""
 time 1:30; score blue: 0 kills, 0 structures destroyed, 0 ember stacks; red: 0 kills, 0 structures destroyed, 0 ember stacks
 objectives: ember spawns 5:00, titan spawns 20:00
-you: seat 0 blue top gravel #4104461872 (998, 10394) top lane, hp 1400/1400, mana 300/300, level 1, xp 180, gold 116, ward charges 1
+you: seat 0 blue top gravel #4104461872 (998, 10394) top lane, hp 1400/1400, mana 300/300, level 1, 240 xp to level 2, gold 116, ward charges 1
 abilities: Q rank 1 ready, W not learned, E not learned, R not learned; flash ready, heal ready
 stats: hp regen 1.8, mana regen 1.4, ad 64, ap 0, armor 34, mr 32, attack speed 0.65, attack range 175, move speed 345, ability haste 0
 items: Vitality Gem, Health Potion x2

@@ -2,8 +2,8 @@
 
 `render_observation` reads only the seat's observation and the catalog, so nothing its
 team does not see reaches the text. Numbers are rounded as a decision reads them: HP up
-(a living unit shows at least 1), mana and gold down (what can be spent), timers up
-(ready means ready now), positions and distances to the nearest unit.
+(a living unit shows at least 1), mana and gold down (what can be spent), timers and the
+xp still needed up (ready means ready now), positions and distances to the nearest unit.
 """
 
 import math
@@ -281,7 +281,13 @@ def _me(t: _Text, obs: dict[str, Any]) -> list[str]:
         ]
     if me["recall_secs_left"] is not None:
         state.append(f"recalling, home in {math.ceil(me['recall_secs_left'])}s")
-    state += [f"level {me['level']}", f"xp {math.floor(me['xp'])}"]
+    levels = t.catalog.raw["rules"]["levels"]
+    level = me["level"]
+    if level < levels["max_level"]:
+        needed = math.ceil(levels["xp_to_next"][level - 1] - me["xp"])
+        state += [f"level {level}", f"{needed} xp to level {level + 1}"]
+    else:
+        state += [f"level {level}", "max level"]
     if me["skill_points"]:
         state.append(f"skill points {me['skill_points']}")
     state += [f"gold {math.floor(me['gold'])}", f"ward charges {me['ward_charges']}"]

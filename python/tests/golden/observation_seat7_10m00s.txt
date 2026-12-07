@@ -2,7 +2,7 @@ time 10:00; score blue: 0 kills, 0 structures destroyed, 0 ember stacks; red: 0 
 objectives: ember up, titan spawns 20:00
 events:
 5:00 ember spawned
-you: seat 7 red mid vesper #4196302885 (6212, 6212) map center, hp 2670/2670, mana 740/740, level 9, xp 230, gold 251, ward charges 2
+you: seat 7 red mid vesper #4196302885 (6212, 6212) map center, hp 2670/2670, mana 740/740, level 9, 510 xp to level 10, gold 251, ward charges 2
 abilities: Q rank 5 ready, W rank 2 ready, E rank 1 ready, R rank 1 ready; flash ready, heal ready
 stats: hp regen 2, mana regen 2.24, ad 74.4, ap 90, armor 82.8, mr 46, attack speed 0.705, attack range 525, move speed 335, ability haste 15
 items: Vitality Gem, Health Potion x2, Archmage Staff

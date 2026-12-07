@@ -364,6 +364,21 @@ def test_system_prompt_states_the_time_cap() -> None:
     assert "At the time cap, 25:30, more structures destroyed wins" in text
 
 
+def test_you_line_shows_the_xp_to_the_next_level(
+    catalog: Catalog, observations: dict[str, dict[str, Any]]
+) -> None:
+    """The xp still needed rounds up; at the top level the line says so instead."""
+    levels = catalog.raw["rules"]["levels"]
+    obs = copy.deepcopy(observations["seat0_1m30s"])
+    obs["me"].update(level=5, xp=10.5)
+    needed = math.ceil(levels["xp_to_next"][4] - 10.5)
+    assert f", level 5, {needed} xp to level 6, " in render_observation(obs, catalog)
+    obs["me"].update(level=levels["max_level"], xp=0.0)
+    you = render_observation(obs, catalog).splitlines()[2]
+    assert f", level {levels['max_level']}, max level, " in you
+    assert " xp" not in you
+
+
 def full_turn(obs: dict[str, Any]) -> TurnInput:
     return TurnInput(
         obs=obs,
