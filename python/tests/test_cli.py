@@ -157,6 +157,16 @@ def test_cli_refuses_non_empty_out_dir(tmp_path: Path) -> None:
     assert (out / "notes.txt").read_text() == "keep me"
 
 
+def test_cli_refuses_an_out_path_that_is_a_file(tmp_path: Path) -> None:
+    out = tmp_path / "afile"
+    out.write_text("keep me")
+    run = moba_env("run", MATCHES / "bots.toml", "--out", out)
+    assert run.returncode == 1
+    assert one_line(run.stderr) == f"error: {out} is not a directory"
+    assert run.stdout == ""
+    assert out.read_text() == "keep me"
+
+
 def test_cli_verify_failure_exits_1(bots_run: tuple[Path, str], tmp_path: Path) -> None:
     lines = [json.loads(line) for line in (bots_run[0] / "replay.jsonl").read_text().splitlines()]
     n = next(

@@ -114,7 +114,9 @@ def _run(config_path: Path, out: Path, *, preflight: bool) -> int:
     try:
         recorder = FileRecorder(out)
     except FileExistsError as e:
-        raise _Failure(e if e.errno is None else f"cannot create {out}: {e.strerror}") from None
+        # Without an errno it is FileRecorder's own: the directory is not empty. With one,
+        # `out` exists and is not a directory.
+        raise _Failure(e if e.errno is None else f"{out} is not a directory") from None
     except OSError as e:
         raise _Failure(f"cannot create {out}: {e.strerror}") from None
     progress = _Progress(recorder)
