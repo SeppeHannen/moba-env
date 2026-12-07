@@ -68,6 +68,9 @@ pub(crate) fn parse(map: &MapData, command: &Bound<'_, PyAny>) -> PyResult<Comma
     })?;
     let mut f = Fields::new(dict)?;
     let kind = f.kind()?;
+    if let Some((_, keys)) = KEYS.iter().find(|(name, _)| *name == kind) {
+        f.takes_only(keys)?;
+    }
     let order = Command::Order;
     let act = Command::Act;
     let command = match kind.as_str() {
@@ -112,6 +115,33 @@ pub(crate) fn parse(map: &MapData, command: &Bound<'_, PyAny>) -> PyResult<Comma
     f.finish()?;
     Ok(command)
 }
+
+/// Each command type and the keys `parse` reads for it besides `"type"`. Any other key
+/// is refused before a value is read, so a misspelled key is reported as unknown rather
+/// than as the key it was meant to be, missing.
+const KEYS: [(&str, &[&str]); 21] = [
+    ("hold", &[]),
+    ("move_to", &["point"]),
+    ("attack_unit", &["target", "cast"]),
+    ("attack_move", &["point"]),
+    ("farm", &["lane"]),
+    ("push", &["lane"]),
+    ("clear_camp", &["camp"]),
+    ("take_objective", &["objective"]),
+    ("follow", &["ally"]),
+    ("retreat", &[]),
+    ("cast", &["ability", "unit", "point"]),
+    ("flash", &["point"]),
+    ("smite", &["target"]),
+    ("heal", &[]),
+    ("recall", &[]),
+    ("buy", &["item"]),
+    ("sell", &["item"]),
+    ("use_potion", &[]),
+    ("level_up", &["ability"]),
+    ("place_ward", &["point", "kind"]),
+    ("ping", &["point", "kind"]),
+];
 
 /// A command dict's entries, each marked once read, so that `finish` can name a key
 /// the command does not take.
@@ -165,6 +195,15 @@ impl<'py> Fields<'py> {
         };
         self.command = kind.to_string_lossy().into_owned();
         Ok(self.command.clone())
+    }
+
+    /// Raises for the first key besides `"type"` that is not one of `keys`.
+    fn takes_only(&self, keys: &[&str]) -> PyResult<()> {
+        let unknown = |key: &&String| *key != "type" && !keys.contains(&key.as_str());
+        match self.entries.iter().map(|(key, ..)| key).find(unknown) {
+            Some(key) => Err(self.error(format!("unknown key {}", quoted(key)))),
+            None => Ok(()),
+        }
     }
 
     /// Raises for the first key the command has not read: one it does not take.

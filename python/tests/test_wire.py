@@ -398,6 +398,10 @@ def test_issue_to_a_bot_seat_raises() -> None:
         ({"type": 3}, "type must be a string, got int"),
         ({"type": "move_to"}, 'move_to: missing key "point"'),
         ({"type": "hold", "speed": 2}, 'hold: unknown key "speed"'),
+        # An unknown key is named before a missing one: it is likely that key misspelled.
+        ({"type": "move_to", "pos": [1, 2]}, 'move_to: unknown key "pos"'),
+        ({"type": "place_ward", "kind": "sentry", "pt": [1, 2]}, 'place_ward: unknown key "pt"'),
+        ({"type": "fly", "pos": [1, 2]}, 'unknown command type "fly"'),
         ({"type": "move_to", "point": [1, 2], 5: 1}, "command keys must be strings, got int"),
         (
             {"type": "cast", "ability": "Q", "unit": 3, "point": [1, 2]},
