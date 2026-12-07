@@ -14,7 +14,8 @@ import math
 import os
 import statistics
 from collections import deque
-from collections.abc import Awaitable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -69,8 +70,8 @@ class Recorder(Protocol):
     round it calls `call` for every model call, in seat order; after each step of play,
     `commands` with the command log it drained and `events` with the new events (each
     only when there are some), then `snapshot`. Last comes `finish` with the result, or,
-    when anything raises after `start`, `abort` with why and the result so far (its
-    `end_reason` `"aborted"`), before the exception goes on.
+    when anything raises after `start` (`finish` included), `abort` with why and the
+    result so far (its `end_reason` `"aborted"`), before the exception goes on.
     """
 
     def start(self, config: MatchConfig, catalog: Catalog, engine: Engine) -> None: ...
@@ -125,8 +126,10 @@ async def run_match(
     `bot` seats are played by the engine's bots and never called. Every other seat is
     played by its adapter in `adapters`, else by one made from its config: a
     `StubAdapter(response)` for a stub, an `OpenAICompatibleAdapter` for an llm seat
-    (seats with the same settings share one). The adapters made here are closed when the
-    match ends, however it ends; those passed in are the caller's.
+    (seats with the same settings share one). The adapters made here are all closed when
+    the match ends, however it ends and even if one fails to close: after a match that
+    ended well the first such failure is raised, and on the exception of one that did
+    not it is added as a note. Adapters passed in are the caller's.
 
     Before the engine exists, a config that cannot be played raises `ConfigError`, and
     with `preflight` every llm seat without a passed-in adapter must have its API key
@@ -165,12 +168,34 @@ async def run_match(
             [(n, s) for n, s in enumerate(config.seats) if s.kind == "llm" and n not in given]
         )
     built: list[Adapter] = []
-    try:
+    async with _closing(built):
         players = _players(config, given, built)
         return await _Match(config, players, recorder, interval).play()
-    finally:
-        for adapter in built:
+
+
+@asynccontextmanager
+async def _closing(adapters: list[Adapter]) -> AsyncIterator[None]:
+    """Closes each of `adapters` on leaving, even if one before it fails to. Leaving
+    normally, the first such failure is raised; leaving on an exception, that exception
+    goes on with a note of each."""
+    try:
+        yield
+    except BaseException as e:
+        for failure in await _close(adapters):
+            e.add_note(f"closing an adapter failed too: {failure!r}")
+        raise
+    if failures := await _close(adapters):
+        raise failures[0]
+
+
+async def _close(adapters: list[Adapter]) -> list[Exception]:
+    failures = []
+    for adapter in adapters:
+        try:
             await adapter.aclose()
+        except Exception as e:  # noqa: BLE001 - any close failure, so the rest still close
+            failures.append(e)
+    return failures
 
 
 @dataclass
@@ -290,12 +315,12 @@ class _Match:
             while engine.outcome is None:
                 await self._round()
                 self._play_to(engine.tick + self.interval)
+            result = self._result(aborted=False)
+            recorder.finish(result)
         except BaseException as e:
             reason = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
             recorder.abort(reason, self._result(aborted=True))
             raise
-        result = self._result(aborted=False)
-        recorder.finish(result)
         return result
 
     async def _round(self) -> None:
@@ -567,18 +592,15 @@ async def _preflight(seats: list[tuple[int, SeatConfig]]) -> None:
     for n, seat in seats:
         groups.setdefault((seat.base_url, seat.model, seat.api_key_env), []).append(n)
     by_seat = dict(seats)
-    probes: list[OpenAICompatibleAdapter] = []
-    try:
+    probes: list[Adapter] = []
+    async with _closing(probes):
         for ns in groups.values():
             probes.append(_openai(ns[0], by_seat[ns[0]], max_tokens=PREFLIGHT_MAX_TOKENS))
         answers = await _all([probe.complete(PREFLIGHT_MESSAGES) for probe in probes])
-    finally:
-        for probe in probes:
-            await probe.aclose()
-    failures = [
-        f"{_seat_list(ns)} ({model} at {url}): {answer.error}"
-        for ((url, model, _), ns), answer in zip(groups.items(), answers, strict=True)
-        if answer.error is not None
-    ]
-    if failures:
-        raise PreflightError("preflight failed: " + "; ".join(failures))
+        failures = [
+            f"{_seat_list(ns)} ({model} at {url}): {answer.error}"
+            for ((url, model, _), ns), answer in zip(groups.items(), answers, strict=True)
+            if answer.error is not None
+        ]
+        if failures:
+            raise PreflightError("preflight failed: " + "; ".join(failures))

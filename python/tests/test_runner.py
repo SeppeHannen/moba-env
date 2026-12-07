@@ -680,18 +680,9 @@ def test_recorder_gets_every_step_in_order() -> None:
     assert rec.snaps[-1]["hash"] == rec.game.state_hash()
 
 
-def test_built_adapters_are_closed_and_given_ones_are_not(
-    provider: "Provider", monkeypatch: pytest.MonkeyPatch
-) -> None:
-    closed: list[OpenAICompatibleAdapter] = []
-    aclose = OpenAICompatibleAdapter.aclose
-
-    async def closing(self: OpenAICompatibleAdapter) -> None:
-        closed.append(self)
-        await aclose(self)
-
-    monkeypatch.setattr(OpenAICompatibleAdapter, "aclose", closing)
-    config = parse_config(f"""
+def two_adapters(provider: "Provider") -> MatchConfig:
+    """Blue llm seats that need two adapters (seats 0 to 3 share one), Red stubs."""
+    return parse_config(f"""
         seed = 1
         max_game_secs = 8
         [teams.blue]
@@ -704,6 +695,20 @@ def test_built_adapters_are_closed_and_given_ones_are_not(
         kind = "stub"
         response = "{{}}"
     """)
+
+
+def test_built_adapters_are_closed_and_given_ones_are_not(
+    provider: "Provider", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: list[OpenAICompatibleAdapter] = []
+    aclose = OpenAICompatibleAdapter.aclose
+
+    async def closing(self: OpenAICompatibleAdapter) -> None:
+        closed.append(self)
+        await aclose(self)
+
+    monkeypatch.setattr(OpenAICompatibleAdapter, "aclose", closing)
+    config = two_adapters(provider)
     given = Scripted()
     play(config, adapters={5: given}, preflight=False)
     # Seats 0 to 3 share one adapter; seat 4 has its own.
@@ -712,6 +717,68 @@ def test_built_adapters_are_closed_and_given_ones_are_not(
     with pytest.raises(RuntimeError, match="boom"):
         play(config, adapters={5: Scripted(fail_on=2)}, preflight=False)
     assert len(closed) == 4
+
+
+@pytest.fixture
+def failing_close(monkeypatch: pytest.MonkeyPatch) -> list[OpenAICompatibleAdapter]:
+    """Makes the first `OpenAICompatibleAdapter.aclose`, and every other one after it,
+    raise once the adapter is closed; gives the list of adapters closed."""
+    closed: list[OpenAICompatibleAdapter] = []
+    aclose = OpenAICompatibleAdapter.aclose
+
+    async def failing(self: OpenAICompatibleAdapter) -> None:
+        closed.append(self)
+        await aclose(self)
+        if len(closed) % 2 == 1:
+            raise OSError("socket gone")
+
+    monkeypatch.setattr(OpenAICompatibleAdapter, "aclose", failing)
+    return closed
+
+
+def test_every_built_adapter_is_closed_when_one_fails_to(
+    provider: "Provider", failing_close: list[OpenAICompatibleAdapter]
+) -> None:
+    """After a match that ended well the first close failure is raised; after one that
+    did not, the match's own exception goes on, the close failure noted on it."""
+    rec = Recording()
+    config = two_adapters(provider)
+    with pytest.raises(OSError, match="socket gone"):
+        asyncio.run(run_match(config, recorder=rec, adapters={5: Scripted()}, preflight=False))
+    assert len(failing_close) == 2
+    assert rec.result is not None and rec.aborted is None
+    with pytest.raises(RuntimeError, match="boom") as raised:
+        play(config, adapters={5: Scripted(fail_on=2)}, preflight=False)
+    assert len(failing_close) == 4
+    assert raised.value.__notes__ == ["closing an adapter failed too: OSError('socket gone')"]
+
+
+def test_every_preflight_probe_is_closed_when_one_fails_to(
+    provider: "Provider", failing_close: list[OpenAICompatibleAdapter]
+) -> None:
+    config = parse_config(f"""
+        seed = 1
+        max_game_secs = 8
+        [teams.blue]
+        kind = "llm"
+        base_url = "{provider.base_url}"
+        model = "m"
+        retries = 0
+        [teams.red]
+        kind = "llm"
+        base_url = "{provider.base_url}"
+        model = "n"
+        retries = 0
+    """)
+    rec = Recording()
+    with pytest.raises(OSError, match="socket gone"):
+        asyncio.run(run_match(config, recorder=rec))
+    assert len(failing_close) == 2 and rec.log == []
+    provider.reply = lambda body: (404, {}, 0.0) if body["model"] == "n" else (200, answer(""), 0)
+    with pytest.raises(PreflightError, match=r"^preflight failed: seats 5, .* HTTP 404") as raised:
+        asyncio.run(run_match(config, recorder=rec))
+    assert len(failing_close) == 4 and rec.log == []
+    assert raised.value.__notes__ == ["closing an adapter failed too: OSError('socket gone')"]
 
 
 def test_exception_mid_round_aborts_and_goes_on() -> None:
@@ -781,12 +848,16 @@ class Raising(Recording):
         super().call(seat, record)
         self._maybe("call", record.tick)
 
+    def finish(self, result: dict[str, Any]) -> None:
+        super().finish(result)
+        self._maybe("finish", self.game.tick)
 
-@pytest.mark.parametrize("where", ["start", "commands", "snapshot", "call"])
+
+@pytest.mark.parametrize("where", ["start", "commands", "snapshot", "call", "finish"])
 @pytest.mark.parametrize("error", [RuntimeError("disk full"), KeyboardInterrupt()])
 def test_any_failure_after_start_aborts(where: str, error: BaseException) -> None:
-    """Mid-advance (`commands`, `snapshot`) or mid-issue (`call`), the recorder gets an
-    aborted result and the exception goes on."""
+    """Mid-advance (`commands`, `snapshot`), mid-issue (`call`), or in `finish`, the
+    recorder gets an aborted result and the exception goes on."""
     rec = Raising(where, error)
     with pytest.raises(type(error)):
         asyncio.run(run_match(parse_config(pushers()), recorder=rec))
