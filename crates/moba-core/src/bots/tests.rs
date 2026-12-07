@@ -707,6 +707,18 @@ fn mirror_seats_decide_on_the_same_tick() {
     }
 }
 
+/// The largest period still spreads the roles evenly over it, though role index
+/// times period overflows 32 bits: `u32::MAX` is 5 * 858_993_459, so role k decides
+/// at k * 858_993_459, and only role 0 on tick 0.
+#[test]
+fn due_spreads_roles_over_the_largest_period() {
+    for seat in Seat::ALL {
+        let offset = seat.role().index() as u32 * 858_993_459;
+        assert!(due(seat, offset, u32::MAX), "{seat:?}");
+        assert_eq!(due(seat, 0, u32::MAX), offset == 0, "{seat:?}");
+    }
+}
+
 /// Most bush centres sit on a cell corner or edge, so several cells are nearest
 /// them; each seat must pick the mirror image of its counterpart's spot, or one
 /// support walks farther to ward than the other in every game.

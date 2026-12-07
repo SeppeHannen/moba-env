@@ -58,6 +58,17 @@ def test_bot_seats_act_inside_advance() -> None:
     assert idle.state_hash() != one_bot.state_hash()
 
 
+@pytest.mark.parametrize("every", [2**30 + 1, 2**31 + 1, 2**32 - 1])
+def test_huge_decide_interval_keeps_the_role_spread(every: int) -> None:
+    """Role k of 5 decides k/5 of the way through the interval, so on tick 0 only the
+    top laners do, even where k times the interval overflows 32 bits (wrapped, the
+    support's offset for 2**30 + 1 and the mid's for 2**31 + 1 came out 0)."""
+    tops = Engine(1, bot_seats=[0, 5])
+    everyone = Engine(1, bot_seats=range(10), bot_decide_every_ticks=every)
+    assert tops.advance(1) == everyone.advance(1) == 1
+    assert everyone.state_hash() == tops.state_hash()
+
+
 def test_bot_seats_takes_any_iterable() -> None:
     hashes = set()
     for seats in ([2, 7], (7, 2), {2, 7}, (s for s in [2, 7])):

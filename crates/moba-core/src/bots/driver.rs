@@ -103,6 +103,7 @@ impl BotSeats {
 /// roles are spread over the period, and both teams' seats of a role decide together.
 pub(super) fn due(seat: Seat, tick: Tick, every: u32) -> bool {
     let every = every.max(1);
-    let offset = seat.role().index() as u32 * every / Role::ALL.len() as u32;
-    tick % every == offset
+    // In u64: role index times `every` overflows u32 once `every` passes 2^30.
+    let offset = seat.role().index() as u64 * u64::from(every) / Role::ALL.len() as u64;
+    u64::from(tick % every) == offset
 }
