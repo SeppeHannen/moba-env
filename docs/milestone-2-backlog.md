@@ -4,28 +4,6 @@ Everything milestone 1 deferred, so it outlives the milestone's working notes.
 It comes from the final review's ledger triage (its DEFER rows, and the deferred parts of MUST-FIX rows), the minors the final fix wave left open, and the review's recommendations 4 and 5.
 Numbers in brackets are lines of the milestone 1 progress ledger.
 
-## Tests to add
-
-- `Seat` and `Team` index round-trips, and `clamp_length` with degenerate segments [37].
-- Pathing from inside a wall and from or to points off the map, `nearest_walkable` against brute force, and Flash with `from == to` [45].
-- Pit opening counts, walkable camp monster spots, and outer, inner, and base tower order by distance from base [60].
-- `StructureDestroyed` emission, killer `None` for non-champion kills, multiple and partial shields, and untracked ally damage [75].
-- Economy edges: an assister outside the experience radius, the late-game respawn multiplier, multi-level carry-over, and passive gold while dead [88].
-- Persistent item mods surviving respawn, and same-tick hits on units already at 0 HP consuming shields or on-hit effects [95].
-- Minion two- and three-shot kills, barracks respawn re-protection, and adjacent towers falling on the same tick [102].
-- The straight-walk fallback when `plan_path` fails [112].
-- Validation order pairs (NotLearned before OnCooldown, OnCooldown before NotEnoughMana, Dead before Disabled), and a real tower in `enemy_unit_target_checks` [120].
-- Ability coverage: Hunt out of range or on a non-champion, Bulwark out of range, Smite and Heal while stunned, and Heal at the edge of its range [134].
-- The jungle re-pick clause, `ObjectiveSpawned` on respawn, Ember kills beyond four still rewarding, and Fury on ranged attacks [147].
-- Items: max-HP buy and sell HP direction, and level-up with items [157].
-- Projectiles and dashes tracking invisible targets, skillshots and zones hitting hidden units, and ward immunity to zones, lines, minions, and towers; replace the 900.0 literal in a vision test with the Balance ward sight [169].
-- Controller orders: `AttackUnit` aim and queue asserts, and fog tests beyond Hold and AttackMove [184].
-- Measurement: kill time-to-kill can use a stale engagement, a side-balance sample under 40 games is not flagged, and level at 35 min falls back to the final level [221].
-- `jungler_clears_first_camp_by_150s` counts any clear on that side [210].
-- Minor test hygiene: `walkable_region_is_connected` truncates instead of using `cell_of`, economy tests use 500.0 starting-gold literals, and the reject-rate test counts the whole match against a plan that says 15 minutes [245].
-- The reject-rate test's doc comment claims a top laner issues fewer than a hundred commands per match, but 70 to 128 were measured, and the name `bots_spend_gold_by_10min` no longer matches what the test checks [245].
-- `waves_repeat_every_30s` tells a fresh wave apart with a fragile heuristic [108].
-
 ## Renderer
 
 - Minion markers overlap tower markers and each other; the milestone 3 replay viewer should keep them apart.
@@ -86,6 +64,28 @@ These deferred rows needed no further work after the final fix wave.
 - Measurements mapping to `TARGETS` by bare index [221]: each row carries a `Metric` key that `measurements` matches on, and a test pins one row per metric in row order.
 - The render title duplicating `clock()` [221]: it calls `clock()`.
 - The camp-seen-empty rule duplicated in a test helper [197]: `ClearCamp` and the helper share `sees_camp_spots`.
+- `Seat` and `Team` index round-trips, and `clamp_length` with degenerate segments [37]: `seat_team_role_and_lane_indices_round_trip` and `clamp_length_and_segments_handle_zero_lengths` pin them, with `Role`, `Lane`, and `distance_to_segment` too.
+- Pathing from inside a wall and from or to points off the map, `nearest_walkable` against brute force, and Flash with `from == to` [45]: `paths_from_a_wall_or_off_the_map_and_to_off_the_map`, `nearest_walkable_matches_a_search_of_every_cell`, and `flash_onto_its_own_point_stays_there` pin them.
+- Pit opening counts, walkable camp monster spots, and outer, inner, and base tower order by distance from base [60]: `ember_pit_has_two_openings_and_titan_pit_three`, `monster_spawn_spots_are_walkable`, and `lane_structures_lie_in_order_out_from_the_base` pin them.
+- `StructureDestroyed` emission, killer `None` for non-champion kills, multiple and partial shields, and untracked ally damage [75]: `structure_destroyed_is_emitted_once_on_the_death_tick`, `minion_kill_without_recent_champion_damage_has_no_killer`, `damage_drains_several_shields_then_hp`, and `ally_damage_is_not_tracked` pin them.
+- Economy edges: an assister outside the experience radius, the late-game respawn multiplier, multi-level carry-over, and passive gold while dead [88]: `assister_beyond_the_share_radius_gets_gold_but_no_xp`, `late_deaths_wait_longer_to_respawn`, `grant_xp_carries_over_across_levels`, and `passive_gold_accrues_while_dead` pin them.
+- Persistent item mods surviving respawn, and same-tick hits on units already at 0 HP consuming shields or on-hit effects [95]: the tests showed that a hit leaving HP did not count as lethal when a later hit of the same phase finished the unit, so the hits of a phase now kill together (`hits_that_kill_together_are_all_lethal`, `burns_that_kill_together_are_all_lethal`, `same_tick_hits_kill_alike_in_any_order` with a shield, and `windup_landing_at_zero_hp_still_lands` for the empowered attack).
+  Persistent item mods surviving respawn were already covered by `item_stats_persist_through_death_and_respawn`.
+- Minion two- and three-shot kills, barracks respawn re-protection, and adjacent towers falling on the same tick [102]: `towers_kill_melee_and_casters_in_two_to_three_shots` counts the exact shots from full HP and once hurt, and `barracks_respawn_protects_core_towers_again` and `adjacent_structures_never_fall_on_the_same_tick` pin the rest.
+- The straight-walk fallback when `plan_path` fails [112]: `walled_in_minion_walks_straight_for_its_waypoint` and `walled_in_monster_walks_straight_home` wall a unit in with `testkit::wall_in` and pin it.
+- Validation order pairs (NotLearned before OnCooldown, OnCooldown before NotEnoughMana, Dead before Disabled), and a real tower in `enemy_unit_target_checks` [120]: `earlier_checks_decide_between_two_failures` pins each pair, and `enemy_unit_target_checks` aims at Red's real mid outer tower.
+- Ability coverage: Hunt out of range or on a non-champion, Bulwark out of range, Smite and Heal while stunned, and Heal at the edge of its range [134]: `hunt_needs_an_enemy_champion_in_range`, `bulwark_needs_an_ally_in_range`, `smite_and_heal_are_disabled_while_stunned`, and `heal_reaches_an_ally_at_the_edge_of_its_range` pin them.
+- The jungle re-pick clause, `ObjectiveSpawned` on respawn, Ember kills beyond four still rewarding, and Fury on ranged attacks [147]: `monster_that_loses_its_target_turns_on_another_from_the_fight`, `objectives_are_announced_on_every_respawn`, `ember_kills_beyond_four_still_reward`, and `fury_buff_rides_ranged_attacks` pin them.
+- Items: max-HP buy and sell HP direction, and level-up with items [157]: `max_hp_items_add_health_on_buy_and_cap_it_on_sell` and `level_up_keeps_item_stats_and_the_health_fraction` pin them.
+- Projectiles and dashes tracking invisible targets, skillshots and zones hitting hidden units, and ward immunity to zones, lines, minions, and towers; replace the 900.0 literal in a vision test with the Balance ward sight [169]: `projectiles_and_dashes_follow_a_target_out_of_sight`, `skillshots_and_zones_hit_units_out_of_sight`, and `wards_are_immune_to_zones_lines_minions_and_towers` pin them, and `enemy_in_range_with_los_visible` reads each ward kind's sight from `Balance`.
+- Controller orders: `AttackUnit` aim and queue asserts, and fog tests beyond Hold and AttackMove [184]: `attack_unit_casts_listed_abilities` checks that the listed casts queue in order, aimed at the target and paid for, and `follow_ignores_an_ally_target_in_fog` and `farm_ignores_fogged_minions` cover Follow and Farm.
+- Measurement: kill time-to-kill can use a stale engagement, a side-balance sample under 40 games is not flagged, and level at 35 min falls back to the final level [221]: kill time-to-kill reads every hit of the victim's death tick, since a champion keeps its record of its attackers until it respawns, and a death ends the engagement (`an_area_kill_is_timed_by_its_victims_own_hits`, `a_death_ends_the_engagement`, and `hits_before_a_death_earn_nothing_after_the_respawn` for kill credit).
+  The Blue win rate of fewer than 40 games has no value, so it misses (`side_balance_needs_40_games`).
+  Levels at 6, 16, and 35 minutes come only from games that reached the minute (`collect_metrics_short_game`), which moves the laner level at 35 minutes over seeds 1 to 400 from 17.0 to 18.0.
+- `jungler_clears_first_camp_by_150s` counting any clear on that side [210]: the recording notes the seat credited with each camp monster, and the test counts only a camp of the team's own jungle that its jungler cleared alone.
+- Minor test hygiene: `walkable_region_is_connected` truncates instead of using `cell_of`, economy tests use 500.0 starting-gold literals, and the reject-rate test counts the whole match against a plan that says 15 minutes [245]: `walkable_region_is_connected` starts from `cell_of`, the economy tests count gold from `start_plus`, and `bot_reject_rate_under_5pct` asserts and explains its 30-minute window, twice the plan's.
+- The reject-rate test's doc comment claiming fewer than a hundred commands per match, and the name `bots_spend_gold_by_10min` [245]: the comment gives the counts measured on the current code (123 and 131 for the top laners over the recording, 65 to 193 in whole matches on seeds 0 to 40), and the test is now `bots_spend_gold_on_their_starter_by_10min_and_first_big_item_by_15min`.
+- `waves_repeat_every_30s` telling a fresh wave apart with a fragile heuristic [108]: it tells spawned minions apart by their new ids and holds that full waves appear in every lane on the ticks completing 45, 75, 105, and 135 s and at no other.
 
 ## Kept, with reason
 
