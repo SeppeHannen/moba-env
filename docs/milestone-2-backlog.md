@@ -4,18 +4,6 @@ Everything milestone 1 deferred, so it outlives the milestone's working notes.
 It comes from the final review's ledger triage (its DEFER rows, and the deferred parts of MUST-FIX rows), the minors the final fix wave left open, and the review's recommendations 4 and 5.
 Numbers in brackets are lines of the milestone 1 progress ledger.
 
-## Code structure
-
-- `controller.rs` repeats blocks (stop, cancel, and Hold three times; current target else nearest three times; the visible enemy minion test twice) and is due a `controller/farm.rs` split [184].
-- `abilities.rs` is due a `summoners.rs` split, and its tests duplicate helpers (`learn_all`, `cast_as`, and others) [134].
-- `bots/mod.rs` is due a split of its shop and level logic, its driver, and its test module, and `jungler::call` shadows a name [210, 245].
-- `Effect::HealOneOf` would panic on an empty candidate list, which nothing builds today (`abilities.rs:300`) [134].
-- `MonsterKind::ALL` is an unused public constant, and `testkit::spawn_monster` runs monster AI, an undocumented reset trap [147].
-- Duel assembly is duplicated in `tests/full_game.rs` and the CLI's `stats.rs`; move it to `metrics` [245].
-- Measurements map to `TARGETS` by bare index, so a swap would go unnoticed [221].
-- The render title duplicates `clock()` [221].
-- The camp-seen-empty rule is duplicated in a test helper [197].
-
 ## Tests to add
 
 - `Seat` and `Team` index round-trips, and `clamp_length` with degenerate segments [37].
@@ -89,6 +77,15 @@ These deferred rows needed no further work after the final fix wave.
 - Whether game seeds are secret (review recommendation 5): seeds are public once a match is over, since replays publish them, and no observation shows them.
 - Same-site ties on one tick drawing alike [203]: `ties::pick` salts its hash with the observable key of the unit the tie is broken for.
 - The `ties.rs` doc claiming that units with equal observable keys are indistinguishable [203]: it now says they are ordered alike, though an observer may still tell them apart.
+- `controller.rs` repeating blocks and due a `controller/farm.rs` split [184]: `Farm` and `Push` live in `controller/farm.rs`, and `stop_and_hold`, `target_or_nearest`, and `is_visible_enemy_minion` replace the repeated blocks.
+- `abilities.rs` due a `summoners.rs` split, with test helpers duplicated [134]: summoner spells live in `abilities/summoners.rs`, and the tests take `learn_all`, `issue_cast`, and `reach_level` from `testkit`.
+- `bots/mod.rs` due a split, and `jungler::call` shadowing a name [210, 245]: leveling and shopping live in `bots/shop.rs`, the match driver and `BotSeats` in `bots/driver.rs`, and the tests in `bots/tests.rs`; `jungler::call` is now `call_objective`.
+- `Effect::HealOneOf` panicking on an empty candidate list [134]: an empty list heals no one, which a test checks.
+- The unused `MonsterKind::ALL` and the undocumented reset in `testkit::spawn_monster` [147]: the constant is gone, and the helper's doc says when the monster AI resets the monster and how to keep damage on it.
+- Duel assembly duplicated in `tests/full_game.rs` and the CLI's `stats.rs` [245]: `metrics::run_duel` plays one duel, and `metrics::duels` assembles every champion's level 6 duel for both.
+- Measurements mapping to `TARGETS` by bare index [221]: each row carries a `Metric` key that `measurements` matches on, and a test pins one row per metric in row order.
+- The render title duplicating `clock()` [221]: it calls `clock()`.
+- The camp-seen-empty rule duplicated in a test helper [197]: `ClearCamp` and the helper share `sees_camp_spots`.
 
 ## Kept, with reason
 
