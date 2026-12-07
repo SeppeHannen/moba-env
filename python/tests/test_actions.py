@@ -503,6 +503,55 @@ def test_ability_letters_in_any_case(catalog: Catalog) -> None:
     assert decision.errors == ['standing_order: cast must be an array of abilities, got "Q"']
 
 
+def test_command_types_and_values_in_any_case_and_spacing(catalog: Catalog) -> None:
+    """Command types, lanes, objectives, and ward and ping kinds read like names do."""
+    decision = parse(
+        catalog,
+        {
+            "standing_order": {"type": "Move To", "point": [1, 2]},
+            "actions": [
+                {"type": "PING", "point": [1, 2], "kind": "on my way"},
+                {"type": "place-ward", "point": [1, 2], "kind": " Sentry "},
+                {"type": "use__Potion"},
+                {"type": "level  up", "ability": "q"},
+            ],
+        },
+    )
+    assert decision.errors == []
+    assert decision.standing_order == {"type": "move_to", "point": [1.0, 2.0]}
+    assert decision.actions == [
+        {"type": "ping", "point": [1.0, 2.0], "kind": "on_my_way"},
+        {"type": "place_ward", "point": [1.0, 2.0], "kind": "sentry"},
+        {"type": "use_potion"},
+        {"type": "level_up", "ability": "Q"},
+    ]
+    issues_cleanly(Engine(1), 0, decision)
+    for command, expected in [
+        ({"type": "FARM", "lane": "MID"}, {"type": "farm", "lane": "mid"}),
+        ({"type": "push", "lane": " Bot\t"}, {"type": "push", "lane": "bot"}),
+        (
+            {"type": "Take-Objective", "objective": "Titan"},
+            {"type": "take_objective", "objective": "titan"},
+        ),
+        ({"type": " hold "}, {"type": "hold"}),
+    ]:
+        assert order(catalog, command).standing_order == expected, command
+    # A misplaced or unknown type is named as given; the wire name says where it goes.
+    assert order(catalog, {"type": "Use Potion"}).errors == [
+        "standing_order: use_potion is an action, not a standing order"
+    ]
+    assert action(catalog, {"type": "MOVE TO", "point": [1, 2]}).errors == [
+        "actions[0]: move_to is a standing order, not an action"
+    ]
+    # Separators split words; their absence does not.
+    assert order(catalog, {"type": "MoveTo", "point": [1, 2]}).errors == [
+        'standing_order: unknown command type "MoveTo"'
+    ]
+    assert action(catalog, {"type": "ping", "point": [1, 2], "kind": "onmyway"}).errors == [
+        'actions[0]: kind must be "danger", "on_my_way", "assist", or "objective", got "onmyway"'
+    ]
+
+
 def test_place_ward_kind_defaults_to_stealth(catalog: Catalog) -> None:
     decision = parse(
         catalog,
@@ -636,13 +685,16 @@ def test_unknown_key_is_named(catalog: Catalog) -> None:
         ({}, 'missing key "type"'),
         ({"type": None}, 'missing key "type"'),
         ({"type": 3}, "type must be a string, got 3"),
-        ({"type": "Hold"}, 'unknown command type "Hold"'),
+        ({"type": "MoveTo"}, 'unknown command type "MoveTo"'),
         ({"type": "fly", "speed": 3}, 'unknown command type "fly"'),
         ({"type": "x" * 100}, 'unknown command type "' + "x" * 40 + '"...'),
         ({"type": "move_to"}, 'move_to needs "point"'),
         ({"type": "move_to", "point": None}, 'move_to needs "point"'),
         ({"type": "farm", "lane": "jungle"}, 'lane must be "top", "mid", or "bot", got "jungle"'),
-        ({"type": "push", "lane": "Mid"}, 'lane must be "top", "mid", or "bot", got "Mid"'),
+        (
+            {"type": "push", "lane": "middle"},
+            'lane must be "top", "mid", or "bot", got "middle"',
+        ),
         ({"type": "clear_camp", "camp": "red fountain"}, 'unknown camp "red fountain"'),
         ({"type": "clear_camp", "camp": 3}, "unknown camp 3"),
         (

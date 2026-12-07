@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from moba_env.catalog import Catalog
+from moba_env.catalog import Catalog, normalize_name
 
 MAX_ACTIONS = 8
 MAX_CHAT_CHARS = 200
@@ -135,10 +135,14 @@ def _abilities(ctx: _Context, key: str, value: Any) -> list[str]:
 
 
 def _choice(names: tuple[str, ...]) -> _Resolve:
+    """One of `names`, written in any case and spacing as names are."""
+    wire = {normalize_name(name): name for name in names}
+
     def resolve(ctx: _Context, key: str, value: Any) -> str:
-        if isinstance(value, str) and value in names:
-            return value
-        raise _Invalid(f"{key} must be {_one_of(names)}, got {_shown(value)}")
+        name = wire.get(normalize_name(value)) if isinstance(value, str) else None
+        if name is None:
+            raise _Invalid(f"{key} must be {_one_of(names)}, got {_shown(value)}")
+        return name
 
     return resolve
 
@@ -225,6 +229,8 @@ _ACTIONS: dict[str, dict[str, _Key]] = {
     },
     "ping": {"point": _Key(_point), "kind": _Key(_choice(_PING_KINDS))},
 }
+# Every command type by its name in any case and spacing.
+_TYPES = {normalize_name(kind): kind for kind in (*_ORDERS, *_ACTIONS)}
 
 
 def _reference(commands: dict[str, dict[str, _Key]]) -> str:
@@ -414,9 +420,10 @@ def parse_decision(text: str | None, seat: int, catalog: Catalog) -> Decision:
 
     The decision is the last JSON object in the text (`extract_last_json_object`); its
     keys other than `standing_order`, `actions`, `chat`, and `notes` are ignored, and a
-    key (there or inside a command) whose value is `null` counts as absent. Names
-    resolve through `catalog`: landmarks, camps, items, and roles in any case and
-    spacing.
+    key (there or inside a command) whose value is `null` counts as absent. Names are
+    read in any case and spacing (`catalog.normalize_name`): landmarks, camps, items,
+    and roles through `catalog`, and command types, lanes, objectives, and ward and
+    ping kinds to their exact wire values.
 
     A reply cut off inside a JSON object is invalid, so the model learns it was cut: it
     ends inside an object still open, and the last complete object, if there is one, is
@@ -491,17 +498,18 @@ def _read(
 def _command(ctx: _Context, value: Any, commands: dict[str, dict[str, _Key]]) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise _Invalid(f"must be an object, got {_shown(value)}")
-    kind = value.get("type")
-    if kind is None:
+    given_type = value.get("type")
+    if given_type is None:
         raise _Invalid('missing key "type"')
-    if not isinstance(kind, str):
-        raise _Invalid(f"type must be a string, got {_shown(kind)}")
+    if not isinstance(given_type, str):
+        raise _Invalid(f"type must be a string, got {_shown(given_type)}")
+    kind = _TYPES.get(normalize_name(given_type))
+    if kind is None:
+        raise _Invalid(f"unknown command type {_shown(given_type)}")
     if kind not in commands:
         if kind in _ACTIONS:
             raise _Invalid(f"{kind} is an action, not a standing order")
-        if kind in _ORDERS:
-            raise _Invalid(f"{kind} is a standing order, not an action")
-        raise _Invalid(f"unknown command type {_shown(kind)}")
+        raise _Invalid(f"{kind} is a standing order, not an action")
     keys = commands[kind]
     for key in value:
         if key != "type" and key not in keys:
