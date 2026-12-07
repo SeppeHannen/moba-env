@@ -108,16 +108,16 @@ def test_out_of_range_bot_match_hash_argument_raises(kwargs: dict[str, int], nam
 @pytest.mark.parametrize(
     "make",
     [
-        lambda: Engine("1"),
-        lambda: Engine(1.0),
-        lambda: Engine(1, max_game_secs="60"),
-        lambda: Engine(1, bot_seats=5),
-        lambda: Engine(1, bot_seats=["0"]),
-        lambda: Engine(1, bot_seats="0"),
-        lambda: Engine(1, bot_decide_every_ticks=None),
-        lambda: Engine(1).advance("5"),
-        lambda: Engine(1).advance(2.0),
-        lambda: bot_match_hash("1"),
+        pytest.param(lambda: Engine("1"), id="seed-str"),
+        pytest.param(lambda: Engine(1.0), id="seed-float"),
+        pytest.param(lambda: Engine(1, max_game_secs="60"), id="max_game_secs-str"),
+        pytest.param(lambda: Engine(1, bot_seats=5), id="bot_seats-int"),
+        pytest.param(lambda: Engine(1, bot_seats=["0"]), id="bot_seats-of-str"),
+        pytest.param(lambda: Engine(1, bot_seats="0"), id="bot_seats-str"),
+        pytest.param(lambda: Engine(1, bot_decide_every_ticks=None), id="decide-every-none"),
+        pytest.param(lambda: Engine(1).advance("5"), id="ticks-str"),
+        pytest.param(lambda: Engine(1).advance(2.0), id="ticks-float"),
+        pytest.param(lambda: bot_match_hash("1"), id="bot_match_hash-seed-str"),
     ],
 )
 def test_wrong_type_raises_type_error(make: Callable[[], object]) -> None:
