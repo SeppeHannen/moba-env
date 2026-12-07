@@ -1,0 +1,858 @@
+"""The match runner: whole matches played by scripted models, stubs, bots, and a local
+OpenAI-compatible server."""
+
+import asyncio
+import json
+import re
+import threading
+import time
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+import pytest
+
+from moba_env import Engine
+from moba_env.catalog import Catalog
+from moba_env.llm.actions import MAX_CHAT_CHARS
+from moba_env.llm.adapter import Completion, Messages, OpenAICompatibleAdapter
+from moba_env.llm.config import MatchConfig, SeatConfig, parse_config
+from moba_env.llm.errors import ConfigError, PreflightError
+from moba_env.llm.runner import CallRecord, run_match
+
+LANES = {"top": "top", "jungle": "mid", "mid": "mid", "bot": "bot", "support": "bot"}
+ROLES = list(LANES)
+HISTORY = "your recent decisions and results, oldest first:"
+RESULT_KEYS = {
+    "winner",
+    "end_reason",
+    "duration_secs",
+    "seed",
+    "balance_version",
+    "map_version",
+    "config",
+    "teams",
+    "seats",
+}
+SEAT_KEYS = {
+    "seat",
+    "team",
+    "role",
+    "champion",
+    "label",
+    "kind",
+    "kills",
+    "deaths",
+    "assists",
+    "minion_kills",
+    "monster_kills",
+    "damage_to_champions",
+    "gold_earned",
+    "objectives",
+    "issued",
+    "rejected",
+    "decisions",
+    "invalid_decisions",
+    "invalid_decision_rate",
+    "timeouts",
+    "adapter_errors",
+    "rejects",
+    "chat_messages",
+    "prompt_tokens",
+    "completion_tokens",
+    "reasoning_tokens",
+    "cost_usd",
+    "latency_s_mean",
+    "latency_s_p95",
+}
+
+
+def push(lane: str) -> str:
+    return json.dumps({"standing_order": {"type": "push", "lane": lane}})
+
+
+def pushers(*, red: str = "stub", max_game_secs: int = 60) -> str:
+    """A TOML config whose stub seats push their lanes (the jungler mid, the support bot)."""
+    text = f"seed = 1\nmax_game_secs = {max_game_secs}\n"
+    for team, kind in (("blue", "stub"), ("red", red)):
+        text += f'[teams.{team}]\nkind = "{kind}"\n'
+        if kind == "stub":
+            text += f"response = '{push('mid')}'\n"
+            for role in ("top", "bot", "support"):
+                text += f"[teams.{team}.roles.{role}]\nresponse = '{push(LANES[role])}'\n"
+    return text
+
+
+def stubs(*, max_game_secs: int = 60, **fields: Any) -> MatchConfig:
+    """Ten stub seats that reply `{}`, for tests that pass their own adapters."""
+    seats = [SeatConfig(kind="stub", label="stub", response="{}") for _ in range(10)]
+    return MatchConfig(seed=1, max_game_secs=max_game_secs, seats=seats, **fields)
+
+
+def completion(text: str | None = "{}", **fields: Any) -> Completion:
+    values: dict[str, Any] = {
+        "text": text,
+        "reasoning": None,
+        "latency_s": 0.0,
+        "prompt_tokens": None,
+        "completion_tokens": None,
+        "reasoning_tokens": None,
+        "error": None,
+        "timed_out": False,
+        "attempts": 1,
+    }
+    return Completion(**{**values, **fields})
+
+
+class Scripted:
+    """A model that answers with `replies` in turn (the last repeats), each after the
+    delay of its call in `delays` (the last repeats); call `fail_on` raises. It keeps
+    every user message it is sent, and whether a call of it was cancelled."""
+
+    def __init__(
+        self,
+        *replies: str | Completion,
+        delays: tuple[float, ...] = (0.0,),
+        fail_on: int | None = None,
+    ) -> None:
+        self.replies = replies or ("{}",)
+        self.delays = delays
+        self.fail_on = fail_on
+        self.users: list[str] = []
+        self.cancelled = False
+        self.closed = False
+
+    async def complete(self, messages: Messages) -> Completion:
+        self.users.append(messages[-1]["content"])
+        n = len(self.users)
+        if n == self.fail_on:
+            raise RuntimeError("boom")
+        try:
+            await asyncio.sleep(self.delays[min(n, len(self.delays)) - 1])
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        reply = self.replies[min(n, len(self.replies)) - 1]
+        return reply if isinstance(reply, Completion) else completion(reply)
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def scripted(**seats: Scripted) -> dict[int, Scripted]:
+    """A `Scripted()` for every seat, but those given as `s<n>=...`."""
+    models = {n: Scripted() for n in range(10)}
+    models.update({int(name[1:]): model for name, model in seats.items()})
+    return models
+
+
+class Recording:
+    """A recorder that keeps all it is handed, and its calls in order in `log`."""
+
+    def __init__(self) -> None:
+        self.log: list[tuple[str, Any]] = []
+        self.engine: Engine | None = None
+        self.entries: list[dict[str, Any]] = []
+        self.event_list: list[dict[str, Any]] = []
+        self.snaps: list[dict[str, Any]] = []
+        self.calls: list[tuple[int, CallRecord]] = []
+        self.result: dict[str, Any] | None = None
+        self.aborted: tuple[str, dict[str, Any]] | None = None
+
+    def start(self, config: MatchConfig, catalog: Catalog, engine: Engine) -> None:
+        self.log.append(("start", None))
+        self.engine = engine
+
+    def commands(self, entries: list[dict[str, Any]]) -> None:
+        self.log.append(("commands", [e["tick"] for e in entries]))
+        self.entries += entries
+
+    def events(self, entries: list[dict[str, Any]]) -> None:
+        self.log.append(("events", [e["tick"] for e in entries]))
+        self.event_list += entries
+
+    def snapshot(self, snap: dict[str, Any]) -> None:
+        self.log.append(("snapshot", snap["tick"]))
+        self.snaps.append(snap)
+
+    def call(self, seat: int, record: CallRecord) -> None:
+        self.log.append(("call", seat))
+        self.calls.append((seat, record))
+
+    def finish(self, result: dict[str, Any]) -> None:
+        self.log.append(("finish", None))
+        self.result = result
+
+    def abort(self, reason: str, result: dict[str, Any]) -> None:
+        self.log.append(("abort", None))
+        self.aborted = (reason, result)
+
+    @property
+    def game(self) -> Engine:
+        assert self.engine is not None
+        return self.engine
+
+
+def play(config: MatchConfig, **kwargs: Any) -> tuple[dict[str, Any], Recording]:
+    recorder = Recording()
+    result = asyncio.run(run_match(config, recorder=recorder, **kwargs))
+    return result, recorder
+
+
+def history(user: str) -> list[str]:
+    """The history lines of a user message."""
+    lines = user.splitlines()
+    if HISTORY not in lines:
+        return []
+    start = lines.index(HISTORY) + 1
+    end = next(i for i in range(start, len(lines)) if not re.match(r"\d+:\d\d ", lines[i]))
+    return lines[start:end]
+
+
+def test_stub_match_runs_to_time_cap() -> None:
+    config = parse_config(pushers())
+    result, rec = play(config)
+    assert set(result) == RESULT_KEYS
+    assert (result["end_reason"], result["duration_secs"]) == ("time_cap", 60.0)
+    assert result["winner"] in ("blue", "red", None)
+    assert (result["seed"], result["config"]) == (1, config.source_text)
+    catalog = rec.game.catalog()
+    assert (result["balance_version"], result["map_version"]) == (
+        catalog["balance_version"],
+        catalog["map_version"],
+    )
+    blue, red = rec.game.team_stats()
+    assert result["teams"] == {"blue": blue, "red": red}
+    seats = result["seats"]
+    assert all(set(seat) == SEAT_KEYS for seat in seats)
+    assert [(s["seat"], s["team"], s["role"], s["champion"]) for s in seats] == [
+        (s["seat"], s["team"], s["role"], s["champion"]) for s in catalog["seats"]
+    ]
+    assert [(s["kind"], s["label"]) for s in seats] == [("stub", "stub")] * 10
+    assert [s["decisions"] for s in seats] == [15] * 10
+    assert [(s["invalid_decisions"], s["invalid_decision_rate"]) for s in seats] == [(0, 0.0)] * 10
+    assert all(s[key] is None for s in seats for key in ("prompt_tokens", "cost_usd"))
+    assert {(type(s["latency_s_mean"]), type(s["latency_s_p95"])) for s in seats} == {
+        (float, float)
+    }
+    for seat, stats in zip(seats, rec.game.seat_stats(), strict=True):
+        assert stats.items() <= seat.items()
+    assert [seat for seat, _ in rec.calls] == list(range(10)) * 15
+    assert [record.tick for _, record in rec.calls[::10]] == list(range(0, 1200, 80))
+    assert rec.result == result
+    json.dumps(result)
+
+
+def test_all_bot_match_is_the_engine_match() -> None:
+    """Rounds without a model call, the drains, and the snapshots change nothing: ten bot
+    seats play the match the engine's bots play alone."""
+    bots = 'seed = 2\nmax_game_secs = 300\n[teams.blue]\nkind = "bot"\n[teams.red]\nkind = "bot"'
+    result, rec = play(parse_config(bots))
+    engine = Engine(2, max_game_secs=300, bot_seats=range(10))
+    while engine.outcome is None:
+        engine.advance(1000)
+    assert result["end_reason"] == "time_cap" and rec.calls == []
+    assert rec.snaps[-1]["hash"] == engine.state_hash()
+    assert rec.entries == engine.drain_command_log()
+
+
+def test_chat_reaches_teammates_next_round_only() -> None:
+    models = scripted(s0=Scripted('{"chat": "gank top at 0:30"}', "{}"))
+    result, _ = play(stubs(max_game_secs=12), adapters=models)
+    line = 'seat 0 blue top gravel: "gank top at 0:30"'
+    for n in range(1, 5):
+        assert [line in user.splitlines() for user in models[n].users] == [False, True, False]
+    for n in range(5, 10):
+        assert not any("gank top" in user for user in models[n].users)
+    assert not any("team chat" in user for user in models[0].users)
+    assert [s["chat_messages"] for s in result["seats"]] == [1] + [0] * 9
+
+
+def test_chat_off_team_delivers_nothing() -> None:
+    models = {n: Scripted(f'{{"chat": "from seat {n}"}}') for n in range(10)}
+    result, rec = play(stubs(max_game_secs=12, chat={"blue": False, "red": True}), adapters=models)
+    for n in range(5):
+        others = [f"from seat {m}" for m in range(10) if m != n]
+        assert not any(o in user or "team chat" in user for o in others for user in models[n].users)
+    for n in range(5, 10):
+        mates = [f'"from seat {m}"' for m in range(5, 10) if m != n]
+        assert all(mate in models[n].users[1] for mate in mates)
+        assert not any(f"from seat {m}" in models[n].users[1] for m in range(5))
+    assert [s["chat_messages"] for s in result["seats"]] == [0] * 5 + [3] * 5
+    systems = {seat: record.system_prompt for seat, record in rec.calls}
+    assert all("Team chat is off for this match" in systems[n] for n in range(5))
+    assert not any("Team chat is off" in systems[n] for n in range(5, 10))
+
+
+def test_invalid_output_keeps_order_and_counts() -> None:
+    cut = '{"standing_order": {"type": "hold"}, "actions": [{"type": "rec'
+    models = scripted(s0=Scripted(push("top"), "I will keep pushing top.", cut))
+    result, rec = play(stubs(), adapters=models)
+    seat = result["seats"][0]
+    assert (seat["decisions"], seat["invalid_decisions"]) == (15, 14)
+    assert seat["invalid_decision_rate"] == 14 / 15
+    assert rec.game.observe(0)["me"]["order"] == {"type": "push", "lane": "top"}
+    issued = [e["command"] for e in rec.entries if e["seat"] == 0 and e["source"] == "agent"]
+    assert issued == [{"type": "push", "lane": "top"}]
+    assert history(models[0].users[2])[-1] == "0:04 invalid: no JSON object found"
+    assert history(models[0].users[3])[-1] == "0:08 invalid: reply cut off inside a JSON object"
+    records = [record for n, record in rec.calls if n == 0]
+    assert records[1].decision is not None and not records[1].decision.valid
+    assert records[1].issued == []
+
+
+def test_a_decision_without_an_order_keeps_the_current_one() -> None:
+    potion = '{"actions": [{"type": "use_potion"}]}'
+    models = scripted(s0=Scripted(push("top"), potion, '{"standing_order": null}'))
+    _, rec = play(stubs(max_game_secs=12), adapters=models)
+    issued = [e["command"] for e in rec.entries if e["seat"] == 0 and e["source"] == "agent"]
+    assert issued == [{"type": "push", "lane": "top"}, {"type": "use_potion"}]
+    assert rec.game.observe(0)["me"]["order"] == {"type": "push", "lane": "top"}
+
+
+def test_timeouts_counted() -> None:
+    timeout = completion(None, error="timed out after 120 s", timed_out=True, latency_s=120.0)
+    models = scripted(s3=Scripted(push("bot"), timeout))
+    result, rec = play(stubs(), adapters=models)
+    seat = result["seats"][3]
+    assert (seat["decisions"], seat["timeouts"]) == (15, 14)
+    assert (seat["invalid_decisions"], seat["adapter_errors"], seat["rejects"]) == (0, 0, 0)
+    assert seat["latency_s_mean"] == pytest.approx(120.0 * 14 / 15)
+    assert seat["latency_s_p95"] == 120.0
+    assert history(models[3].users[2])[-1] == "0:04 no reply: the call timed out"
+    assert rec.game.observe(3)["me"]["order"] == {"type": "push", "lane": "bot"}
+    # The harness still spends the skill points of a seat whose call timed out.
+    assert rec.game.observe(3)["me"]["skill_points"] == 0
+    records = [record for n, record in rec.calls if n == 3]
+    assert all(r.decision is None and r.issued == [] for r in records[1:])
+    assert records[1].completion is not None and records[1].completion.timed_out
+
+
+def test_adapter_errors_counted_and_not_shown() -> None:
+    failed = completion(None, error="HTTP 500: upstream exploded", attempts=5)
+    models = scripted(s4=Scripted(failed))
+    result, _ = play(stubs(max_game_secs=12), adapters=models)
+    seat = result["seats"][4]
+    assert (seat["decisions"], seat["adapter_errors"], seat["timeouts"]) == (3, 3, 0)
+    assert history(models[4].users[1]) == ["0:00 no reply: the call failed"]
+    assert not any("upstream" in user or "HTTP" in user for user in models[4].users)
+
+
+def test_element_errors_fed_back_next_turn() -> None:
+    reply = {
+        "standing_order": {"type": "move_to", "point": "Nowhere Land"},
+        "actions": [
+            {"type": "level_up", "ability": "r"},
+            {"type": "buy", "item": "sword"},
+            {"type": "buy", "item": "Boots"},
+        ],
+    }
+    models = scripted(s0=Scripted(json.dumps(reply), "{}"))
+    result, _ = play(stubs(max_game_secs=8), adapters=models)
+    assert history(models[0].users[1]) == [
+        (
+            '0:00 {"actions": [{"type": "level_up", "ability": "R"},'
+            ' {"type": "buy", "item": "boots"}]}'
+            " -> level_up R: rejected, cannot_level_yet; buy boots: accepted;"
+            ' standing_order: unknown landmark "Nowhere Land"; actions[1]: unknown item "sword"'
+        )
+    ]
+    assert result["seats"][0]["rejects"] == 1
+
+
+def test_results_name_each_command_by_its_values() -> None:
+    reply = {
+        "standing_order": {"type": "move_to", "point": "map center"},
+        "actions": [
+            {"type": "place_ward", "point": [600.5, 1100]},
+            {"type": "cast", "ability": "q", "unit": "#12"},
+        ],
+    }
+    models = scripted(s0=Scripted(json.dumps(reply), "{}"))
+    play(stubs(max_game_secs=8), adapters=models)
+    (line,) = history(models[0].users[1])
+    shown, results = line.split(" -> ")
+    assert shown == (
+        '0:00 {"standing_order": {"type": "move_to", "point": [6000, 6000]}, "actions":'
+        ' [{"type": "place_ward", "point": [600.5, 1100], "kind": "stealth"},'
+        ' {"type": "cast", "ability": "Q", "unit": 12}]}'
+    )
+    assert results.split("; ")[0] == "move_to 6000 6000: accepted"
+    assert results.split("; ")[1].startswith("place_ward 600.5 1100 stealth: ")
+    assert results.split("; ")[2].startswith("cast Q 12: rejected, ")
+
+
+def test_history_holds_the_last_decisions_with_their_results() -> None:
+    farm = '{"standing_order": {"type": "farm", "lane": "top"}}'
+    models = scripted(s0=Scripted(push("top"), farm, "no json", "{}"))
+    play(stubs(max_game_secs=20, history_decisions=2), adapters=models)
+    pushed = '0:00 {"standing_order": {"type": "push", "lane": "top"}} -> push top: accepted'
+    farmed = '0:04 {"standing_order": {"type": "farm", "lane": "top"}} -> farm top: accepted'
+    invalid = "0:08 invalid: no JSON object found"
+    assert [history(user) for user in models[0].users] == [
+        [],
+        [pushed],
+        [pushed, farmed],
+        [farmed, invalid],
+        [invalid, "0:12 {}"],
+    ]
+    # Each decision shows once, its results on its own line.
+    assert all(user.count("farm top: accepted") <= 1 for user in models[0].users)
+
+
+def test_notes_persist_until_rewritten() -> None:
+    replies = [
+        '{"notes": "plan A"}',
+        "{}",
+        '{"notes": "plan B"}',
+        "nonsense",
+        '{"notes": ""}',
+        "{}",
+    ]
+    models = scripted(s0=Scripted(*replies))
+    play(stubs(max_game_secs=24), adapters=models)
+    notes = [
+        next((line for line in user.splitlines() if line.startswith("your notes:")), None)
+        for user in models[0].users
+    ]
+    assert notes == [None, *["your notes: plan A"] * 2, *["your notes: plan B"] * 2, None]
+
+
+def test_a_cut_chat_is_reported_to_its_sender() -> None:
+    long = json.dumps({"chat": "x" * (MAX_CHAT_CHARS + 50)})
+    models = scripted(s1=Scripted(long, "{}"), s6=Scripted(long, "{}"))
+    play(stubs(max_game_secs=8, chat={"blue": True, "red": False}), adapters=models)
+    kept = "x" * MAX_CHAT_CHARS
+    assert history(models[1].users[1]) == [
+        f'0:00 {{"chat": "{kept}"}} -> chat: cut to {MAX_CHAT_CHARS} characters'
+    ]
+    assert f'seat 1 blue jungle thorn: "{kept}"' in models[0].users[1].splitlines()
+    # With chat off nothing is sent, so nothing was cut.
+    assert history(models[6].users[1]) == [f'0:00 {{"chat": "{kept}"}}']
+
+
+def ranks_by_order(order: list[str], level: int) -> list[int]:
+    return [order[:level].count(slot) for slot in "QWER"]
+
+
+@pytest.mark.parametrize("auto_level", [True, False])
+def test_auto_level_spends_points(auto_level: bool) -> None:
+    """Points a model leaves unspent go by its champion's level order, through the
+    command log only: the model is not told, and they count in no reject."""
+    config = parse_config(pushers(max_game_secs=240))
+    config.auto_level = auto_level
+    result, rec = play(config)
+    catalog = Catalog(rec.game.catalog())
+    levels = []
+    for seat in range(10):
+        me = rec.game.observe(seat)["me"]
+        levels.append(me["level"])
+        order = catalog.champion(catalog.seat(seat)["champion"])["level_order"]
+        if auto_level:
+            assert me["skill_points"] == 0
+            assert me["ranks"] == ranks_by_order(order, me["level"])
+        else:
+            assert (me["skill_points"], me["ranks"]) == (me["level"], [0, 0, 0, 0])
+    assert max(levels) >= 3
+    spent = [e for e in rec.entries if e["source"] == "auto_level"]
+    assert len(spent) == (sum(levels) if auto_level else 0)
+    assert all(e["result"] is None and e["command"]["type"] == "level_up" for e in spent)
+    assert all(seat["rejects"] == 0 for seat in result["seats"])
+    assert not any("level_up" in record.user_message for _, record in rec.calls)
+    issued = [entry["command"]["type"] for _, record in rec.calls for entry in record.issued]
+    assert set(issued) == {"push"}
+
+
+def test_auto_level_takes_what_the_model_left() -> None:
+    """A model that ranks W first leaves the level order's first entry, Q, for the next
+    point."""
+    level_w = '{"actions": [{"type": "level_up", "ability": "W"}]}'
+    models = scripted(s0=Scripted(level_w, push("top")))
+    _, rec = play(parse_config(pushers(max_game_secs=240)), adapters=models)
+    me = rec.game.observe(0)["me"]
+    assert me["skill_points"] == 0 and sum(me["ranks"]) == me["level"] >= 2
+    spent = [
+        e["command"]["ability"]
+        for e in rec.entries
+        if (e["seat"], e["source"]) == (0, "auto_level")
+    ]
+    assert spent[:1] == ["Q"] and len(spent) == me["level"] - 1
+
+
+def test_bot_and_llm_seats_mix(provider: "Provider", monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MOBA_TEST_KEY", "sk-test")
+    usage = {
+        "prompt_tokens": 1000,
+        "completion_tokens": 100,
+        "completion_tokens_details": {"reasoning_tokens": 40},
+    }
+    provider.reply = lambda body: (200, {**answer(push("mid")), "usage": usage}, 0.0)
+    config = parse_config(f"""
+        seed = 3
+        max_game_secs = 8
+        [teams.blue]
+        kind = "llm"
+        base_url = "{provider.base_url}"
+        model = "push-model"
+        api_key_env = "MOBA_TEST_KEY"
+        temperature = 0.5
+        max_tokens = 300
+        extra = {{ seed = 1 }}
+        input_price_per_mtok = 2.0
+        output_price_per_mtok = 8.0
+        [teams.blue.roles.support]
+        kind = "bot"
+        [teams.red]
+        kind = "bot"
+    """)
+    result, rec = play(config)
+    probe, *calls = provider.requests
+    assert probe["body"] == {
+        "model": "push-model",
+        "messages": [{"role": "user", "content": "Reply with OK."}],
+        "max_tokens": 16,
+    }
+    assert len(calls) == 8
+    assert {request["auth"] for request in provider.requests} == {"Bearer sk-test"}
+    assert all(
+        (c["body"]["temperature"], c["body"]["max_tokens"], c["body"]["seed"]) == (0.5, 300, 1)
+        for c in calls
+    )
+    called = sorted(int(c["body"]["messages"][0]["content"].split()[3]) for c in calls)
+    assert called == [0, 0, 1, 1, 2, 2, 3, 3]
+    seats = result["seats"]
+    assert [(s["kind"], s["label"]) for s in seats] == [("llm", "push-model")] * 4 + [
+        ("bot", "bot")
+    ] * 6
+    for seat in seats[:4]:
+        assert seat["decisions"] == 2
+        assert (seat["prompt_tokens"], seat["completion_tokens"], seat["reasoning_tokens"]) == (
+            2000,
+            200,
+            80,
+        )
+        assert seat["cost_usd"] == pytest.approx((2000 * 2.0 + 200 * 8.0) / 1e6)
+    for seat in seats[4:]:
+        assert seat["decisions"] == 0 and seat["issued"] > 0
+        assert all(seat[k] is None for k in ("invalid_decision_rate", "cost_usd", "latency_s_p95"))
+    sources = {(e["seat"] >= 4, e["source"]) for e in rec.entries}
+    assert sources == {(False, "agent"), (False, "auto_level"), (True, "bot")}
+
+
+def test_llm_timeouts_counted_end_to_end(
+    provider: "Provider", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server slower than `timeout_s` times every call out; the match goes on."""
+    provider.reply = lambda body: (200, answer("{}"), 0.0 if body["max_tokens"] == 16 else 2.0)
+    config = parse_config(f"""
+        seed = 3
+        max_game_secs = 8
+        [teams.blue]
+        kind = "llm"
+        base_url = "{provider.base_url}"
+        model = "slow"
+        max_tokens = 300
+        timeout_s = 0.2
+        retries = 0
+        [teams.red]
+        kind = "bot"
+    """)
+    started = time.perf_counter()
+    result, _ = play(config)
+    assert time.perf_counter() - started < 1.5
+    assert [s["timeouts"] for s in result["seats"]] == [2] * 5 + [0] * 5
+    assert all(s["latency_s_mean"] == pytest.approx(0.2, abs=0.1) for s in result["seats"][:5])
+
+
+def test_adapters_called_concurrently() -> None:
+    models = {n: Scripted(delays=(0.2,)) for n in range(10)}
+    started = time.perf_counter()
+    result, _ = play(stubs(max_game_secs=4), adapters=models)
+    assert time.perf_counter() - started < 1.0
+    assert [s["decisions"] for s in result["seats"]] == [1] * 10
+
+
+def llm_config(
+    provider: "Provider", *, model: str = "m", key: str = "MOBA_TEST_KEY"
+) -> MatchConfig:
+    return parse_config(f"""
+        seed = 1
+        max_game_secs = 8
+        [teams.blue]
+        kind = "llm"
+        base_url = "{provider.base_url}"
+        model = "{model}"
+        api_key_env = "{key}"
+        retries = 0
+        [teams.red]
+        kind = "bot"
+    """)
+
+
+def test_preflight_failure_aborts_before_start(
+    provider: "Provider", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = Recording()
+    monkeypatch.delenv("MOBA_TEST_UNSET_KEY", raising=False)
+    config = llm_config(provider, key="MOBA_TEST_UNSET_KEY")
+    with pytest.raises(PreflightError) as raised:
+        asyncio.run(run_match(config, recorder=rec))
+    assert str(raised.value) == (
+        'seats 0, 1, 2, 3, 4: api key env var "MOBA_TEST_UNSET_KEY" is not set'
+    )
+    assert provider.requests == []
+    # A wrong model id: the endpoint answers 404 to the one request.
+    monkeypatch.setenv("MOBA_TEST_KEY", "sk-test")
+    provider.reply = lambda body: (404, {"error": f"no model {body['model']}"}, 0.0)
+    with pytest.raises(PreflightError) as raised:
+        asyncio.run(run_match(llm_config(provider, model="no-such-model"), recorder=rec))
+    assert str(raised.value).startswith(
+        f"preflight failed: seats 0, 1, 2, 3, 4 (no-such-model at {provider.base_url}): HTTP 404"
+    )
+    assert "sk-test" not in str(raised.value)
+    assert len(provider.requests) == 1
+    assert rec.log == []
+
+
+def test_preflight_skips_seats_with_given_adapters(
+    provider: "Provider", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("MOBA_TEST_UNSET_KEY", raising=False)
+    config = llm_config(provider, key="MOBA_TEST_UNSET_KEY")
+    result, _ = play(config, adapters={n: Scripted() for n in range(5)})
+    assert provider.requests == [] and result["end_reason"] == "time_cap"
+    # Without preflight, the missing key is still found before the match starts.
+    rec = Recording()
+    with pytest.raises(ConfigError, match=r'^seat 0: api key env var "MOBA_TEST_UNSET_KEY"'):
+        asyncio.run(run_match(config, recorder=rec, preflight=False))
+    assert rec.log == []
+
+
+def test_stub_match_is_deterministic() -> None:
+    """Two runs of one config end alike, whatever order the calls finish in."""
+    config = parse_config(pushers())
+    chat = '{"chat": "on my way", "actions": [{"type": "buy", "item": "boots"}]}'
+    runs = []
+    for delays in ([0.002 * n for n in range(10)], [0.002 * (9 - n) for n in range(10)]):
+        models = {
+            n: Scripted(chat, push(LANES[ROLES[n % 5]]), delays=(delays[n],)) for n in range(10)
+        }
+        result, rec = play(config, adapters=models)
+        assert rec.snaps[-1]["hash"] == rec.game.state_hash()
+        runs.append((rec.snaps[-1]["hash"], [r.user_message for _, r in rec.calls], rec.entries))
+        runs[-1] += (result,)
+    assert runs[0] == runs[1]
+
+
+def test_recorder_gets_every_step_in_order() -> None:
+    _, rec = play(parse_config(pushers()))
+    names = [name for name, _ in rec.log]
+    assert names[:2] == ["start", "snapshot"] and names[2:12] == ["call"] * 10
+    assert names[-1] == "finish" and "abort" not in names
+    assert [snap["tick"] for snap in rec.snaps] == list(range(0, 1201, 10))
+    # Each step's commands were issued since the snapshot before them.
+    last = 0
+    for name, detail in rec.log:
+        if name == "snapshot":
+            last = detail
+        elif name in ("commands", "events"):
+            assert all(last <= tick < last + 10 for tick in detail)
+    assert len(rec.entries) == sum(stats["issued"] for stats in rec.game.seat_stats())
+    assert rec.game.drain_command_log() == []
+    assert rec.event_list == rec.game.events(0)
+    assert rec.event_list[-1]["event"]["type"] == "game_over"
+    assert rec.snaps[-1]["hash"] == rec.game.state_hash()
+
+
+def test_built_adapters_are_closed_and_given_ones_are_not(
+    provider: "Provider", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: list[OpenAICompatibleAdapter] = []
+    aclose = OpenAICompatibleAdapter.aclose
+
+    async def closing(self: OpenAICompatibleAdapter) -> None:
+        closed.append(self)
+        await aclose(self)
+
+    monkeypatch.setattr(OpenAICompatibleAdapter, "aclose", closing)
+    config = parse_config(f"""
+        seed = 1
+        max_game_secs = 8
+        [teams.blue]
+        kind = "llm"
+        base_url = "{provider.base_url}"
+        model = "m"
+        [teams.blue.roles.support]
+        max_tokens = 50
+        [teams.red]
+        kind = "stub"
+        response = "{{}}"
+    """)
+    given = Scripted()
+    play(config, adapters={5: given}, preflight=False)
+    # Seats 0 to 3 share one adapter; seat 4 has its own.
+    assert len(closed) == 2 and len(set(map(id, closed))) == 2
+    assert not given.closed
+    with pytest.raises(RuntimeError, match="boom"):
+        play(config, adapters={5: Scripted(fail_on=2)}, preflight=False)
+    assert len(closed) == 4
+
+
+def test_exception_mid_round_aborts_and_goes_on() -> None:
+    models = scripted(s2=Scripted(fail_on=3), s7=Scripted(delays=(0.0, 0.0, 3600.0)))
+    rec = Recording()
+    with pytest.raises(RuntimeError, match="boom"):
+        asyncio.run(run_match(stubs(), recorder=rec, adapters=models))
+    assert rec.aborted is not None
+    reason, result = rec.aborted
+    assert reason == "RuntimeError: boom"
+    assert (result["end_reason"], result["winner"], result["duration_secs"]) == (
+        "aborted",
+        None,
+        8.0,
+    )
+    assert set(result) == RESULT_KEYS and all(set(s) == SEAT_KEYS for s in result["seats"])
+    assert [s["decisions"] for s in result["seats"]] == [2] * 10
+    assert models[7].cancelled
+    assert ("finish", None) not in rec.log
+
+
+def test_cancellation_aborts() -> None:
+    models = {n: Scripted(delays=(0.0, 3600.0)) for n in range(10)}
+    rec = Recording()
+
+    async def go() -> None:
+        task = asyncio.create_task(run_match(stubs(), recorder=rec, adapters=models))
+        while len(models[9].users) < 2:
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert rec.aborted is not None and rec.aborted[0] == "CancelledError"
+    assert rec.aborted[1]["end_reason"] == "aborted"
+    assert all(model.cancelled for model in models.values())
+
+
+class Raising(Recording):
+    """A recording whose method `where` raises `error` at its first call from tick `at`."""
+
+    def __init__(self, where: str, error: BaseException, at: int = 40) -> None:
+        super().__init__()
+        self.where = where
+        self.error = error
+        self.at = at
+
+    def _maybe(self, name: str, tick: int) -> None:
+        if name == self.where and tick >= self.at:
+            self.where = ""
+            raise self.error
+
+    def start(self, config: MatchConfig, catalog: Catalog, engine: Engine) -> None:
+        super().start(config, catalog, engine)
+        self._maybe("start", self.at)
+
+    def commands(self, entries: list[dict[str, Any]]) -> None:
+        super().commands(entries)
+        self._maybe("commands", self.game.tick)
+
+    def snapshot(self, snap: dict[str, Any]) -> None:
+        super().snapshot(snap)
+        self._maybe("snapshot", snap["tick"])
+
+    def call(self, seat: int, record: CallRecord) -> None:
+        super().call(seat, record)
+        self._maybe("call", record.tick)
+
+
+@pytest.mark.parametrize("where", ["start", "commands", "snapshot", "call"])
+@pytest.mark.parametrize("error", [RuntimeError("disk full"), KeyboardInterrupt()])
+def test_any_failure_after_start_aborts(where: str, error: BaseException) -> None:
+    """Mid-advance (`commands`, `snapshot`) or mid-issue (`call`), the recorder gets an
+    aborted result and the exception goes on."""
+    rec = Raising(where, error)
+    with pytest.raises(type(error)):
+        asyncio.run(run_match(parse_config(pushers()), recorder=rec))
+    assert rec.aborted is not None
+    reason, result = rec.aborted
+    assert reason == (
+        "RuntimeError: disk full" if isinstance(error, RuntimeError) else "KeyboardInterrupt"
+    )
+    assert result["end_reason"] == "aborted" and result["winner"] is None
+    assert [name for name, _ in rec.log].count("abort") == 1
+
+
+def test_a_failure_after_the_game_ends_still_aborts() -> None:
+    """The last snapshot comes after the game is over; a failure there aborts the match
+    all the same, without its outcome."""
+    rec = Raising("snapshot", RuntimeError("disk full"), at=1200)
+    with pytest.raises(RuntimeError):
+        asyncio.run(run_match(parse_config(pushers()), recorder=rec))
+    assert rec.game.outcome is not None
+    assert rec.aborted is not None
+    assert (rec.aborted[1]["end_reason"], rec.aborted[1]["winner"]) == ("aborted", None)
+
+
+def test_an_adapter_for_a_bot_seat_is_a_config_error() -> None:
+    config = parse_config(pushers(red="bot"))
+    with pytest.raises(ConfigError, match="^adapters: seat 5 is not one a model plays"):
+        asyncio.run(run_match(config, adapters={5: Scripted()}))
+
+
+def answer(content: str) -> dict[str, Any]:
+    return {"choices": [{"message": {"role": "assistant", "content": content}}]}
+
+
+class Provider:
+    """A local OpenAI-compatible server. `reply(body)` gives each request's status, JSON
+    body, and delay in seconds; `requests` keeps each request's path, Authorization
+    header, and body."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+        self.reply: Callable[[dict[str, Any]], tuple[int, dict[str, Any], float]] = lambda _: (
+            200,
+            answer("{}"),
+            0.0,
+        )
+        provider = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                auth = self.headers.get("Authorization")
+                provider.requests.append({"path": self.path, "auth": auth, "body": body})
+                status, payload, delay = provider.reply(body)
+                time.sleep(delay)
+                data = json.dumps(payload).encode()
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except OSError:
+                    pass  # The client gave up first.
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.base_url = f"http://127.0.0.1:{self.server.server_port}/v1"
+        serve = threading.Thread(
+            target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        )
+        serve.start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def provider() -> Iterator[Provider]:
+    server = Provider()
+    yield server
+    server.close()
