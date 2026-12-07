@@ -24,9 +24,9 @@ MAX_NOTES_CHARS = 2000
 class Decision:
     """A model's reply, read.
 
-    `valid` is `False` only when there is no reply, no JSON object in it, or it is cut
-    off inside one; `failure` then says which and nothing else is set, so the previous
-    standing order stays.
+    `valid` is `False` only when there is no reply, no JSON object in it, it is cut off
+    inside one, or the last object is not a decision; `failure` then says which and
+    nothing else is set, so the previous standing order stays.
     A valid decision carries only commands in the strict form `Engine.issue` takes,
     none of which makes it raise: each order or action that could not be read is
     dropped, with a line in `errors` for the model's next turn. `standing_order` is
@@ -61,14 +61,15 @@ class _Context:
 _Resolve = Callable[[_Context, str, Any], Any]
 
 
-def _shown(value: object) -> str:
-    """`value` as a message shows it: as JSON, cut to 40 characters, or by its kind."""
+def _shown(value: object, limit: int = 40) -> str:
+    """`value` as a message shows it: as JSON, a string cut to `limit` characters, or by
+    its kind."""
     if isinstance(value, list):
         return "an array"
     if isinstance(value, dict):
         return "an object"
-    if isinstance(value, str) and len(value) > 40:
-        return json.dumps(value[:40], ensure_ascii=False) + "..."
+    if isinstance(value, str) and len(value) > limit:
+        return json.dumps(value[:limit], ensure_ascii=False) + "..."
     return json.dumps(value, ensure_ascii=False)
 
 
@@ -415,15 +416,25 @@ def extract_last_json_object(text: str) -> dict[str, Any] | None:
     return _scan(text)[0]
 
 
+# The decision's keys, by their names in any case and spacing.
+_DECISION_KEYS = {
+    normalize_name(key): key for key in ("standing_order", "actions", "chat", "notes")
+}
+
+
 def parse_decision(text: str | None, seat: int, catalog: Catalog) -> Decision:
     """`seat`'s reply `text` (`None` for no reply) read as `ACTION_FORMAT` describes.
 
-    The decision is the last JSON object in the text (`extract_last_json_object`); its
-    keys other than `standing_order`, `actions`, `chat`, and `notes` are ignored, and a
-    key (there or inside a command) whose value is `null` counts as absent. Names are
-    read in any case and spacing (`catalog.normalize_name`): landmarks, camps, items,
-    and roles through `catalog`, and command types, lanes, objectives, and ward and
-    ping kinds to their exact wire values.
+    The decision is the last JSON object in the text (`extract_last_json_object`). Names
+    are read in any case and spacing (`catalog.normalize_name`): the decision keys
+    `standing_order`, `actions`, `chat`, and `notes`; landmarks, camps, items, and roles
+    through `catalog`; and command types, lanes, objectives, and ward and ping kinds to
+    their exact wire values. Other keys beside a decision key are ignored, and a key
+    (there or inside a command) whose value is `null` counts as absent.
+
+    An object other than `{}` with no decision key is invalid: it is usually the inner
+    object the scan found inside a broken outer one (a trailing comma, a comment, or
+    single quotes), and the failure names its keys.
 
     A reply cut off inside a JSON object is invalid, so the model learns it was cut: it
     ends inside an object still open, and the last complete object, if there is one, is
@@ -438,13 +449,23 @@ def parse_decision(text: str | None, seat: int, catalog: Catalog) -> Decision:
         return _invalid("reply cut off inside a JSON object")
     if found is None:
         return _invalid("no JSON object found")
+    decision: dict[str, Any] = {}
+    for key, value in found.items():
+        if (name := _DECISION_KEYS.get(normalize_name(key))) is not None:
+            decision[name] = value
+    if found and not decision:
+        keys = [_shown(key, limit=20) for key in list(found)[:3]] + ["..."] * (len(found) > 3)
+        return _invalid(
+            f"the last JSON object is not a decision (it has {', '.join(keys)});"
+            " check for trailing commas or comments"
+        )
     ctx = _Context(seat, catalog)
     errors: list[str] = []
     standing_order = None
-    if found.get("standing_order") is not None:
-        standing_order = _read(ctx, found["standing_order"], "standing_order", _ORDERS, errors)
+    if decision.get("standing_order") is not None:
+        standing_order = _read(ctx, decision["standing_order"], "standing_order", _ORDERS, errors)
     actions = []
-    given = found.get("actions")
+    given = decision.get("actions")
     if given is not None and not isinstance(given, list):
         errors.append(f"actions: must be an array, got {_shown(given)}")
     elif given is not None:
@@ -454,8 +475,8 @@ def parse_decision(text: str | None, seat: int, catalog: Catalog) -> Decision:
                 errors.append(f"{where}: dropped, at most {MAX_ACTIONS} actions are taken")
             elif (command := _read(ctx, value, where, _ACTIONS, errors)) is not None:
                 actions.append(command)
-    chat = _text(found, "chat", errors)
-    notes = _text(found, "notes", errors)
+    chat = _text(decision, "chat", errors)
+    notes = _text(decision, "notes", errors)
     return Decision(
         valid=True,
         failure=None,
@@ -472,8 +493,8 @@ def _invalid(failure: str) -> Decision:
     return Decision(False, failure, None, [], None, False, None, [])
 
 
-def _text(found: dict[str, Any], key: str, errors: list[str]) -> str | None:
-    value = found.get(key)
+def _text(decision: dict[str, Any], key: str, errors: list[str]) -> str | None:
+    value = decision.get(key)
     if value is None or isinstance(value, str):
         return value
     errors.append(f"{key}: must be a string, got {_shown(value)}")

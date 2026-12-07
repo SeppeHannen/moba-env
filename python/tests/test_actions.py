@@ -344,7 +344,7 @@ def test_top_level_array_is_invalid_decision(catalog: Catalog) -> None:
     assert wrapped.valid and wrapped.standing_order == {"type": "hold"}
 
 
-def test_object_without_decision_keys_is_an_empty_valid_decision(catalog: Catalog) -> None:
+def test_empty_object_or_null_keys_is_an_empty_valid_decision(catalog: Catalog) -> None:
     for text in ["{}", '{"thoughts": "none", "standing_order": null, "chat": null}']:
         decision = parse(catalog, text)
         assert decision == Decision(
@@ -357,6 +357,67 @@ def test_object_without_decision_keys_is_an_empty_valid_decision(catalog: Catalo
             notes=None,
             errors=[],
         )
+
+
+def not_a_decision(*keys: str) -> str:
+    return (
+        f"the last JSON object is not a decision (it has {', '.join(keys)});"
+        " check for trailing commas or comments"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "failure"),
+    [
+        # A trailing comma breaks the outer object, so the scan finds the inner ones.
+        (
+            '{"standing_order": {"type": "hold"}, "actions": [{"type": "buy", "item": "boots"}],}',
+            not_a_decision('"type"', '"item"'),
+        ),
+        (
+            '{\n  // farm top\n  "standing_order": {"type": "farm", "lane": "top"}\n}',
+            not_a_decision('"type"', '"lane"'),
+        ),
+        ('{\'standing_order\': {"type": "hold"}}', not_a_decision('"type"')),
+        ('{"standingOrder": {"type": "hold"}}', not_a_decision('"standingOrder"')),
+        (
+            '{"decision": {"standing_order": {"type": "hold"}}}',
+            not_a_decision('"decision"'),
+        ),
+        (
+            'Summary of my plan: {"confidence": 0.8, "plan": "farm"}',
+            not_a_decision('"confidence"', '"plan"'),
+        ),
+        (
+            '{"' + "k" * 30 + '": 1, "b": 2, "c": 3, "d": 4}',
+            not_a_decision('"' + "k" * 20 + '"...', '"b"', '"c"', "..."),
+        ),
+    ],
+    ids=["trailing_comma", "comment", "single_quotes", "camel_case", "wrapped", "summary", "many"],
+)
+def test_last_object_that_is_not_a_decision_is_invalid(
+    catalog: Catalog, text: str, failure: str
+) -> None:
+    assert_invalid(parse(catalog, text), failure)
+
+
+def test_decision_keys_read_in_any_case_and_spacing(catalog: Catalog) -> None:
+    decision = parse(
+        catalog,
+        {
+            "Standing Order": {"type": "hold"},
+            "Actions": [{"type": "recall"}],
+            " CHAT": "omw",
+            "notes ": "n",
+            "plan": "ignored beside decision keys",
+        },
+    )
+    assert decision.valid and decision.errors == []
+    assert decision.standing_order == {"type": "hold"}
+    assert decision.actions == [{"type": "recall"}]
+    assert (decision.chat, decision.notes) == ("omw", "n")
+    for key in ["standing-order", "STANDING_ORDER", "standing  order"]:
+        assert parse(catalog, {key: {"type": "retreat"}}).standing_order == {"type": "retreat"}
 
 
 def test_landmark_names_resolve_case_insensitively(catalog: Catalog) -> None:
