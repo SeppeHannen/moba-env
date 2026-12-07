@@ -4,6 +4,8 @@ Golden files in `golden/` hold the exact text; `UPDATE_GOLDEN=1` rewrites them, 
 rewrite is reviewed by reading it.
 """
 
+import difflib
+import inspect
 import os
 import re
 from pathlib import Path
@@ -13,6 +15,9 @@ import pytest
 
 from moba_env import Engine
 from moba_env.catalog import Catalog
+from moba_env.llm import prompt
+from moba_env.llm.actions import ACTION_FORMAT
+from moba_env.llm.prompt import system_prompt
 from moba_env.llm.render import render_observation
 
 GOLDEN = Path(__file__).parent / "golden"
@@ -132,3 +137,117 @@ def test_render_reads_every_state_of_a_game(catalog: Catalog) -> None:
         "not in sight",
     ]:
         assert phrase in seen, phrase
+
+
+@pytest.mark.parametrize("seat", [0, 7])
+def test_system_prompt_matches_golden(catalog: Catalog, seat: int) -> None:
+    text = system_prompt(seat, catalog, decision_interval=4.0, chat_enabled=True)
+    assert_golden(f"system_prompt_seat{seat}.txt", text)
+
+
+def words(text: str) -> list[str]:
+    return re.findall(r"\w+|[^\w\s]", text)
+
+
+def test_prompt_identical_for_any_model(catalog: Catalog) -> None:
+    """No prompt function can tell which model fills a seat, and the system prompts of
+    one role on the two teams differ only in the words that name the seat's team."""
+    assert list(inspect.signature(system_prompt).parameters) == [
+        "seat",
+        "catalog",
+        "decision_interval",
+        "chat_enabled",
+    ]
+    assert list(inspect.signature(render_observation).parameters) == ["obs", "catalog"]
+    blue, red = (
+        words(system_prompt(seat, catalog, decision_interval=4.0, chat_enabled=True))
+        for seat in (0, 5)
+    )
+    changes = [
+        (blue[i1:i2], red[j1:j2])
+        for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, blue, red).get_opcodes()
+        if op != "equal"
+    ]
+    assert changes == [(["0"], ["5"]), (["blue"], ["red"])]
+
+
+def test_system_prompt_with_chat_off(catalog: Catalog) -> None:
+    """With chat off the prompt says so in one line, in place of the chat rules."""
+    on, off = (
+        system_prompt(3, catalog, decision_interval=4.0, chat_enabled=chat).splitlines()
+        for chat in (True, False)
+    )
+    removed = [line for line in on if line not in off]
+    added = [line for line in off if line not in on]
+    assert len(removed) == 1 and removed[0].startswith("Team chat:")
+    assert added == ["Team chat is off for this match: a chat you write is dropped."]
+
+
+def test_system_prompt_names_the_decision_interval(catalog: Catalog) -> None:
+    for interval, shown in [(4.0, "every 4 game seconds"), (2.5, "every 2.5 game seconds")]:
+        text = system_prompt(0, catalog, decision_interval=interval, chat_enabled=True)
+        assert shown in text
+
+
+def test_system_prompt_shows_what_the_format_refers_to(catalog: Catalog) -> None:
+    """ACTION_FORMAT names landmarks, camps, items, seats, and roles without listing
+    them: the system prompt lists them all, and ends with the format itself."""
+    text = system_prompt(9, catalog, decision_interval=4.0, chat_enabled=True)
+    lines = text.splitlines()
+    assert text.endswith("\n" + ACTION_FORMAT)
+    for lm in catalog.raw["landmarks"]:
+        x, y = lm["pos"]
+        assert any(line.startswith(f"{lm['name']} ({x:.0f}, {y:.0f})") for line in lines)
+    for alias, name in catalog.raw["landmark_aliases"].items():
+        assert any(line.startswith(name) and f'"{alias}"' in line for line in lines)
+    for camp in catalog.raw["camps"]:
+        assert camp["name"].endswith(" camp")
+    for item in catalog.raw["items"]:
+        assert any(line.startswith(f"{item['name']} {item['cost']:.0f}") for line in lines)
+    for seat in catalog.raw["seats"]:
+        assert f"seat {seat['seat']} {seat['role']} {seat['champion']}" in text
+    for summoner in ("flash", "heal"):
+        assert next(s for s in catalog.raw["summoners"] if s["name"] == summoner)["text"] in lines
+    for ability in catalog.champion("mender")["abilities"]:
+        assert ability["text"] in lines
+    assert "\u2014" not in text and "\n\n" not in text
+
+
+def test_system_prompt_states_the_rules_kit_text_leaves_out(catalog: Catalog) -> None:
+    text = system_prompt(2, catalog, decision_interval=4.0, chat_enabled=True)
+    for rule in [
+        (
+            "aimed at a point beyond its range is pulled back to its range in that direction"
+            " (then into the map) and still cast"
+        ),
+        "aimed at a unit beyond its range is refused (out_of_range)",
+        (
+            "Cooldowns in the kit text are before ability haste;"
+            " summoner spells (Flash, Smite, Heal) ignore haste."
+        ),
+    ]:
+        assert text.count(rule) == 1, rule
+
+
+def test_other_champions_are_brief(catalog: Catalog) -> None:
+    """Every other champion's abilities are shown without their cost sentence."""
+    text = system_prompt(0, catalog, decision_interval=4.0, chat_enabled=True)
+    for champion in catalog.raw["champions"]:
+        for ability in champion["abilities"]:
+            if champion["name"] == "gravel":
+                assert ability["text"] in text
+                continue
+            assert ability["text"] not in text
+            # "Name (Q): aim. Cooldown 10/9 s, mana 40. Effect." loses its middle sentence.
+            head, cost = ability["text"].split(" Cooldown ", 1)
+            assert ", mana " in cost.split(". ", 1)[0]
+            assert f"{head} {cost.split('. ', 1)[1]}" in text.splitlines()
+
+
+def test_rules_are_written_for_this_balance_and_map(catalog: Catalog) -> None:
+    """The rules quote numbers the catalog does not carry (tower range, recall time, gold,
+    wards...): a new balance or map version must have them checked and this bumped."""
+    assert (catalog.raw["balance_version"], catalog.raw["map_version"]) == (
+        prompt.RULES_BALANCE_VERSION,
+        prompt.RULES_MAP_VERSION,
+    )
