@@ -682,6 +682,36 @@ mod tests {
         assert_eq!(hp(&g, m), 1000.0);
     }
 
+    /// A monster whose target leaves its leash radius turns on another champion that
+    /// hit it or a campmate during the fight, however long ago, rather than reset.
+    #[test]
+    fn monster_that_loses_its_target_turns_on_another_from_the_fight() {
+        let mut g = sandbox();
+        let bats = {
+            let c = camp(&g, Team::Blue, CampKind::Bats);
+            spawn_camp(&mut g, c)
+        };
+        let home = state(&g, bats[0]).home;
+        for (seat, d) in [(THORN, 150.0), (RED_THORN, 250.0)] {
+            let at = beside(&g, home, d);
+            place(&mut g, seat, at);
+            hold_fire(&mut g, seat);
+        }
+        let (thorn, red) = (g.champion_id(THORN), g.champion_id(RED_THORN));
+        g.apply_damage(bats[0], 10.0, DamageType::True, Some(thorn));
+        g.tick();
+        assert_eq!(state(&g, bats[0]).leash_target, Some(thorn));
+        // Red's Thorn hits a campmate once, early in the fight.
+        g.apply_damage(bats[1], 10.0, DamageType::True, Some(red));
+        run_secs(&mut g, 3.0);
+        assert_eq!(state(&g, bats[0]).leash_target, Some(thorn));
+        let fountain = g.map.fountains[Team::Blue.index()];
+        place(&mut g, THORN, fountain);
+        g.tick();
+        assert_eq!(state(&g, bats[0]).leash_target, Some(red));
+        assert!(!state(&g, bats[0]).resetting);
+    }
+
     #[test]
     fn monster_picks_among_same_tick_attackers_at_random() {
         let trials = 40;
@@ -828,6 +858,45 @@ mod tests {
         assert_close(hp(&g, d), 1000.0 - ad - 3.0 * b.fury_burn_dps);
     }
 
+    /// A Fury buff on a ranged champion rides the attack's projectile: its burn and
+    /// slow land with the projectile, not at launch.
+    #[test]
+    fn fury_buff_rides_ranged_attacks() {
+        let mut g = sandbox();
+        let quill = Seat(3);
+        let p = open_point(0);
+        place(&mut g, quill, p - east(250.0));
+        let d = spawn_dummy(&mut g, Some(Team::Red), p + east(250.0), 1000.0);
+        let b = g.balance().jungle.clone();
+        let id = g.champion_id(quill);
+        let fury = StatusKind::FuryBuff {
+            burn_dps: b.fury_burn_dps,
+            slow: b.fury_slow,
+            secs: b.fury_effect_secs,
+        };
+        let until = g.tick + secs(60.0);
+        push_status(&mut g, id, fury, until, None);
+        attack(&mut g, quill, d);
+        run_until(&mut g, 2.0, |g| !g.projectiles.is_empty());
+        assert!(g.unit(d).unwrap().statuses.is_empty(), "nothing at launch");
+        run_until(&mut g, 2.0, |g| g.projectiles.is_empty());
+        let landed = g.tick - 1;
+        let statuses = &g.unit(d).unwrap().statuses;
+        for kind in [
+            StatusKind::Burn {
+                dps: b.fury_burn_dps,
+            },
+            StatusKind::Slow(b.fury_slow),
+        ] {
+            let s = Status {
+                kind,
+                expires_at: landed + 1 + secs(b.fury_effect_secs),
+                source: Some(id),
+            };
+            assert!(statuses.contains(&s), "{kind:?} in {statuses:?}");
+        }
+    }
+
     #[test]
     fn ember_spawn_and_respawn_timing() {
         let mut g = objectives_only();
@@ -889,6 +958,49 @@ mod tests {
         assert!(!g.champion(Seat(3)).alive);
         run_until(&mut g, 60.0, |g| g.champion(Seat(3)).alive);
         assert_close(ratio(&mut g, quill), 1.20);
+    }
+
+    /// Every respawn of an epic objective is announced on its spawn tick, as its
+    /// first spawn is.
+    #[test]
+    fn objectives_are_announced_on_every_respawn() {
+        let mut g = objectives_only();
+        let b = g.balance().jungle.clone();
+        for (o, respawn) in [
+            (Objective::Ember, b.ember_respawn_secs),
+            (Objective::Titan, b.titan_respawn_secs),
+        ] {
+            let id = spawn_objective(&mut g, o);
+            kill(&mut g, id, THORN);
+            g.tick();
+            let died = g.tick - 1;
+            g.advance(secs(respawn));
+            let spawned = (died + secs(respawn), Event::ObjectiveSpawned(o));
+            assert_eq!(g.events.last(), Some(&spawned), "{o:?}");
+            assert!(objective_unit(&g, o).is_some(), "{o:?}");
+        }
+    }
+
+    /// Ember kills beyond the fourth add no stack but still give every member of the
+    /// team its gold and experience.
+    #[test]
+    fn ember_kills_beyond_four_still_reward() {
+        let mut g = sandbox();
+        for _ in 0..4 {
+            take_ember(&mut g);
+        }
+        assert_eq!(g.teams[0].ember_stacks, 4);
+        let def = g.balance().jungle.monster(MonsterKind::Ember);
+        let (gold, xp) = (def.gold, def.xp);
+        let before = Seat::ALL.map(|s| (g.champion_state(s).gold, total_xp(&g, s)));
+        take_ember(&mut g);
+        assert_eq!(g.teams[0].ember_stacks, 4);
+        for (s, (gold_before, xp_before)) in Seat::ALL.into_iter().zip(before) {
+            let blue = s.team() == Team::Blue;
+            let (want_gold, want_xp) = if blue { (gold, xp) } else { (0.0, 0.0) };
+            assert_close(g.champion_state(s).gold - gold_before, want_gold);
+            assert_close(total_xp(&g, s) - xp_before, want_xp);
+        }
     }
 
     #[test]
