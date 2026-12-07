@@ -111,6 +111,16 @@ pub enum Metric {
     GoldLeaderLoses,
 }
 
+impl Metric {
+    /// This metric's row of `TARGETS`.
+    pub fn target(self) -> &'static Target {
+        const ROWS: &[Target] = &TARGETS;
+        ROWS.iter()
+            .find(|t| t.key == self)
+            .expect("TARGETS has a row for every metric")
+    }
+}
+
 /// The acceptable range of one metric.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Target {
@@ -564,19 +574,20 @@ mod tests {
 
     /// A summary with every value in the middle of its target.
     fn on_target() -> MetricsSummary {
-        let mid = |i: usize| Some((TARGETS[i].min + TARGETS[i].max) / 2.0);
+        use Metric::*;
+        let mid = |m: Metric| Some((m.target().min + m.target().max) / 2.0);
         MetricsSummary {
             games: 40,
-            game_length_mins: mid(0),
-            core_destroyed_pct: mid(1),
-            blue_win_pct: mid(2),
-            laner_level: [mid(3), mid(4), mid(5)],
-            gpm: [mid(6), mid(7), mid(8)],
-            first_big_item_mins: mid(9),
+            game_length_mins: mid(GameLength),
+            core_destroyed_pct: mid(CoreDestroyed),
+            blue_win_pct: mid(BlueWinRate),
+            laner_level: [mid(LanerLevelAt6), mid(LanerLevelAt16), mid(LanerLevelAt35)],
+            gpm: [mid(LanerGpm), mid(JungleGpm), mid(SupportGpm)],
+            first_big_item_mins: mid(FirstBigItem),
             duel_ttk_secs: ChampionKind::ALL.map(|c| (c, 9.0)).into(),
-            kill_ttk_secs: mid(11),
-            first_outer_tower_mins: mid(12),
-            gold_leader_loses_pct: mid(13),
+            kill_ttk_secs: mid(KillTtk),
+            first_outer_tower_mins: mid(FirstOuterTower),
+            gold_leader_loses_pct: mid(GoldLeaderLoses),
         }
     }
 

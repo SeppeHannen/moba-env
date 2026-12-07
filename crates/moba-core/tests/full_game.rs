@@ -6,9 +6,7 @@
 //! the 400-game target test uses every core, so a timing taken beside it fails.
 
 use moba_core::bots::{run_bot_match, run_bot_match_with};
-use moba_core::metrics::{
-    MatchMetrics, Metric, TARGETS, collect_metrics, duels, summarize, target_misses,
-};
+use moba_core::metrics::{MatchMetrics, Metric, collect_metrics, duels, summarize, target_misses};
 use moba_core::{Balance, Game, GameConfig, TICKS_PER_SEC, Tick};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -136,10 +134,7 @@ fn bot_games_hit_targets() {
 #[test]
 #[ignore = "release only: plays a sandbox duel per champion"]
 fn duels_hit_target() {
-    let target = TARGETS
-        .iter()
-        .find(|t| t.key == Metric::MirrorDuel)
-        .unwrap();
+    let target = Metric::MirrorDuel.target();
     for (c, secs) in duels(&Balance::default()) {
         assert!(
             (target.min..=target.max).contains(&secs),

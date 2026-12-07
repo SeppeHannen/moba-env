@@ -257,22 +257,22 @@ mod tests {
     use super::*;
     use moba_core::champions::ChampionKind;
     use moba_core::items::ItemId;
-    use moba_core::metrics::TARGETS;
+    use moba_core::metrics::Metric::{self, *};
 
     fn on_target() -> MetricsSummary {
-        let mid = |i: usize| Some((TARGETS[i].min + TARGETS[i].max) / 2.0);
+        let mid = |m: Metric| Some((m.target().min + m.target().max) / 2.0);
         MetricsSummary {
             games: 8,
-            game_length_mins: mid(0),
-            core_destroyed_pct: mid(1),
-            blue_win_pct: mid(2),
-            laner_level: [mid(3), mid(4), mid(5)],
-            gpm: [mid(6), mid(7), mid(8)],
-            first_big_item_mins: mid(9),
+            game_length_mins: mid(GameLength),
+            core_destroyed_pct: mid(CoreDestroyed),
+            blue_win_pct: mid(BlueWinRate),
+            laner_level: [mid(LanerLevelAt6), mid(LanerLevelAt16), mid(LanerLevelAt35)],
+            gpm: [mid(LanerGpm), mid(JungleGpm), mid(SupportGpm)],
+            first_big_item_mins: mid(FirstBigItem),
             duel_ttk_secs: ChampionKind::ALL.map(|c| (c, 9.0)).into(),
-            kill_ttk_secs: mid(11),
-            first_outer_tower_mins: mid(12),
-            gold_leader_loses_pct: mid(13),
+            kill_ttk_secs: mid(KillTtk),
+            first_outer_tower_mins: mid(FirstOuterTower),
+            gold_leader_loses_pct: mid(GoldLeaderLoses),
         }
     }
 
@@ -281,8 +281,8 @@ mod tests {
         let mut s = on_target();
         assert_eq!(objective(&s), 0.0);
         // At the edges of the ranges is still inside.
-        s.game_length_mins = Some(TARGETS[0].max);
-        s.duel_ttk_secs[0].1 = TARGETS[10].min;
+        s.game_length_mins = Some(GameLength.target().max);
+        s.duel_ttk_secs[0].1 = MirrorDuel.target().min;
         assert_eq!(objective(&s), 0.0);
         // 5 minutes past a 10-minute range is half a range width out.
         s.game_length_mins = Some(40.0);
