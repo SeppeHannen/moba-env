@@ -324,8 +324,11 @@ impl Game {
     }
 
     /// Expires statuses, applies burns and regeneration, and recomputes effective stats.
+    /// Burns land together: those that bring a unit to zero HP between them are all
+    /// lethal (`Game::record_kills_together`).
     fn status_phase(&mut self) {
         let now = self.tick;
+        let mut spared = Vec::new();
         for i in 0..self.units.len() {
             if !self.units[i].alive {
                 continue;
@@ -344,6 +347,9 @@ impl Game {
                 .collect();
             for (dps, source) in burns {
                 self.apply_damage(id, dps * DT, DamageType::True, source);
+                if self.units[i].hp > 0.0 {
+                    spared.push((id, source));
+                }
             }
             self.heal(id, (hp_regen + potion_hps) * DT);
             let balance = &self.config.balance;
@@ -358,6 +364,7 @@ impl Game {
             }
         }
         structures::fountain_phase(self);
+        self.record_kills_together(&spared);
     }
 
     /// Champions carry out their standing orders, each seeing the others' attack
@@ -479,6 +486,18 @@ impl Game {
     pub(crate) fn record_killing_blow(&mut self, victim: UnitId, source: Option<UnitId>) {
         self.killing_blows.push((victim, source));
     }
+
+    /// Records as lethal each of `spared`, the hits (target, source) of one phase that
+    /// left their target HP, whose target the phase's later hits brought to zero HP:
+    /// the hits of a phase land together, so they killed it together, whatever their
+    /// order. (Hits landing at zero HP are recorded by `apply_damage`.)
+    pub(crate) fn record_kills_together(&mut self, spared: &[(UnitId, Option<UnitId>)]) {
+        for &(target, source) in spared {
+            if self.unit(target).is_some_and(|t| t.alive && t.hp <= 0.0) {
+                self.record_killing_blow(target, source);
+            }
+        }
+    }
 }
 
 /// Where a champion appears in its fountain.
@@ -565,6 +584,34 @@ mod tests {
         let u = g.unit(d).unwrap();
         assert_eq!(u.hp, 900.0);
         assert!(u.statuses.is_empty());
+    }
+
+    /// A unit's burns land together in the status phase, so when they bring it to zero
+    /// HP between them each is lethal, though none is alone: a neutral monster that one
+    /// tick each of Blue's and Red's burns kills goes to either side at random, though
+    /// Blue's burn was given first.
+    #[test]
+    fn burns_that_kill_together_are_all_lethal() {
+        let trials = 40;
+        let mut blue = 0;
+        for seed in 0..trials {
+            let mut g = Game::new(GameConfig::sandbox(seed));
+            let dps = 100.0;
+            let m = spawn_monster(&mut g, open_point(0), 1.5 * dps * DT);
+            for seat in [Seat(0), Seat(5)] {
+                let source = Some(g.champion_id(seat));
+                g.unit_mut(m).unwrap().statuses.push(Status {
+                    kind: StatusKind::Burn { dps },
+                    expires_at: secs(1.0),
+                    source,
+                });
+            }
+            g.tick();
+            let kills = |s| g.champion_state(Seat(s)).log.monster_kills;
+            assert_eq!(kills(0) + kills(5), 1, "seed {seed}");
+            blue += u32::from(kills(0) == 1);
+        }
+        assert!((8..=32).contains(&blue), "Blue credited {blue} of {trials}");
     }
 
     #[test]

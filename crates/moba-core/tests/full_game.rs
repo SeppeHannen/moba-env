@@ -18,7 +18,7 @@ const SECS: u32 = 300;
 const HASH_EVERY: Tick = 100;
 /// The final state hash of the default bot match for seed 1. It changes only with a
 /// deliberate rule or balance change, and the commit that changes it says why.
-pub const GOLDEN_SEED1_HASH: u64 = 0xfc82_e0b9_b4bb_bdb6;
+pub const GOLDEN_SEED1_HASH: u64 = 0xf131_b8d0_26f8_e5ff;
 
 fn config(seed: u64) -> GameConfig {
     GameConfig {

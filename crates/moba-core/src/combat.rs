@@ -139,9 +139,10 @@ pub(crate) fn begin_attack(game: &mut Game, attacker: UnitId, target: UnitId) ->
 /// finishing this tick whose attacker can act then, and every unit a projectile or
 /// zone strikes, chosen before any damage of the phase is dealt. Hits within the
 /// phase are simultaneous, so a unit brought to zero HP this phase still lands its
-/// own windup and still stops a line projectile, and unit id order (Blue before
-/// Red) gives no side an edge. Heals from zones and from `OnHit::HealSource` land
-/// before any of the damage.
+/// own windup and still stops a line projectile, every hit on a unit the phase
+/// brings to zero HP is lethal (`Game::record_kills_together`), and unit id order
+/// (Blue before Red) gives no side an edge. Heals from zones and from
+/// `OnHit::HealSource` land before any of the damage.
 pub(crate) fn combat_phase(game: &mut Game) {
     let landing = take_finished_windups(game);
     let mut hits = std::mem::take(&mut game.pending_hits);
@@ -151,9 +152,14 @@ pub(crate) fn combat_phase(game: &mut Game) {
     for h in &hits {
         heal_source(game, h);
     }
+    let mut spared = Vec::new();
     for h in &hits {
         land_hit(game, h);
+        if game.unit(h.target).is_some_and(|t| t.hp > 0.0) {
+            spared.push((h.target, Some(h.source)));
+        }
     }
+    game.record_kills_together(&spared);
 }
 
 /// Moves every projectile and returns the hits of those that strike this tick;
@@ -443,8 +449,11 @@ impl Game {
     /// ready to fight back. A champion standing in a bush that damages an enemy
     /// champion is revealed (`StatusKind::Revealed`) for the reveal time. A unit at
     /// zero HP that the death phase has not yet processed loses no more HP, but
-    /// champion hits on it still register for credit. Invulnerable structures,
-    /// resetting monsters, and wards (see `vision::hit_ward`) take nothing.
+    /// champion hits on it still register for credit. A hit that leaves its target
+    /// at zero HP is recorded as lethal; the phases also record their hits that left
+    /// it HP when later ones finished it (`Game::record_kills_together`).
+    /// Invulnerable structures, resetting monsters, and wards (see
+    /// `vision::hit_ward`) take nothing.
     pub(crate) fn apply_damage(
         &mut self,
         target: UnitId,
@@ -555,6 +564,7 @@ mod tests {
     use crate::champions::ChampionKind;
     use crate::effects::{Area, Zone, ZoneEffect};
     use crate::events::Event;
+    use crate::game::GameConfig;
     use crate::orders::{Command, StandingOrder};
     use crate::stats::{StatMods, Stats};
     use crate::testkit::*;
@@ -898,6 +908,81 @@ mod tests {
                     killer: Some(killer),
                     assists: vec![],
                 }));
+        }
+    }
+
+    /// Hits within a combat phase are simultaneous, so when they bring a unit to zero
+    /// HP between them each is lethal, though none is alone: a neutral monster that
+    /// one attack each from Blue's and Red's Gravel kills goes to either side at
+    /// random, though Blue's lands first in unit id order.
+    #[test]
+    fn hits_that_kill_together_are_all_lethal() {
+        let trials = 40;
+        let mut blue = 0;
+        for seed in 0..trials {
+            let mut g = Game::new(GameConfig::sandbox(seed));
+            let p = open_point(0);
+            let one_and_a_half_hits = 1.5 * g.champion(Seat(0)).stats.ad;
+            let m = spawn_monster(&mut g, p, one_and_a_half_hits);
+            place(&mut g, Seat(0), p - east(100.0));
+            place(&mut g, Seat(5), p + east(100.0));
+            attack(&mut g, Seat(0), m);
+            attack(&mut g, Seat(5), m);
+            g.advance(windup_ticks(&g, ChampionKind::Gravel));
+            let kills = |s| g.champion_state(Seat(s)).log.monster_kills;
+            assert_eq!(kills(0) + kills(5), 1, "seed {seed}");
+            blue += u32::from(kills(0) == 1);
+        }
+        assert!((8..=32).contains(&blue), "Blue credited {blue} of {trials}");
+    }
+
+    /// Hits queued for one combat phase on a champion they kill between them land
+    /// alike in any order: the shield is used up, each applies its on-hit status (one
+    /// landing at zero HP too), and each is lethal, so the biggest hitter is the
+    /// killer and the others assist.
+    #[test]
+    fn same_tick_hits_kill_alike_in_any_order() {
+        let hitters = [
+            (Seat(0), 60.0, StatusKind::Slow(0.3)),
+            (Seat(1), 90.0, StatusKind::Stun),
+            (Seat(2), 20.0, StatusKind::Root),
+        ];
+        let orders = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        for order in orders {
+            let mut g = sandbox();
+            let v = g.champion_id(Seat(5));
+            g.unit_mut(v).unwrap().hp = 100.0;
+            add_status(&mut g, v, StatusKind::Shield(30.0));
+            for i in order {
+                let (seat, damage, kind) = hitters[i];
+                g.pending_hits.push(Hit {
+                    source: g.champion_id(seat),
+                    target: v,
+                    damage,
+                    dtype: DamageType::True,
+                    on_hit: OnHit::Status { kind, secs: 1.0 },
+                });
+            }
+            g.tick();
+            let killed = Event::ChampionKilled {
+                victim: Seat(5),
+                killer: Some(Seat(1)),
+                assists: vec![Seat(0), Seat(2)],
+            };
+            let events: Vec<&Event> = g.events.iter().map(|(_, e)| e).collect();
+            assert_eq!(events, [&killed], "{order:?}");
+            let statuses = &g.unit(v).unwrap().statuses;
+            assert_eq!(statuses.len(), 3, "{order:?}: no shield left");
+            for (.., kind) in hitters {
+                assert!(statuses.iter().any(|s| s.kind == kind), "{order:?}");
+            }
         }
     }
 
