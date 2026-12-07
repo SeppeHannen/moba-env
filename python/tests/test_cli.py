@@ -121,27 +121,31 @@ def test_cli_config_error_exits_1(tmp_path: Path, config: str | None, message: s
 
 
 @pytest.mark.parametrize(
-    ("flags", "message"),
+    ("flags", "printed", "message"),
     [
         (
             [],
+            "preflight: checking 2 endpoints\n",
             (
                 'error: seats 0, 1, 2, 3, 4: api key env var "QWEN_API_KEY" is not set;'
                 ' seats 5, 6, 7, 8, 9: api key env var "INKLING_API_KEY" is not set'
             ),
         ),
-        (["--no-preflight"], 'error: seat 0: api key env var "QWEN_API_KEY" is not set'),
+        (["--no-preflight"], "", 'error: seat 0: api key env var "QWEN_API_KEY" is not set'),
     ],
     ids=["preflight", "no preflight"],
 )
-def test_cli_preflight_error_exits_1(tmp_path: Path, flags: list[str], message: str) -> None:
-    """The template, run before its keys are exported, stops before the match starts."""
+def test_cli_preflight_error_exits_1(
+    tmp_path: Path, flags: list[str], printed: str, message: str
+) -> None:
+    """The template, run before its keys are exported, stops before the match starts.
+    The preflight says first what it checks, as it can take as long as a call."""
     env = {k: v for k, v in os.environ.items() if k not in ("QWEN_API_KEY", "INKLING_API_KEY")}
     out = tmp_path / "out"
     run = moba_env("run", MATCHES / "qwen-vs-inkling.toml", "--out", out, *flags, env=env)
     assert run.returncode == 1
     assert one_line(run.stderr) == message
-    assert run.stdout == ""
+    assert run.stdout == printed
     assert list(out.iterdir()) == []
 
 

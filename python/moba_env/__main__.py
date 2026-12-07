@@ -4,7 +4,8 @@
     moba-env verify REPLAY
 
 `run` plays the match the TOML file CONFIG describes (`moba_env.llm.config`) and writes
-it into DIR (`moba_env.llm.record.FileRecorder`). It prints a row every game minute
+it into DIR (`moba_env.llm.record.FileRecorder`). It says first how many endpoints the
+preflight checks, if it checks any, then prints a row every game minute
 and at the end (the game time, each team's kills and enemy structures destroyed, and
 the decisions models have made so far, those whose call failed or timed out, and the
 invalid ones), then the result and a table of the seats. `verify` plays a replay again
@@ -31,6 +32,7 @@ from moba_env._core import TICKS_PER_SEC, Engine
 from moba_env.catalog import Catalog
 from moba_env.llm.config import TEAMS, MatchConfig, load_config
 from moba_env.llm.errors import ConfigError, PreflightError
+from moba_env.llm.players import endpoints
 from moba_env.llm.record import FileRecorder
 from moba_env.llm.runner import CallRecord, Recorder, run_match
 from moba_env.replay import verify_replay
@@ -119,6 +121,11 @@ def _run(config_path: Path, out: Path, *, preflight: bool) -> int:
         raise _Failure(e if e.errno is None else f"{out} is not a directory") from None
     except OSError as e:
         raise _Failure(f"cannot create {out}: {e.strerror}") from None
+    llm_seats = [(n, seat) for n, seat in enumerate(config.seats) if seat.kind == "llm"]
+    if preflight and llm_seats:
+        # Said first, as the preflight waits on each endpoint, up to its timeout_s.
+        checked = len(endpoints(llm_seats))
+        print(f"preflight: checking {checked} endpoint{'' if checked == 1 else 's'}", flush=True)
     progress = _Progress(recorder)
     try:
         result = asyncio.run(_play(config, progress, preflight=preflight))

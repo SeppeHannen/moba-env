@@ -18,7 +18,7 @@ from moba_env.llm.adapter import (
 from moba_env.llm.config import MatchConfig, SeatConfig
 from moba_env.llm.errors import ConfigError, PreflightError
 
-__all__ = ["call_all", "closing", "make_players", "run_preflight"]
+__all__ = ["call_all", "closing", "endpoints", "make_players", "run_preflight"]
 
 # The preflight request: any answer will do.
 PREFLIGHT_MESSAGES: Messages = [{"role": "user", "content": "Reply with OK."}]
@@ -92,9 +92,7 @@ async def run_preflight(seats: list[tuple[int, SeatConfig]]) -> None:
                 f'{_seat_list(ns)}: api key env var "{var}" is not set' for var, ns in unset.items()
             )
         )
-    groups: dict[tuple[str | None, str | None, str | None], list[int]] = {}
-    for n, seat in seats:
-        groups.setdefault((seat.base_url, seat.model, seat.api_key_env), []).append(n)
+    groups = endpoints(seats)
     by_seat = dict(seats)
     probes: list[Adapter] = []
     async with closing(probes):
@@ -108,6 +106,17 @@ async def run_preflight(seats: list[tuple[int, SeatConfig]]) -> None:
         ]
         if failures:
             raise PreflightError("preflight failed: " + "; ".join(failures))
+
+
+def endpoints(
+    seats: list[tuple[int, SeatConfig]],
+) -> dict[tuple[str | None, str | None, str | None], list[int]]:
+    """The llm `seats` by the base URL, model, and key variable they share, each of which
+    the preflight sends one request."""
+    groups: dict[tuple[str | None, str | None, str | None], list[int]] = {}
+    for n, seat in seats:
+        groups.setdefault((seat.base_url, seat.model, seat.api_key_env), []).append(n)
+    return groups
 
 
 @asynccontextmanager
