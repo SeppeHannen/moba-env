@@ -1,12 +1,45 @@
 """The catalog's name lookups and the decision parser: what a model's reply becomes."""
 
+import json
 import time
+from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
 from moba_env import Engine
 from moba_env.catalog import Catalog
-from moba_env.llm.actions import extract_last_json_object
+from moba_env.llm.actions import (
+    ACTION_FORMAT,
+    EXAMPLE_DECISIONS,
+    Decision,
+    extract_last_json_object,
+    parse_decision,
+)
+
+COMMAND_TYPES = {
+    "hold",
+    "move_to",
+    "attack_unit",
+    "attack_move",
+    "farm",
+    "push",
+    "clear_camp",
+    "take_objective",
+    "follow",
+    "retreat",
+    "cast",
+    "flash",
+    "smite",
+    "heal",
+    "recall",
+    "buy",
+    "sell",
+    "use_potion",
+    "level_up",
+    "place_ward",
+    "ping",
+}
 
 
 @pytest.fixture(scope="module")
@@ -143,3 +176,578 @@ def test_extract_survives_pathological_text(text: str) -> None:
     started = time.perf_counter()
     assert extract_last_json_object(text) is None
     assert time.perf_counter() - started < 1.0
+
+
+def parse(catalog: Catalog, decision: dict[str, Any] | str, seat: int = 0) -> Decision:
+    """Parses `decision` (JSON text, or an object to write as JSON) for `seat`, Blue top
+    by default."""
+    text = decision if isinstance(decision, str) else json.dumps(decision)
+    return parse_decision(text, seat, catalog)
+
+
+def order(catalog: Catalog, command: Any, seat: int = 0) -> Decision:
+    return parse(catalog, {"standing_order": command}, seat)
+
+
+def action(catalog: Catalog, command: Any, seat: int = 0) -> Decision:
+    return parse(catalog, {"actions": [command]}, seat)
+
+
+def issues_cleanly(engine: Engine, seat: int, decision: Decision) -> None:
+    """Issues everything `decision` carries: each is accepted or refused, never raises."""
+    commands = [decision.standing_order, *decision.actions]
+    for command in (c for c in commands if c is not None):
+        result = engine.issue(seat, command)
+        assert result is None or isinstance(result, str), (command, result)
+
+
+def test_last_object_wins_over_earlier_examples(catalog: Catalog) -> None:
+    text = (
+        'The format says {"standing_order": {"type": "hold"}} would hold, and\n'
+        '{"standing_order": {"type": "farm", "lane": "top"}} would farm. I will push:\n'
+        '{"standing_order": {"type": "push", "lane": "mid"}, "actions": [{"type": "recall"}]}'
+    )
+    decision = parse(catalog, text)
+    assert decision.valid and decision.failure is None
+    assert decision.standing_order == {"type": "push", "lane": "mid"}
+    assert decision.actions == [{"type": "recall"}]
+    assert decision.errors == []
+
+
+def test_object_inside_code_fence(catalog: Catalog) -> None:
+    text = 'Plan: back off.\n```json\n{\n  "standing_order": {"type": "retreat"}\n}\n```'
+    decision = parse(catalog, text)
+    assert decision.valid
+    assert decision.standing_order == {"type": "retreat"}
+
+
+def test_braces_inside_strings_do_not_confuse(catalog: Catalog) -> None:
+    text = '{"chat": "}} {not json} {", "notes": "{\\"x\\": 1}", "actions": [{"type": "heal"}]}'
+    decision = parse(catalog, text)
+    assert decision.valid
+    assert decision.chat == "}} {not json} {"
+    assert decision.notes == '{"x": 1}'
+    assert decision.actions == [{"type": "heal"}]
+
+
+def assert_invalid(decision: Decision, failure: str) -> None:
+    assert decision == Decision(
+        valid=False,
+        failure=failure,
+        standing_order=None,
+        actions=[],
+        chat=None,
+        chat_truncated=False,
+        notes=None,
+        errors=[],
+    )
+
+
+def test_truncated_json_is_invalid_decision(catalog: Catalog) -> None:
+    text = 'Moving up.\n{"standing_order": {"type": "move_to", "point": [1200, 3'
+    assert_invalid(parse(catalog, text), "no JSON object found")
+
+
+@pytest.mark.parametrize("text", ["", "   ", "I will farm top.", "{standing_order: hold}"])
+def test_no_json_is_invalid_decision(catalog: Catalog, text: str) -> None:
+    assert_invalid(parse(catalog, text), "no JSON object found")
+
+
+def test_none_text_is_invalid_decision(catalog: Catalog) -> None:
+    assert_invalid(parse_decision(None, 0, catalog), "no response")
+
+
+def test_top_level_array_is_invalid_decision(catalog: Catalog) -> None:
+    assert_invalid(parse(catalog, '["hold"]'), "no JSON object found")
+    assert_invalid(parse(catalog, '[{"type": "hold"'), "no JSON object found")
+    # An array holding an object yields the object: the model meant it.
+    wrapped = parse(catalog, '[{"standing_order": {"type": "hold"}}]')
+    assert wrapped.valid and wrapped.standing_order == {"type": "hold"}
+
+
+def test_object_without_decision_keys_is_an_empty_valid_decision(catalog: Catalog) -> None:
+    for text in ["{}", '{"thoughts": "none", "standing_order": null, "chat": null}']:
+        decision = parse(catalog, text)
+        assert decision == Decision(
+            valid=True,
+            failure=None,
+            standing_order=None,
+            actions=[],
+            chat=None,
+            chat_truncated=False,
+            notes=None,
+            errors=[],
+        )
+
+
+def test_landmark_names_resolve_case_insensitively(catalog: Catalog) -> None:
+    camp = catalog.landmark("blue haste camp")
+    assert camp is not None
+    decision = order(catalog, {"type": "move_to", "point": "Blue  Haste-Camp"})
+    assert decision.standing_order == {"type": "move_to", "point": list(camp)}
+    decision = order(catalog, {"type": "clear_camp", "camp": " BLUE_haste camp"})
+    assert decision.standing_order == {"type": "clear_camp", "camp": "blue haste camp"}
+    assert decision.errors == []
+
+
+def test_unknown_landmark_is_element_error(catalog: Catalog) -> None:
+    decision = parse(
+        catalog,
+        {
+            "standing_order": {"type": "move_to", "point": "blue shop"},
+            "actions": [
+                {"type": "flash", "point": "behind the tower"},
+                {"type": "recall"},
+                {"type": "ping", "point": 3, "kind": "danger"},
+            ],
+        },
+    )
+    assert decision.valid
+    assert decision.standing_order is None
+    assert decision.actions == [{"type": "recall"}]
+    assert decision.errors == [
+        'standing_order: unknown landmark "blue shop"',
+        'actions[0]: unknown landmark "behind the tower"',
+        "actions[2]: point must be [x, y] or a landmark name, got 3",
+    ]
+
+
+def test_alias_resolves(catalog: Catalog) -> None:
+    center = catalog.landmark("map center")
+    assert center is not None
+    decision = order(catalog, {"type": "attack_move", "point": "mid lane"})
+    assert decision.standing_order == {"type": "attack_move", "point": list(center)}
+
+
+def test_points_are_two_finite_numbers(catalog: Catalog) -> None:
+    decision = action(catalog, {"type": "flash", "point": [1200, 3400.5]})
+    assert decision.actions == [{"type": "flash", "point": [1200.0, 3400.5]}]
+    assert all(type(x) is float for x in decision.actions[0]["point"])
+    # 3e38 is the edge of a 32-bit float; 1e39 and 10**400 are beyond it.
+    assert action(catalog, {"type": "flash", "point": [3e38, -3e38]}).errors == []
+    for point in ["[1e39, 0]", "[0, -1e39]", "[NaN, 0]", "[0, Infinity]", f"[{10**400}, 0]"]:
+        text = '{"actions": [{"type": "flash", "point": ' + point + "}]}"
+        decision = parse(catalog, text)
+        assert decision.actions == [], point
+        assert decision.errors == [
+            "actions[0]: point must be [x, y] or a landmark name, got an array"
+        ]
+    for point in [[1], [1, 2, 3], [True, 2], [1, "2"], {"x": 1, "y": 2}, [[1, 2]]]:
+        assert action(catalog, {"type": "flash", "point": point}).actions == [], point
+
+
+def test_unit_as_hash_string(catalog: Catalog) -> None:
+    decision = parse(
+        catalog,
+        {
+            "standing_order": {"type": "attack_unit", "target": "#12", "cast": ["q", "E"]},
+            "actions": [
+                {"type": "cast", "ability": "w", "unit": "#7"},
+                {"type": "smite", "target": 12},
+                {"type": "smite", "target": "#0"},
+                {"type": "smite", "target": "#4294967295"},
+            ],
+        },
+    )
+    assert decision.errors == []
+    assert decision.standing_order == {"type": "attack_unit", "target": 12, "cast": ["Q", "E"]}
+    assert decision.actions == [
+        {"type": "cast", "ability": "W", "unit": 7},
+        {"type": "smite", "target": 12},
+        {"type": "smite", "target": 0},
+        {"type": "smite", "target": 4294967295},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("target", "shown"),
+    [
+        ("#abc", '"#abc"'),
+        ("12", '"12"'),
+        ("#", '"#"'),
+        ("# 12", '"# 12"'),
+        ("#-1", '"#-1"'),
+        ("#4294967296", '"#4294967296"'),
+        (-1, "-1"),
+        (2**32, "4294967296"),
+        (1.0, "1.0"),
+        (True, "true"),
+        ([12], "an array"),
+    ],
+)
+def test_bad_unit_is_element_error(catalog: Catalog, target: Any, shown: str) -> None:
+    decision = action(catalog, {"type": "smite", "target": target})
+    assert decision.actions == []
+    assert decision.errors == [
+        f'actions[0]: target must be a unit id such as 12 or "#12", got {shown}'
+    ]
+
+
+def test_item_by_display_name(catalog: Catalog) -> None:
+    decision = parse(
+        catalog,
+        {
+            "actions": [
+                {"type": "buy", "item": "Health Potion"},
+                {"type": "sell", "item": "iron-blade"},
+                {"type": "buy", "item": "sword"},
+                {"type": "buy", "item": "sentry_ward"},
+            ]
+        },
+    )
+    assert decision.actions == [
+        {"type": "buy", "item": "health_potion"},
+        {"type": "sell", "item": "iron_blade"},
+        {"type": "buy", "item": "sentry_ward"},
+    ]
+    assert decision.errors == ['actions[2]: unknown item "sword"']
+
+
+def test_ability_letters_in_any_case(catalog: Catalog) -> None:
+    decision = parse(
+        catalog,
+        {"actions": [{"type": "level_up", "ability": "r"}, {"type": "cast", "ability": "e"}]},
+    )
+    assert decision.actions == [
+        {"type": "level_up", "ability": "R"},
+        {"type": "cast", "ability": "E"},
+    ]
+    for bad in ["x", "QW", "", 1]:
+        decision = action(catalog, {"type": "level_up", "ability": bad})
+        shown = json.dumps(bad)
+        assert decision.errors == [
+            f'actions[0]: ability must be "Q", "W", "E", or "R", got {shown}'
+        ]
+    decision = order(catalog, {"type": "attack_unit", "target": 3, "cast": ["Q", "x"]})
+    assert decision.errors == ['standing_order: cast[1] must be "Q", "W", "E", or "R", got "x"']
+    decision = order(catalog, {"type": "attack_unit", "target": 3, "cast": "Q"})
+    assert decision.errors == ['standing_order: cast must be an array of abilities, got "Q"']
+
+
+def test_place_ward_kind_defaults_to_stealth(catalog: Catalog) -> None:
+    decision = parse(
+        catalog,
+        {
+            "actions": [
+                {"type": "place_ward", "point": [1000, 2000]},
+                {"type": "place_ward", "point": [1000, 2000], "kind": "sentry"},
+                {"type": "place_ward", "point": [1000, 2000], "kind": None},
+                {"type": "place_ward", "point": [1000, 2000], "kind": "pink"},
+            ]
+        },
+    )
+    point = [1000.0, 2000.0]
+    assert decision.actions == [
+        {"type": "place_ward", "point": point, "kind": "stealth"},
+        {"type": "place_ward", "point": point, "kind": "sentry"},
+        {"type": "place_ward", "point": point, "kind": "stealth"},
+    ]
+    assert decision.errors == ['actions[3]: kind must be "stealth" or "sentry", got "pink"']
+
+
+def test_follow_by_role_name_must_be_ally(catalog: Catalog) -> None:
+    def follow(ally: Any, seat: int = 0) -> Decision:
+        return order(catalog, {"type": "follow", "ally": ally}, seat)
+
+    assert follow("Jungle").standing_order == {"type": "follow", "ally": 1}
+    assert follow("support", seat=7).standing_order == {"type": "follow", "ally": 9}
+    assert follow(3).standing_order == {"type": "follow", "ally": 3}
+    assert follow(5, seat=9).standing_order == {"type": "follow", "ally": 5}
+    for ally, seat, error in [
+        ("top", 0, "cannot follow yourself"),
+        (0, 0, "cannot follow yourself"),
+        ("Mid", 7, "cannot follow yourself"),
+        (6, 0, "ally must be an ally's seat or role, got 6"),
+        (2, 7, "ally must be an ally's seat or role, got 2"),
+        (10, 0, "ally must be an ally's seat or role, got 10"),
+        (True, 0, "ally must be an ally's seat or role, got true"),
+        ("red jungle", 0, 'unknown role "red jungle"'),
+        ("adc", 0, 'unknown role "adc"'),
+    ]:
+        decision = follow(ally, seat)
+        assert decision.standing_order is None
+        assert decision.errors == [f"standing_order: {error}"], (ally, seat)
+
+
+def test_chat_cut_to_200_and_flagged(catalog: Catalog) -> None:
+    decision = parse(catalog, {"chat": "é" * 250})
+    assert decision.chat == "é" * 200
+    assert decision.chat_truncated
+    assert decision.errors == []
+    decision = parse(catalog, {"chat": "x" * 200})
+    assert decision.chat == "x" * 200
+    assert not decision.chat_truncated
+
+
+def test_notes_cut_to_2000(catalog: Catalog) -> None:
+    decision = parse(catalog, {"notes": "n" * 2500})
+    assert decision.notes == "n" * 2000
+    assert parse(catalog, {"notes": "n" * 2000}).notes == "n" * 2000
+    assert decision.errors == []
+
+
+@pytest.mark.parametrize("value", [3, True, ["hi"], {"text": "hi"}])
+def test_chat_and_notes_must_be_strings(catalog: Catalog, value: Any) -> None:
+    decision = parse(catalog, {"chat": value, "notes": value, "actions": [{"type": "heal"}]})
+    assert decision.valid
+    assert (decision.chat, decision.notes, decision.chat_truncated) == (None, None, False)
+    assert decision.actions == [{"type": "heal"}]
+    shown = {list: "an array", dict: "an object"}.get(type(value)) or json.dumps(value)
+    assert decision.errors == [
+        f"chat: must be a string, got {shown}",
+        f"notes: must be a string, got {shown}",
+    ]
+
+
+def test_ninth_action_dropped_with_error(catalog: Catalog) -> None:
+    actions = [{"type": "ping", "point": [i, i], "kind": "assist"} for i in range(10)]
+    decision = parse(catalog, {"actions": actions})
+    assert decision.actions == [
+        {**a, "point": [float(i), float(i)]} for i, a in enumerate(actions[:8])
+    ]
+    assert decision.errors == [
+        "actions[8]: dropped, at most 8 actions are taken",
+        "actions[9]: dropped, at most 8 actions are taken",
+    ]
+
+
+def test_action_in_standing_order_is_element_error(catalog: Catalog) -> None:
+    decision = parse(
+        catalog,
+        {
+            "standing_order": {"type": "recall"},
+            "actions": [{"type": "retreat"}, {"type": "heal"}, {"type": "follow", "ally": 1}],
+        },
+    )
+    assert decision.standing_order is None
+    assert decision.actions == [{"type": "heal"}]
+    assert decision.errors == [
+        "standing_order: recall is an action, not a standing order",
+        "actions[0]: retreat is a standing order, not an action",
+        "actions[2]: follow is a standing order, not an action",
+    ]
+
+
+def test_unknown_key_is_named(catalog: Catalog) -> None:
+    decision = parse(
+        catalog,
+        {
+            "standing_order": {"type": "move_to", "pos": [1, 2]},
+            "actions": [
+                {"type": "recall", "now": True},
+                {"type": "cast", "ability": "Q", "target": 3},
+                {"type": "ping", "point": [1, 2], "knd": "danger", "kind": "danger"},
+            ],
+        },
+    )
+    assert decision.standing_order is None and decision.actions == []
+    assert decision.errors == [
+        'standing_order: unknown key "pos" (move_to takes "point")',
+        'actions[0]: unknown key "now" (recall takes only "type")',
+        'actions[1]: unknown key "target" (cast takes "ability", "unit", "point")',
+        'actions[2]: unknown key "knd" (ping takes "point", "kind")',
+    ]
+
+
+@pytest.mark.parametrize(
+    ("command", "error"),
+    [
+        ("hold", 'must be an object, got "hold"'),
+        (["hold"], "must be an object, got an array"),
+        ({}, 'missing key "type"'),
+        ({"type": None}, 'missing key "type"'),
+        ({"type": 3}, "type must be a string, got 3"),
+        ({"type": "Hold"}, 'unknown command type "Hold"'),
+        ({"type": "fly", "speed": 3}, 'unknown command type "fly"'),
+        ({"type": "x" * 100}, 'unknown command type "' + "x" * 40 + '"...'),
+        ({"type": "move_to"}, 'move_to needs "point"'),
+        ({"type": "move_to", "point": None}, 'move_to needs "point"'),
+        ({"type": "farm", "lane": "jungle"}, 'lane must be "top", "mid", or "bot", got "jungle"'),
+        ({"type": "push", "lane": "Mid"}, 'lane must be "top", "mid", or "bot", got "Mid"'),
+        ({"type": "clear_camp", "camp": "red fountain"}, 'unknown camp "red fountain"'),
+        ({"type": "clear_camp", "camp": 3}, "unknown camp 3"),
+        (
+            {"type": "take_objective", "objective": "baron"},
+            'objective must be "ember" or "titan", got "baron"',
+        ),
+        ({"type": "attack_unit", "cast": ["Q"]}, 'attack_unit needs "target"'),
+    ],
+)
+def test_bad_order_is_element_error(catalog: Catalog, command: Any, error: str) -> None:
+    decision = parse(catalog, {"standing_order": command, "actions": [{"type": "recall"}]})
+    assert decision.valid
+    assert decision.standing_order is None
+    assert decision.actions == [{"type": "recall"}]
+    assert decision.errors == [f"standing_order: {error}"]
+
+
+@pytest.mark.parametrize(
+    ("command", "error"),
+    [
+        (None, "must be an object, got null"),
+        (
+            {"type": "cast", "ability": "Q", "unit": 3, "point": [1, 2]},
+            'cast takes "unit" or "point", not both',
+        ),
+        ({"type": "cast"}, 'cast needs "ability"'),
+        ({"type": "ping", "point": [1, 2]}, 'ping needs "kind"'),
+        (
+            {"type": "ping", "point": [1, 2], "kind": "help"},
+            'kind must be "danger", "on_my_way", "assist", or "objective", got "help"',
+        ),
+        ({"type": "buy"}, 'buy needs "item"'),
+        ({"type": "sell", "item": ["boots"]}, "unknown item an array"),
+    ],
+)
+def test_bad_action_is_element_error(catalog: Catalog, command: Any, error: str) -> None:
+    decision = parse(catalog, {"actions": [{"type": "heal"}, command]})
+    assert decision.actions == [{"type": "heal"}]
+    assert decision.errors == [f"actions[1]: {error}"]
+
+
+def test_cast_with_one_target_and_a_null_other(catalog: Catalog) -> None:
+    decision = action(catalog, {"type": "cast", "ability": "q", "unit": None, "point": [5, 6]})
+    assert decision.actions == [{"type": "cast", "ability": "Q", "point": [5.0, 6.0]}]
+
+
+@pytest.mark.parametrize("actions", ['{"type": "recall"}', '"recall"', "3", "true"])
+def test_actions_must_be_an_array(catalog: Catalog, actions: str) -> None:
+    text = '{"standing_order": {"type": "hold"}, "actions": ' + actions + "}"
+    decision = parse(catalog, text)
+    assert decision.standing_order == {"type": "hold"}
+    assert decision.actions == []
+    assert len(decision.errors) == 1
+    assert decision.errors[0].startswith("actions: must be an array, got ")
+
+
+def test_every_format_example_is_accepted_by_engine(catalog: Catalog) -> None:
+    lines = ACTION_FORMAT.splitlines()
+    shown: list[dict[str, Any]] = []
+    for example in EXAMPLE_DECISIONS:
+        assert json.dumps(example) in lines
+        given = [example.get("standing_order"), *example.get("actions", [])]
+        shown += [c for c in given if c is not None]
+        # The examples are written for Blue top: every element reads.
+        decision = parse(catalog, json.dumps(example))
+        assert decision.errors == [], example
+        assert len(decision.actions) == len(example.get("actions", []))
+        assert (decision.standing_order is None) == ("standing_order" not in example)
+        assert decision.chat == example.get("chat") and not decision.chat_truncated
+        assert decision.notes == example.get("notes")
+        issues_cleanly(Engine(1), 0, decision)
+        # Every other seat issues whatever it reads (following its own role is an error).
+        for seat in range(1, 10):
+            issues_cleanly(Engine(1), seat, parse(catalog, json.dumps(example), seat))
+    assert {c["type"] for c in shown} == COMMAND_TYPES
+    item_ids = {item["id"] for item in catalog.raw["items"]}
+    conveniences = {
+        "landmark point": [c for c in shown if isinstance(c.get("point"), str)],
+        '"#N" unit': [c for c in shown if str(c.get("target", c.get("unit"))).startswith("#")],
+        "item display name": [c for c in shown if c.get("item", "boots") not in item_ids],
+        "lowercase ability": [c for c in shown if c.get("ability", "Q").islower()],
+        "follow by role": [c for c in shown if isinstance(c.get("ally"), str)],
+        "place_ward without kind": [
+            c for c in shown if c["type"] == "place_ward" and "kind" not in c
+        ],
+    }
+    assert all(conveniences.values()), conveniences
+    assert "\u2014" not in ACTION_FORMAT  # no em dash
+
+
+def odd_commands() -> Iterator[Any]:
+    """Every command type with each key, in turn, given an odd value, and an unknown key."""
+    odd: list[Any] = [None, True, 0, -1, 7, 2**32, 2**70, 1.5, 1e39, float("nan"), "", "x"]
+    odd += ["#", "#abc", "#12", "q", "top", "Mid Lane", "blue haste camp", "Health Potion"]
+    odd += [[], [1], [1, 2], [1, 2, 3], [1e39, 0], ["Q", "q", "x"], {}, {"type": "hold"}]
+    templates: list[dict[str, Any]] = [
+        {"type": "hold"},
+        {"type": "move_to", "point": [100, 100]},
+        {"type": "attack_unit", "target": 12, "cast": ["Q"]},
+        {"type": "attack_move", "point": "top river"},
+        {"type": "farm", "lane": "top"},
+        {"type": "push", "lane": "mid"},
+        {"type": "clear_camp", "camp": "red golem camp"},
+        {"type": "take_objective", "objective": "titan"},
+        {"type": "follow", "ally": "jungle"},
+        {"type": "retreat"},
+        {"type": "cast", "ability": "q", "unit": 3},
+        {"type": "cast", "ability": "e", "point": [1, 2]},
+        {"type": "flash", "point": [1, 2]},
+        {"type": "smite", "target": "#3"},
+        {"type": "heal"},
+        {"type": "recall"},
+        {"type": "buy", "item": "boots"},
+        {"type": "sell", "item": "Boots"},
+        {"type": "use_potion"},
+        {"type": "level_up", "ability": "Q"},
+        {"type": "place_ward", "point": "bot river", "kind": "sentry"},
+        {"type": "ping", "point": [6000, 6000], "kind": "danger"},
+    ]
+    for template in templates:
+        yield template
+        for key in [*template, "pos"]:
+            for value in odd:
+                yield {**template, key: value}
+    yield from odd
+
+
+def test_any_decision_issues_without_raising(catalog: Catalog) -> None:
+    """Whatever a reply holds, every command parsed from it is one `Engine.issue` takes."""
+    commands = list(odd_commands())
+    engines = [Engine(1) for _ in range(10)]
+    read = errors = 0
+    for command in commands:
+        for decision_ in [{"standing_order": command}, {"actions": [command, command]}]:
+            text = json.dumps(decision_)
+            for seat in range(10):
+                decision = parse_decision(text, seat, catalog)
+                assert decision.valid
+                issues_cleanly(engines[seat], seat, decision)
+                read += (decision.standing_order is not None) + len(decision.actions)
+                errors += len(decision.errors)
+    # Both paths are well exercised (about 1,000 elements read and 56,000 errors).
+    assert read > 500 and errors > 20_000
+
+
+def test_large_mixed_decision(catalog: Catalog) -> None:
+    """Good elements stand beside bad ones; the bad are dropped, each with its error."""
+    actions: list[Any] = [
+        {"type": "level_up", "ability": "q"},
+        {"type": "buy", "item": "Boots"},
+        {"type": "buy", "item": "excalibur"},
+        "recall",
+        {"type": "cast", "ability": "W", "unit": "#4"},
+        {"type": "place_ward", "point": "Top River"},
+        {"type": "ping", "point": [1, 2, 3], "kind": "danger"},
+        {"type": "use_potion"},
+        {"type": "heal"},
+    ]
+    text = "thinking {not this}\n" + json.dumps(
+        {
+            "standing_order": {"type": "push", "lane": "top"},
+            "actions": actions,
+            "chat": "Pushing top",
+            "notes": "Buy boots next.",
+            "plan": "ignored",
+        }
+    )
+    river = catalog.landmark("top river")
+    assert river is not None
+    for seat in range(10):
+        decision = parse_decision(text, seat, catalog)
+        assert decision.standing_order == {"type": "push", "lane": "top"}
+        assert decision.actions == [
+            {"type": "level_up", "ability": "Q"},
+            {"type": "buy", "item": "boots"},
+            {"type": "cast", "ability": "W", "unit": 4},
+            {"type": "place_ward", "point": list(river), "kind": "stealth"},
+            {"type": "use_potion"},
+        ]
+        assert decision.errors == [
+            'actions[2]: unknown item "excalibur"',
+            'actions[3]: must be an object, got "recall"',
+            "actions[6]: point must be [x, y] or a landmark name, got an array",
+            "actions[8]: dropped, at most 8 actions are taken",
+        ]
+        assert (decision.chat, decision.notes) == ("Pushing top", "Buy boots next.")
+        issues_cleanly(Engine(1), seat, decision)
