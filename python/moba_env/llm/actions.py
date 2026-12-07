@@ -367,7 +367,7 @@ ACTION_FORMAT = "\n".join(
             f" ping kind: {_one_of(_PING_KINDS)}."
         ),
         "An order or action that cannot be read is dropped and reported to you next turn.",
-        "Examples:",
+        "Examples, written for blue top at the start; use points and names that fit you:",
         *(json.dumps(example) for example in EXAMPLE_DECISIONS),
     ]
 )

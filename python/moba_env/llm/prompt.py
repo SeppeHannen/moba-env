@@ -208,7 +208,7 @@ def _rules(catalog: Catalog) -> list[str]:
             " range in that direction (then into the map) and still cast; a ward point beyond its"
             " placement range, and an ability or Smite aimed at a unit beyond its range, are"
             " refused (out_of_range). Range to a unit counts from edge to edge, so it reaches a"
-            " little past the center distance d you are shown; ward placement, the fountain, and"
+            " little past the center distance d you are shown. Ward placement, the fountain, and"
             " shared experience count from your center."
         ),
         (

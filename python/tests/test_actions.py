@@ -243,7 +243,12 @@ def test_format_example_wards_are_placeable_as_written(catalog: Catalog) -> None
             if action["type"] == "place_ward":
                 assert result is None, (example, result)
                 placed += 1
-    assert placed == 2
+    wards = sum(
+        action["type"] == "place_ward"
+        for example in EXAMPLE_DECISIONS
+        for action in example.get("actions", [])
+    )
+    assert placed == wards >= 1
 
 
 def test_last_object_wins_over_earlier_examples(catalog: Catalog) -> None:

@@ -498,7 +498,7 @@ def test_rules_wording_matches_the_engine(catalog: Catalog) -> None:
     assert f"drawn {num(catalog.raw['rules']['jungle']['leash_range'])} from their camp." in text
     assert "farm waits in the lane a little behind your front minion" in text
     assert "farm goes to the lane's front" not in text
-    assert "ward placement, the fountain, and shared experience count from your center" in text
+    assert "Ward placement, the fountain, and shared experience count from your center" in text
     assert "centre" not in text.lower()
 
 
