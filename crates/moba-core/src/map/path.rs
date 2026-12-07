@@ -198,6 +198,39 @@ mod tests {
         assert!(g.is_walkable(last));
         assert!(last.distance(Vec2::new(5050.0, 500.0)) < 100.0);
     }
+    /// From inside a wall the path leaves by the wall's near face, and from off the
+    /// map it starts at the walkable point nearest; to a point off the map it ends at
+    /// the walkable point nearest that. Every waypoint is walkable and each leg after
+    /// the first is a clear line.
+    #[test]
+    fn paths_from_a_wall_or_off_the_map_and_to_off_the_map() {
+        let g = walled();
+        let check = |from: Vec2, to: Vec2| {
+            let p = find_path(&g, from, to).expect("a route");
+            assert!(p.iter().all(|&w| g.is_walkable(w)), "{from:?}: {p:?}");
+            assert!(p.windows(2).all(|w| g.line_of_sight(w[0], w[1])), "{p:?}");
+            assert_eq!(p.last(), Some(&g.nearest_walkable(to)), "{from:?}: {p:?}");
+            p
+        };
+        let west = Vec2::new(4000.0, 500.0);
+        // Inside the wall, 10 from its west face: out to the west, not round its end.
+        let in_wall = Vec2::new(5010.0, 500.0);
+        assert!(!g.is_walkable(in_wall));
+        let p = check(in_wall, west);
+        assert!(p.iter().all(|w| w.x < 5000.0 && w.y < 1000.0), "{p:?}");
+        // Off the map's west edge, and on to a point off its east edge, beyond the
+        // wall: round the wall's north end.
+        let (off_west, off_east) = (Vec2::new(-300.0, 500.0), Vec2::new(20000.0, 500.0));
+        for off in [off_west, off_east] {
+            assert!(!g.is_walkable(off));
+        }
+        let p = check(off_west, west);
+        assert!(p.iter().all(|w| w.x < 5000.0 && w.y < 1000.0), "{p:?}");
+        let p = check(off_west, off_east);
+        assert!(p.iter().any(|w| w.y > 11000.0), "{p:?}");
+        assert!(g.nearest_walkable(off_east).x > 11900.0);
+    }
+
     /// Wall-clock benchmark, kept out of CI. Run locally with `cargo test --release -p moba-core -- --ignored bench_ --test-threads 1 --nocapture`.
     #[test]
     #[ignore]

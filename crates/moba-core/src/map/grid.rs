@@ -344,6 +344,57 @@ mod tests {
         assert!(g.is_walkable(p) && p.x < 5000.0);
     }
     #[test]
+    fn flash_onto_its_own_point_stays_there() {
+        let g = walled();
+        for p in [Vec2::new(4000.0, 500.0), Vec2::new(5050.0, 500.0)] {
+            assert_eq!(g.flash_destination(p, p), p);
+        }
+    }
+
+    /// On the standard map, `nearest_walkable` of points in walls and off the map is
+    /// what a search of every cell finds: the clamped point when its cell is open,
+    /// else the nearest open cell centre, ties broken as its doc says.
+    #[test]
+    fn nearest_walkable_matches_a_search_of_every_cell() {
+        let map = crate::map::MapData::standard();
+        let g = &map.grid;
+        let axis = GRID_W as i32 - 1;
+        let open: Vec<(i32, i32)> = (0..GRID_W)
+            .flat_map(|iy| (0..GRID_W).map(move |ix| (ix, iy)))
+            .filter(|&(ix, iy)| g.cell_open(ix, iy))
+            .map(|(ix, iy)| (ix as i32, iy as i32))
+            .collect();
+        let search = |p: Vec2| {
+            let p = Vec2::new(p.x.clamp(0.0, MAP_SIZE - 0.5), p.y.clamp(0.5, MAP_SIZE));
+            if g.is_walkable(p) {
+                return p;
+            }
+            let centre = |(ix, iy): (i32, i32)| cell_center(ix as usize, iy as usize);
+            let key = |c: (i32, i32)| {
+                let (ix, iy) = c;
+                let d = centre(c).distance_sq(p);
+                (d, (ix + iy - axis).abs(), ix - iy, ix + iy)
+            };
+            let best = (open.iter().map(|&c| (key(c), c)))
+                .min_by(|a, b| a.0.partial_cmp(&b.0).expect("finite distances"));
+            centre(best.expect("open cells").1)
+        };
+        let mut checked = 0;
+        // Every 125 units, cell corners included, from 500 outside the map.
+        for i in -4..=100 {
+            for j in -4..=100 {
+                let p = Vec2::new(i as f32 * 125.0, j as f32 * 125.0);
+                if g.is_walkable(p) {
+                    continue;
+                }
+                assert_eq!(g.nearest_walkable(p), search(p), "{p:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 2000, "{checked}");
+    }
+
+    #[test]
     fn nearest_walkable_clamps_into_map() {
         let g = walled();
         assert!(g.is_walkable(g.nearest_walkable(Vec2::new(-500.0, 20000.0))));

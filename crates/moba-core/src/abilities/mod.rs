@@ -778,6 +778,18 @@ mod tests {
         assert_eq!(g.champion(VESPER).pos, p + east(400.0));
     }
 
+    /// A Flash onto the caster's own point is paid for and leaves it where it is.
+    #[test]
+    fn flash_onto_its_own_point_stays_there() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        place(&mut g, VESPER, p);
+        assert_eq!(flash(&mut g, VESPER, p), Ok(()));
+        assert!(g.champion_state(VESPER).flash_ready_at > g.tick);
+        g.tick();
+        assert_eq!(g.champion(VESPER).pos, p);
+    }
+
     #[test]
     fn flash_moves_400_and_crosses_walls() {
         let mut g = sandbox();
