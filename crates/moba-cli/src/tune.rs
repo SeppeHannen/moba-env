@@ -262,7 +262,7 @@ mod tests {
     fn on_target() -> MetricsSummary {
         let mid = |m: Metric| Some((m.target().min + m.target().max) / 2.0);
         MetricsSummary {
-            games: 8,
+            games: 40,
             game_length_mins: mid(GameLength),
             core_destroyed_pct: mid(CoreDestroyed),
             blue_win_pct: mid(BlueWinRate),

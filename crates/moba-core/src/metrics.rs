@@ -26,6 +26,8 @@ const GOLD_LEAD_MINUTE: f32 = 15.0;
 const BIG_ITEM_COST: f32 = 2500.0;
 /// More than this long without enemy-champion damage ends an engagement.
 const ENGAGEMENT_GAP_SECS: f32 = 3.0;
+/// The fewest games the side-balance target holds over (spec section 6.13).
+const SIDE_BALANCE_GAMES: usize = 40;
 /// The level of the mirror duels (spec section 6.13).
 const DUEL_LEVEL: u8 = 6;
 /// How far apart the duellists start, centre to centre.
@@ -203,13 +205,25 @@ impl Measurement {
 
 /// Every value of `s` with its target, in `TARGETS` order, with one duel entry per
 /// champion in `s.duel_ttk_secs` (none when it is empty). Each row's value is picked
-/// by its `key`, so the order of `TARGETS` decides only the order of the result.
+/// by its `key`, so the order of `TARGETS` decides only the order of the result. The
+/// Blue win rate of fewer than 40 games has no value, its label giving the count.
 pub fn measurements(s: &MetricsSummary) -> Vec<Measurement> {
     let mut all = Vec::new();
     for target in TARGETS {
         let value = match target.key {
             Metric::GameLength => s.game_length_mins,
             Metric::CoreDestroyed => s.core_destroyed_pct,
+            Metric::BlueWinRate if s.games < SIDE_BALANCE_GAMES => {
+                all.push(Measurement {
+                    label: format!(
+                        "{} ({} games, {SIDE_BALANCE_GAMES} or more needed)",
+                        target.metric, s.games
+                    ),
+                    value: None,
+                    target,
+                });
+                continue;
+            }
             Metric::BlueWinRate => s.blue_win_pct,
             Metric::LanerLevelAt6 => s.laner_level[0],
             Metric::LanerLevelAt16 => s.laner_level[1],
@@ -703,6 +717,20 @@ mod tests {
         assert_eq!(misses.len(), 3, "{misses:?}");
         assert!(misses[1].contains("Vesper"), "{misses:?}");
         assert!(misses[2].contains("first outer tower"), "{misses:?}");
+    }
+
+    /// The side-balance target holds over 40 or more games (spec section 6.13): over
+    /// fewer, the Blue win rate has no value, so it misses, and its label says why.
+    #[test]
+    fn side_balance_needs_40_games() {
+        let mut s = on_target();
+        assert_eq!(s.games, 40);
+        assert!(target_misses(&s).is_empty());
+        s.games = 39;
+        assert_eq!(
+            target_misses(&s),
+            ["Blue win rate (39 games, 40 or more needed): n/a, target 40 to 60%"]
+        );
     }
 
     /// Row `i` of `TARGETS` is keyed by the `i`-th `Metric`, and there are as many
