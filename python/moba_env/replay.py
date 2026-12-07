@@ -17,8 +17,12 @@ must be the engine's. The stats count the commands issued and rejected for each 
 so they also catch a rejected command added or dropped, which changes no state. The
 snapshots must come at tick 0, every 10 ticks, and at the game's end, and each tick's
 commands after the snapshot before them. Verification stops at the first difference,
-since everything after it differs too. A replay whose match was aborted verifies up to
-its last snapshot; one that just stops (a crash, a cut file) does not verify.
+since everything after it differs too.
+
+A replay whose match was aborted verifies up to its last snapshot, and its tail too:
+the engine plays on to the aborted line's tick (before the next snapshot was due),
+where the events since the last snapshot and each seat's stats must be those recorded.
+A replay that just stops (a crash, a cut file) does not verify.
 """
 
 import itertools
@@ -136,7 +140,7 @@ class _Replay:
         elif kind == "end":
             self._end(self.engine, line["outcome"], line["seat_stats"])
         elif kind == "aborted":
-            self.ending = "aborted"
+            self._aborted(self.engine, line["tick"], line["reason"], line["seat_stats"])
         else:
             raise _Mismatch(f"unknown line type {_json(kind)}")
 
@@ -189,6 +193,12 @@ class _Replay:
             )
         if tick != due and engine.outcome is None:
             raise _Mismatch(f"a snapshot at tick {tick}, off the grid, before the game's end")
+        self._check_events(engine, tick)
+        self.last = tick
+        self.snapshots += 1
+
+    def _check_events(self, engine: Engine, tick: int) -> None:
+        """Checks the events recorded since the last check against the engine's."""
         events = engine.events(self.events_checked)
         pairs = itertools.zip_longest(events, self.events)
         for i, (event, recorded) in enumerate(pairs, self.events_checked):
@@ -199,8 +209,6 @@ class _Replay:
                 )
         self.events_checked += len(events)
         self.events = []
-        self.last = tick
-        self.snapshots += 1
 
     def _end(self, engine: Engine, outcome: dict[str, Any], stats: list[dict[str, Any]]) -> None:
         if engine.outcome is None:
@@ -209,6 +217,20 @@ class _Replay:
             raise _Mismatch(f"the outcome is {_json(engine.outcome)}, recorded as {_json(outcome)}")
         _check_stats(engine, stats, "the end")
         self.ending = "end"
+
+    def _aborted(self, engine: Engine, tick: int, reason: str, stats: list[dict[str, Any]]) -> None:
+        if not isinstance(reason, str):
+            raise _Mismatch(f"the aborted line's reason is {_json(reason)}, not text")
+        what = f"the aborted line at tick {tick}"
+        if tick < engine.tick:
+            raise _Mismatch(f"{what} comes after tick {engine.tick}")
+        due = 0 if self.last is None else self.last + SNAPSHOT_TICKS
+        if tick > due:
+            raise _Mismatch(f"no snapshot at tick {due}, before {what}")
+        self._play_to(engine, tick, what)
+        self._check_events(engine, tick)
+        _check_stats(engine, stats, "the aborted line")
+        self.ending = "aborted"
 
     @staticmethod
     def _play_to(engine: Engine, tick: int, what: str) -> None:

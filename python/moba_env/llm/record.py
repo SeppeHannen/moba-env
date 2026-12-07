@@ -8,8 +8,9 @@
   `entries` issued on it, in issue order), `event` (`tick`, `event`), and `snapshot`
   (`Engine.snapshot()`, at tick 0, every 10 ticks, and at the game's end); and last
   `end` (`outcome`) or, when the match did not finish, `aborted` (`reason` and the
-  `tick`), each with `seat_stats` (`Engine.seat_stats()`, which count the commands
-  issued and rejected). `moba_env.replay.verify_replay` plays it again.
+  `tick`, after the commands and events not yet written), each with `seat_stats`
+  (`Engine.seat_stats()`, which count the commands issued and rejected).
+  `moba_env.replay.verify_replay` plays it again.
 - `transcripts/seat-<n>.system.txt`, the system prompt of each seat a model plays,
   and `transcripts/seat-<n>.jsonl`, one line per call of it: `tick`, `game_secs`,
   `user_message`, the reply's `text` and `reasoning`, `usage` (`prompt_tokens`,
@@ -54,6 +55,8 @@ class FileRecorder:
         self._engine: Engine | None = None
         self._replay: TextIO | None = None
         self._transcripts: dict[int, TextIO] = {}
+        # The engine's events written so far.
+        self._events_written = 0
 
     def start(self, config: MatchConfig, catalog: Catalog, engine: Engine) -> None:
         self._engine = engine
@@ -81,6 +84,7 @@ class FileRecorder:
     def events(self, entries: list[dict[str, Any]]) -> None:
         for entry in entries:
             self._write({"type": "event", "tick": entry["tick"], "event": entry["event"]})
+            self._events_written += 1
 
     def snapshot(self, snap: dict[str, Any]) -> None:
         self._write({"type": "snapshot", **snap})
@@ -133,6 +137,10 @@ class FileRecorder:
             # `start` may have failed before the replay was opened.
             engine = self._engine
             if self._replay is not None and engine is not None:
+                # What the round or step the match stopped in issued and played,
+                # which never reached `commands` or `events`.
+                self.commands(engine.drain_command_log())
+                self.events(engine.events(self._events_written))
                 stats = engine.seat_stats()
                 self._write(
                     {"type": "aborted", "reason": reason, "tick": engine.tick, "seat_stats": stats}

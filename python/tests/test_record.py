@@ -14,7 +14,7 @@ from moba_env import Engine, __version__
 from moba_env.llm.adapter import Completion, Messages
 from moba_env.llm.config import parse_config
 from moba_env.llm.record import FileRecorder
-from moba_env.llm.runner import run_match
+from moba_env.llm.runner import CallRecord, run_match
 from moba_env.replay import VerifyReport, verify_replay
 
 # What each Blue stub seat replies, by role; Red is bots.
@@ -471,6 +471,10 @@ DAMAGES: dict[str, tuple[Any, str]] = {
         changed("end", None, lambda line: line["seat_stats"][9].update(issued=0)),
         "the end: seat 9's stats replay as",
     ),
+    "end turned aborted": (
+        lambda replay: replay[:-1] + [{**replay[-1], "type": "aborted", "reason": "x", "tick": 0}],
+        "the aborted line at tick 0 comes after tick 160",
+    ),
     "outcome changed": (
         changed("end", None, lambda line: line["outcome"].update(winner="blue")),
         "the outcome is",
@@ -540,6 +544,118 @@ def test_snapshot_off_the_grid_fails(tmp_path: Path) -> None:
     assert report.mismatches[0].endswith(
         "a snapshot at tick 45, off the grid, before the game's end"
     )
+
+
+class FailsAt(FileRecorder):
+    """A `FileRecorder` whose `call` for seat `seat`, or whose `snapshot`, fails at tick
+    `tick` as a full disk would."""
+
+    def __init__(self, out_dir: Path, where: str, tick: int, seat: int | None = None) -> None:
+        super().__init__(out_dir)
+        self.where, self.tick, self.seat = where, tick, seat
+
+    def call(self, seat: int, record: CallRecord) -> None:
+        if (self.where, record.tick, seat) == ("call", self.tick, self.seat):
+            raise OSError("disk full")
+        super().call(seat, record)
+
+    def snapshot(self, snap: dict[str, Any]) -> None:
+        if (self.where, snap["tick"]) == ("snapshot", self.tick):
+            raise OSError("disk full")
+        super().snapshot(snap)
+
+
+def record_aborted(text: str, out: Path, where: str, tick: int, seat: int | None = None) -> None:
+    with pytest.raises(OSError, match="disk full"):
+        asyncio.run(run_match(parse_config(text), recorder=FailsAt(out, where, tick, seat)))
+
+
+def test_aborted_replay_keeps_the_round_it_stopped_in(tmp_path: Path) -> None:
+    """Writing seat 3's transcript fails in the round at tick 80, after seats 0 to 3
+    issued their decisions: those commands reach the replay, and it verifies."""
+    record_aborted(mixed(8), tmp_path, "call", 80, seat=3)
+    replay = lines(tmp_path / "replay.jsonl")
+    last = replay[where(replay, "snapshot", 80) + 1 :]
+    assert [line["type"] for line in last] == ["commands", "aborted"]
+    assert {e["seat"] for e in last[0]["entries"]} == {0, 1, 2, 3}
+    assert {e["tick"] for e in last[0]["entries"]} == {80}
+    assert (last[1]["reason"], last[1]["tick"]) == ("OSError: disk full", 80)
+    report = verify_replay(tmp_path / "replay.jsonl")
+    assert report == VerifyReport(ok=True, ticks=80, snapshots_checked=9, mismatches=[])
+
+
+@pytest.fixture(scope="module")
+def aborted_replay(tmp_path_factory: pytest.TempPathFactory) -> list[Any]:
+    """The replay of an 8-second stub match whose last snapshot, at its end, failed to
+    write: it ends with the game_over event after the snapshot at tick 150, then the
+    aborted line at tick 160."""
+    out = tmp_path_factory.mktemp("aborted")
+    record_aborted(stubs(8), out, "snapshot", 160)
+    return lines(out / "replay.jsonl")
+
+
+def test_aborted_replay_verifies_its_tail(tmp_path: Path, aborted_replay: list[Any]) -> None:
+    assert [line["type"] for line in aborted_replay[-3:]] == ["snapshot", "event", "aborted"]
+    assert aborted_replay[-3]["tick"] == 150 and aborted_replay[-1]["tick"] == 160
+    report = verify_replay(write(tmp_path / "replay.jsonl", aborted_replay))
+    assert report == VerifyReport(ok=True, ticks=150, snapshots_checked=16, mismatches=[])
+
+
+def aborted_line(change: Callable[[dict[str, Any]], Any]) -> Any:
+    def damage(replay: list[Any]) -> list[Any]:
+        change(replay[-1])
+        return replay
+
+    return damage
+
+
+FAKE_EVENT = {"type": "event", "tick": 155, "event": {"type": "fake"}}
+
+ABORTED_DAMAGES: dict[str, tuple[Any, str]] = {
+    "tick before the last snapshot": (
+        aborted_line(lambda line: line.update(tick=140)),
+        "the aborted line at tick 140 comes after tick 150",
+    ),
+    "tick past the next snapshot": (
+        aborted_line(lambda line: line.update(tick=170)),
+        "no snapshot at tick 160, before the aborted line at tick 170",
+    ),
+    "tick not a number": (aborted_line(lambda line: line.update(tick="x")), "TypeError"),
+    "reason not text": (aborted_line(lambda line: line.update(reason=1)), "reason is 1, not text"),
+    "reason missing": (aborted_line(lambda line: line.pop("reason")), "KeyError: 'reason'"),
+    "stats changed": (
+        aborted_line(lambda line: line["seat_stats"][0].update(rejected=5)),
+        "the aborted line: seat 0's stats replay as",
+    ),
+    "trailing event dropped": (
+        lambda replay: replay[:-2] + replay[-1:],
+        "tick 160: event 0 replays as",
+    ),
+    "trailing event faked": (
+        lambda replay: replay[:-1] + [FAKE_EVENT] + replay[-1:],
+        "tick 160: event 1 replays as null",
+    ),
+    "cut at a snapshot, a fake event, and a fake aborted line": (
+        lambda replay: (
+            replay[: where(replay, "snapshot", 50) + 1]
+            + [FAKE_EVENT, {"type": "aborted", "reason": 1, "tick": -5}]
+        ),
+        "aborted line",
+    ),
+}
+
+
+@pytest.mark.parametrize("damage", ABORTED_DAMAGES)
+def test_damaged_aborted_replay_fails(
+    tmp_path: Path, aborted_replay: list[Any], damage: str
+) -> None:
+    harm, said = ABORTED_DAMAGES[damage]
+    report = verify_replay(
+        write(tmp_path / "replay.jsonl", harm(json.loads(json.dumps(aborted_replay))))
+    )
+    assert not report.ok
+    assert len(report.mismatches) == 1
+    assert said in report.mismatches[0], report.mismatches
 
 
 def test_invalid_utf8_fails(tmp_path: Path, short_replay: list[Any]) -> None:
