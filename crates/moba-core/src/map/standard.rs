@@ -453,6 +453,92 @@ mod tests {
             (4, 3, 2, 1)
         );
     }
+    /// Walkable arcs of the circle of `radius` around `p`, sampled every half degree.
+    fn openings(m: &MapData, p: Vec2, radius: f32) -> usize {
+        let n = 720;
+        let open: Vec<bool> = (0..n)
+            .map(|k| {
+                let a = k as f32 / n as f32 * std::f32::consts::TAU;
+                m.grid.is_walkable(p + Vec2::new(a.cos(), a.sin()) * radius)
+            })
+            .collect();
+        (0..n)
+            .filter(|&k| open[k] && !open[(k + n - 1) % n])
+            .count()
+    }
+
+    /// The Ember pit opens two ways (toward each team's side of the river) and the
+    /// Titan pit three (each side and the map centre): circles through their walls
+    /// cross that many gaps.
+    #[test]
+    fn ember_pit_has_two_openings_and_titan_pit_three() {
+        let m = m();
+        for radius in [650.0, 700.0, 750.0, 800.0] {
+            assert_eq!(openings(&m, m.pit(Objective::Ember), radius), 2, "{radius}");
+            assert_eq!(openings(&m, m.pit(Objective::Titan), radius), 3, "{radius}");
+        }
+    }
+
+    /// Every monster spawns on walkable ground: each camp monster at its offset from
+    /// the camp, and the epic monsters at their pits.
+    #[test]
+    fn monster_spawn_spots_are_walkable() {
+        let m = m();
+        for c in &m.camps {
+            for &o in &c.monster_offsets {
+                assert!(m.grid.is_walkable(c.pos + o), "{:?} {o:?}", c.kind);
+            }
+        }
+        for p in m.pits {
+            assert!(m.grid.is_walkable(p), "{p:?}");
+        }
+    }
+
+    /// How far along `lane`, from its start, the point of it nearest `p` lies.
+    fn along(lane: &[Vec2], p: Vec2) -> f32 {
+        let (mut walked, mut best) = (0.0, (f32::MAX, 0.0));
+        for w in lane.windows(2) {
+            let ab = w[1] - w[0];
+            let t = ((p - w[0]).dot(ab) / ab.length_sq()).clamp(0.0, 1.0);
+            let d = p.distance(w[0] + ab * t);
+            if d < best.0 {
+                best = (d, walked + ab.length() * t);
+            }
+            walked += ab.length();
+        }
+        best.1
+    }
+
+    /// Walking each lane out from its team's base, the barracks comes first, then
+    /// the base, inner, and outer towers.
+    #[test]
+    fn lane_structures_lie_in_order_out_from_the_base() {
+        let m = m();
+        for team in Team::ALL {
+            for lane in Lane::ALL {
+                let path = &m.lanes[team.index()][lane.index()];
+                let at = |kind: StructureKind| {
+                    let s = m
+                        .structures
+                        .iter()
+                        .find(|s| s.team == team && s.kind == kind);
+                    along(path, s.expect("every lane structure exists").pos)
+                };
+                let tower = |tier| at(StructureKind::Tower { lane, tier });
+                let order = [
+                    at(StructureKind::Barracks { lane }),
+                    tower(TowerTier::Base),
+                    tower(TowerTier::Inner),
+                    tower(TowerTier::Outer),
+                ];
+                assert!(
+                    order.windows(2).all(|w| w[0] < w[1]),
+                    "{team:?} {lane:?}: {order:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn everything_reachable_from_blue_fountain() {
         let m = m();
