@@ -224,18 +224,24 @@ def _unit_groups(t: _Text, units: list[dict[str, Any]], name: str) -> list[str]:
 
 def render_observation(obs: dict[str, Any], catalog: Catalog) -> str:
     """`obs` (`Engine.observe`) as the compact text a model reads, one fact group a line."""
-    me = obs["me"]
-    t = _Text(catalog, me["pos"])
-    team = obs["team"]
-    secs = obs["game_secs"]
-    lines = []
+    t = _Text(catalog, obs["me"]["pos"])
+    lines = [*_news(t, obs), *_me(t, obs), *_champions(t, obs), *_units(t, obs)]
+    return "\n".join([*lines, *_structures(t, obs)])
 
+
+def _sides(obs: dict[str, Any]) -> list[str]:
+    """The teams, the seat's own first."""
+    return sorted(TEAMS, key=lambda name: name != obs["team"])
+
+
+def _news(t: _Text, obs: dict[str, Any]) -> list[str]:
+    """Time and score, the epic objectives, and the announcements and pings."""
+    secs = obs["game_secs"]
     score = "; ".join(
         f"{name}: {s['kills']} kills, {s['structures_destroyed']} structures destroyed,"
         f" {s['ember_stacks']} ember stacks"
         for name, s in zip(TEAMS, obs["score"]["teams"], strict=True)
     )
-    lines.append(f"time {clock(secs)}; score {score}")
     objectives = []
     for o in obs["objectives"]:
         if o["alive"]:
@@ -245,8 +251,8 @@ def render_observation(obs: dict[str, Any], catalog: Catalog) -> str:
         else:
             objectives.append(f"{o['objective']} down")
     if (blessing := obs["score"]["titan_blessing_secs"]) is not None:
-        objectives.append(f"{team} titan blessing for {math.ceil(blessing)}s")
-    lines.append("objectives: " + ", ".join(objectives))
+        objectives.append(f"{obs['team']} titan blessing for {math.ceil(blessing)}s")
+    lines = [f"time {clock(secs)}; score {score}", "objectives: " + ", ".join(objectives)]
     if obs["announcements"]:
         lines.append("events:")
         lines += [f"{t.when(a['tick'])} {t.event(a['event'])}" for a in obs["announcements"]]
@@ -257,8 +263,12 @@ def render_observation(obs: dict[str, Any], catalog: Catalog) -> str:
             f" at {t.at(p['pos'])}"
             for p in obs["pings"]
         ]
+    return lines
 
-    spell = catalog.champion(me["champion"])["summoner"]
+
+def _me(t: _Text, obs: dict[str, Any]) -> list[str]:
+    """The seat's own champion in full."""
+    me = obs["me"]
     stats = me["stats"]
     state = []
     if me["respawn_secs"] is not None:
@@ -275,31 +285,37 @@ def render_observation(obs: dict[str, Any], catalog: Catalog) -> str:
     if me["skill_points"]:
         state.append(f"skill points {me['skill_points']}")
     state += [f"gold {math.floor(me['gold'])}", f"ward charges {me['ward_charges']}"]
-    lines.append(f"you: {t.tag(obs['seat'])} #{me['id']} " + ", ".join(state))
     abilities = [
         f"{slot} rank {rank} {_ready(cd)}" if rank else f"{slot} not learned"
         for slot, rank, cd in zip("QWER", me["ranks"], me["cooldowns_secs"], strict=True)
     ]
-    lines.append(
-        f"abilities: {', '.join(abilities)}; flash {_ready(me['flash_cd_secs'])},"
-        f" {spell} {_ready(me['spell_cd_secs'])}"
-    )
-    lines.append(
-        "stats: "
-        + ", ".join(
-            f"{key.replace('_', ' ')} {num(v)}"
-            for key, v in stats.items()
-            if key not in ("max_hp", "max_mana")
-        )
-    )
-    lines.append(f"items: {t.items(me['items'])}")
-    lines.append(f"order: {t.order(me['order'])}")
+    spell = t.catalog.champion(me["champion"])["summoner"]
+    # Max HP and mana are on the first line.
+    shown = [
+        f"{key.replace('_', ' ')} {num(v)}"
+        for key, v in stats.items()
+        if key not in ("max_hp", "max_mana")
+    ]
+    lines = [
+        f"you: {t.tag(obs['seat'])} #{me['id']} " + ", ".join(state),
+        (
+            f"abilities: {', '.join(abilities)}; flash {_ready(me['flash_cd_secs'])},"
+            f" {spell} {_ready(me['spell_cd_secs'])}"
+        ),
+        "stats: " + ", ".join(shown),
+        f"items: {t.items(me['items'])}",
+        f"order: {t.order(me['order'])}",
+    ]
     if me["statuses"]:
         lines.append("statuses: " + ", ".join(_status(s) for s in me["statuses"]))
+    return lines
 
-    lines.append("allies:")
+
+def _champions(t: _Text, obs: dict[str, Any]) -> list[str]:
+    """The allies, the enemies the team sees, and the enemies it does not."""
+    lines = ["allies:"]
     for ally in obs["allies"]:
-        spell = catalog.champion(ally["champion"])["summoner"]
+        spell = t.catalog.champion(ally["champion"])["summoner"]
         r = "R not learned" if ally["r_cd_secs"] is None else f"R {_ready(ally['r_cd_secs'])}"
         if ally["respawn_secs"] is not None:
             where = f"dead, back in {math.ceil(ally['respawn_secs'])}s"
@@ -325,34 +341,36 @@ def render_observation(obs: dict[str, Any], catalog: Catalog) -> str:
     seen = {enemy["seat"] for enemy in obs["enemies"]}
     hidden = [
         t.tag(s["seat"])
-        for s in catalog.raw["seats"]
-        if s["team"] != team and s["seat"] not in seen
+        for s in t.catalog.raw["seats"]
+        if s["team"] != obs["team"] and s["seat"] not in seen
     ]
     if hidden:
         lines.append("not in sight: " + ", ".join(hidden))
+    return lines
 
-    sides = sorted(TEAMS, key=lambda name: name != team)
+
+def _units(t: _Text, obs: dict[str, Any]) -> list[str]:
+    """Minions by lane and team, monsters by camp, and wards by team."""
     units = obs["units"]
     minions = [u for u in units if u["kind"]["type"] == "minion"]
     minion_lines = []
     for lane in _LANES:
-        for side in sides:
+        for side in _sides(obs):
             group = [u for u in minions if u["team"] == side and u["kind"]["lane"] == lane]
             if group:
                 minion_lines.append(
                     f"{side} {lane}: " + "; ".join(_unit_groups(t, group, "minion"))
                 )
-    if minion_lines:
-        lines += ["minions:", *minion_lines]
+    lines = ["minions:", *minion_lines] if minion_lines else []
     monsters = [u for u in units if u["kind"]["type"] == "monster"]
     if monsters:
         lines += ["monsters:", *_unit_groups(t, monsters, "monster")]
     ward_lines = []
-    for side in sides:
+    for side in _sides(obs):
         wards = [u for u in units if u["kind"]["type"] == "ward" and u["team"] == side]
         listed = [
             f"{w['kind']['ward']} {t.at(w['pos'])} {t.d(w['pos'])}"
-            if side == team
+            if side == obs["team"]
             else f"#{w['id']} {w['kind']['ward']} {_hp(w['hp'], w['max_hp'])}"
             f" {t.at(w['pos'])} {t.d(w['pos'])}"
             for w in wards
@@ -361,21 +379,25 @@ def render_observation(obs: dict[str, Any], catalog: Catalog) -> str:
             ward_lines.append(f"{side}: " + ", ".join(listed))
     if ward_lines:
         lines += ["wards:", *ward_lines]
+    return lines
 
-    lines.append("structures:")
-    for side in sides:
+
+def _structures(t: _Text, obs: dict[str, Any]) -> list[str]:
+    """Each team's standing structures, and its destroyed barracks until they return."""
+    lines = ["structures:"]
+    for side in _sides(obs):
         listed = []
         for s in obs["structures"]:
             if s["team"] != side:
                 continue
             name = structure_name(s["kind"])
             if s["alive"]:
-                ident = "" if side == team else f"#{s['id']} "
+                ident = "" if side == obs["team"] else f"#{s['id']} "
                 vulnerable = " vulnerable" if s["vulnerable"] else ""
                 near = math.dist(t.origin, s["pos"]) <= NEAR_STRUCTURE
                 d = f" {t.d(s['pos'])}" if near else ""
                 listed.append(f"{ident}{name} {_hp(s['hp'], s['max_hp'])}{vulnerable}{d}")
             elif s["respawn_secs"] is not None:
-                listed.append(f"{name} down, back {clock(secs + s['respawn_secs'])}")
+                listed.append(f"{name} down, back {clock(obs['game_secs'] + s['respawn_secs'])}")
         lines.append(f"{side}: " + ", ".join(listed))
-    return "\n".join(lines)
+    return lines
