@@ -152,6 +152,33 @@ class Engine:
         beside Flash); `summoners` (`name`, `text`, `cooldown`) for flash, smite, and
         heal; and `items` (`id`, `name`, `cost`, `max_stack`, `mods`).
         """
+    def snapshot(self) -> dict[str, Any]:
+        """The whole state, for recording and replays: omniscient, unlike `observe`.
+
+        Keys: `tick`, `game_secs`, `hash` (equal to `state_hash()`), `units`, `teams`
+        (`team_stats()`), and `objectives` (as observations show them). Each unit has
+        `id` (the engine's internal id, not any team's observed id), `kind`
+        (`"champion"`, `"minion"`, `"structure"`, `"monster"`, or `"ward"`), `team`,
+        `pos`, `hp`, `max_hp`, and `alive`, plus `seat`, `champion`, and `level` for a
+        champion, `minion` and `lane` for a minion, `structure` for a structure,
+        `monster` for a monster, and `ward` and `owner` (a seat) for a ward. Positions
+        and HP are rounded to 0.1 to keep replays small.
+        """
+    def team_stats(self) -> list[dict[str, Any]]:
+        """Blue's totals, then Red's.
+
+        Each has `gold_earned`, `xp` (summed over the team's champions), `kills`,
+        `structures_destroyed`, `ember_stacks`, and `titans` (Titans killed).
+        """
+    def seat_stats(self) -> list[dict[str, Any]]:
+        """Seats 0 to 9, in order.
+
+        Each has the champion's `kills`, `deaths`, `assists`, `minion_kills`,
+        `monster_kills`, `damage_to_champions`, and `gold_earned`; `objectives` (epic
+        objectives it is credited with killing); and `issued` and `rejected`, the
+        commands issued for the seat over the match (by Python or its bot) and how
+        many of those were refused.
+        """
     def advance(self, ticks: int) -> int:
         """Plays up to `ticks` ticks and returns how many it played.
 

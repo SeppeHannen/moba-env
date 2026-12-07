@@ -10,7 +10,7 @@
 use crate::wire::command::LogEntry;
 use crate::wire::{self, Named, Wire};
 use moba_core::bots::run_bot_match;
-use moba_core::{BotSeats, Command, Game, GameConfig, Reject, Seat};
+use moba_core::{BotSeats, Command, Game, GameConfig, Reject, Seat, Tick};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyIterator;
@@ -32,19 +32,24 @@ pub struct Engine {
 struct CommandLog {
     /// Those since the last `drain_command_log`, in issue order.
     entries: Vec<LogEntry>,
+    /// Per seat, over the whole match: commands issued, and how many were rejected.
+    issued: [u64; 10],
+    rejected: [u64; 10],
 }
 
 impl CommandLog {
     fn record(
         &mut self,
-        game: &Game,
+        tick: Tick,
         seat: Seat,
         source: String,
         command: Command,
         result: Result<(), Reject>,
     ) {
+        self.issued[usize::from(seat.0)] += 1;
+        self.rejected[usize::from(seat.0)] += u64::from(result.is_err());
         self.entries.push(LogEntry {
-            tick: game.tick,
+            tick,
             seat,
             source,
             command,
@@ -150,7 +155,8 @@ impl Engine {
         }
         let command = wire::command::parse(&self.game.map, command)?;
         let result = self.game.issue_observed(seat, command.clone());
-        self.log.record(&self.game, seat, source, command, result);
+        self.log
+            .record(self.game.tick, seat, source, command, result);
         Ok(result.err().map(Named::name))
     }
 
@@ -182,6 +188,31 @@ impl Engine {
         wire::to_python(py, &wire::catalog::catalog(&self.game))
     }
 
+    /// The whole state, omniscient and with internal unit ids, for recording and
+    /// replays: `tick`, `game_secs`, `hash` (`state_hash`), every unit with its
+    /// position and HP rounded to a tenth, `teams` (`team_stats`), and `objectives`.
+    fn snapshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        wire::to_python(py, &wire::snapshot::snapshot(&self.game))
+    }
+
+    /// Blue's totals, then Red's: `gold_earned`, `xp`, `kills`,
+    /// `structures_destroyed`, `ember_stacks`, and `titans`.
+    fn team_stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        wire::to_python(py, &wire::snapshot::team_stats(&self.game))
+    }
+
+    /// Seats 0 to 9: each champion's match log, its epic objective kills, and the
+    /// commands issued for it (`issued`) and how many of those were rejected.
+    fn seat_stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let CommandLog {
+            issued, rejected, ..
+        } = &self.log;
+        wire::to_python(
+            py,
+            &wire::snapshot::seat_stats(&self.game, issued, rejected),
+        )
+    }
+
     /// Plays up to `ticks` ticks and returns how many it played, fewer when the game
     /// ends first. Each tick the bots due decide, then the game ticks, as in
     /// `run_bot_match`. Other threads run meanwhile, but this engine stays borrowed: a
@@ -195,7 +226,7 @@ impl Engine {
             let mut played = 0;
             while played < ticks && game.outcome.is_none() {
                 for (seat, command, result) in bots.decide(game) {
-                    log.record(game, seat, "bot".to_owned(), command, result);
+                    log.record(game.tick, seat, "bot".to_owned(), command, result);
                 }
                 game.tick();
                 played += 1;

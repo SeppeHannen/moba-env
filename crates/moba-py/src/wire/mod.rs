@@ -11,6 +11,7 @@
 pub(crate) mod catalog;
 pub(crate) mod command;
 pub(crate) mod observation;
+pub(crate) mod snapshot;
 
 use moba_core::abilities::{Summoner, Targeting};
 use moba_core::champions::ChampionKind;

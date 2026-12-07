@@ -706,3 +706,140 @@ def test_catalog_names_are_command_names() -> None:
         assert engine.issue(0, {"type": "buy", "item": item["id"]}) in (None, *REJECTS)
     for seat in catalog["seats"][1:5]:
         assert engine.issue(0, {"type": "follow", "ally": seat["seat"]}) is None
+
+
+SNAPSHOT_KIND_KEYS = {
+    "champion": {"seat", "champion", "level"},
+    "minion": {"minion", "lane"},
+    "structure": {"structure"},
+    "monster": {"monster"},
+    "ward": {"ward", "owner"},
+}
+
+TEAM_STATS_KEYS = {
+    "gold_earned",
+    "xp",
+    "kills",
+    "structures_destroyed",
+    "ember_stacks",
+    "titans",
+}
+
+SEAT_STATS_KEYS = {
+    "kills",
+    "deaths",
+    "assists",
+    "minion_kills",
+    "monster_kills",
+    "damage_to_champions",
+    "gold_earned",
+    "objectives",
+    "issued",
+    "rejected",
+}
+
+
+@pytest.fixture(scope="module")
+def finished() -> Engine:
+    """A whole all-bot seed 1 match."""
+    engine = Engine(1, bot_seats=range(10))
+    while engine.outcome is None:
+        engine.advance(10_000)
+    return engine
+
+
+def test_snapshot_hash_matches_state_hash() -> None:
+    engine = Engine(1, bot_seats=range(10))
+    for _ in range(5):
+        snapshot = engine.snapshot()
+        assert snapshot["hash"] == engine.state_hash()
+        assert (snapshot["tick"], snapshot["game_secs"]) == (engine.tick, engine.game_secs)
+        engine.advance(1237)
+
+
+def test_snapshot_has_every_unit_rounded() -> None:
+    snapshot = played(9000).snapshot()
+    assert set(snapshot) == {"tick", "game_secs", "hash", "units", "teams", "objectives"}
+    kinds = set()
+    for unit in snapshot["units"]:
+        assert set(unit) - SNAPSHOT_KIND_KEYS[unit["kind"]] == {
+            "id",
+            "kind",
+            "team",
+            "pos",
+            "hp",
+            "max_hp",
+            "alive",
+        }
+        for x in (*unit["pos"], unit["hp"], unit["max_hp"]):
+            assert x == round(x, 1), unit
+        kinds.add(unit["kind"])
+    assert kinds == set(SNAPSHOT_KIND_KEYS)
+    ids = [unit["id"] for unit in snapshot["units"]]
+    assert ids == sorted(ids) and len(set(ids)) == len(ids)
+    # Internal ids: the 30 structures come first, then the champions in seat order.
+    champions = [u for u in snapshot["units"] if u["kind"] == "champion"]
+    assert [(c["id"], c["seat"]) for c in champions] == [(30 + s, s) for s in range(10)]
+    assert champions[0]["champion"] == "gravel"
+    structure = next(u for u in snapshot["units"] if u["kind"] == "structure")
+    assert structure["structure"] == {"type": "tower", "lane": "top", "tier": "outer"}
+    ward = next(u for u in snapshot["units"] if u["kind"] == "ward")
+    assert ward["ward"] in ("stealth", "sentry") and ward["owner"] in range(10)
+    assert [o["objective"] for o in snapshot["objectives"]] == ["ember", "titan"]
+    assert snapshot["objectives"] == played(9000).observe(0)["objectives"]
+
+
+def test_snapshot_teams_are_team_stats(finished: Engine) -> None:
+    assert finished.snapshot()["teams"] == finished.team_stats()
+
+
+def test_team_stats(finished: Engine) -> None:
+    teams = finished.team_stats()
+    assert len(teams) == 2 and all(set(t) == TEAM_STATS_KEYS for t in teams)
+    score = finished.observe(0)["score"]["teams"]
+    for team, scored in zip(teams, score, strict=True):
+        for key in ("kills", "structures_destroyed", "ember_stacks"):
+            assert team[key] == scored[key]
+        assert team["gold_earned"] > 0 and team["xp"] > 0
+    titans = [
+        e["event"]["team"]
+        for e in finished.events()
+        if e["event"]["type"] == "objective_killed" and e["event"]["objective"] == "titan"
+    ]
+    assert [t["titans"] for t in teams] == [titans.count("blue"), titans.count("red")]
+    winner = finished.outcome
+    assert winner is not None
+    blue_won = winner["winner"] == "blue"
+    assert teams[0 if blue_won else 1]["structures_destroyed"] > 0
+
+
+def test_seat_stats(finished: Engine) -> None:
+    seats = finished.seat_stats()
+    assert len(seats) == 10 and all(set(s) == SEAT_STATS_KEYS for s in seats)
+    teams = finished.team_stats()
+    for t, team in enumerate(teams):
+        assert sum(s["kills"] for s in seats[5 * t : 5 * t + 5]) <= team["kills"]
+    credited = [
+        e["event"]["by"]
+        for e in finished.events()
+        if e["event"]["type"] == "objective_killed" and e["event"]["by"] is not None
+    ]
+    assert [s["objectives"] for s in seats] == [credited.count(seat) for seat in range(10)]
+    assert all(s["issued"] > s["rejected"] >= 0 for s in seats)
+    assert all(isinstance(s["damage_to_champions"], float) for s in seats)
+
+
+def test_seat_stats_count_every_command() -> None:
+    engine = Engine(1, bot_seats=[5])
+    assert engine.issue(0, {"type": "buy", "item": "warcleaver"}) == "not_enough_gold"
+    assert engine.issue(0, {"type": "hold"}) is None
+    with pytest.raises(ValueError):
+        engine.issue(0, {"type": "hold", "x": 1})
+    engine.advance(100)
+    log = engine.drain_command_log()
+    stats = engine.seat_stats()
+    assert (stats[0]["issued"], stats[0]["rejected"]) == (2, 1)
+    bot = [e for e in log if e["seat"] == 5]
+    assert stats[5]["issued"] == len(bot) > 0
+    assert stats[5]["rejected"] == sum(e["result"] is not None for e in bot)
+    assert all(s["issued"] == 0 for i, s in enumerate(stats) if i not in (0, 5))
