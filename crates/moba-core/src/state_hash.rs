@@ -73,12 +73,12 @@ impl Game {
     ///
     /// It covers the tick; the config's seed, time cap, spawn switches, and every
     /// balance value (hashed on each call rather than cached, since `config.balance`
-    /// is public and a cached fingerprint could go stale); every unit, field by field (its kind's state, statuses, attack state,
-    /// path, dash, base and effective stats, and which teams see it); projectiles,
-    /// zones, pending casts, summoner spells, hits, and killing blows; events and
-    /// pings; the outcome; team totals and jungle timers; the next unit id and each
-    /// seat's champion id; and per team, its sightings, its vision sources, and the
-    /// units it saw go.
+    /// is public and a cached fingerprint could go stale); every unit, field by field
+    /// (its kind's state, statuses, attack state, path, dash, base and effective
+    /// stats, and which teams see it); projectiles, zones, pending casts, summoner
+    /// spells, hits, and killing blows; events and pings; the outcome; team totals and
+    /// jungle timers; the next unit id and each seat's champion id; and per team, its
+    /// sightings, its vision sources, and the units it saw go.
     ///
     /// It leaves out only the map, which is always the standard map and never changes,
     /// and each team's sighting index, the inverse of its first-seen order, which is
