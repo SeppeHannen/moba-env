@@ -1,11 +1,14 @@
 //! `Engine`, one match driven from Python, and `bot_match_hash`.
 //!
+//! Both run the simulation with the GIL released, so other Python threads run
+//! meanwhile.
+//!
 //! Every integer argument is range-checked here: one out of range raises `ValueError`
 //! naming the argument, never a panic and never PyO3's `OverflowError`; one that is
 //! not an int raises `TypeError`.
 
 use moba_core::bots::run_bot_match;
-use moba_core::{BotSeats, EndReason, Game, GameConfig, Seat, Team};
+use moba_core::{BotSeats, EndReason, Game, GameConfig, Seat, TICKS_PER_SEC, Team};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -56,10 +59,12 @@ impl Engine {
         self.game.tick
     }
 
-    /// Game time in seconds.
+    /// Game time in seconds: the tick over the tick rate, worked out in `f64` so that
+    /// one tick reads exactly 0.05 in Python, not the widened `f32` of
+    /// `Game::game_secs`.
     #[getter]
-    fn game_secs(&self) -> f32 {
-        self.game.game_secs()
+    fn game_secs(&self) -> f64 {
+        f64::from(self.game.tick) / f64::from(TICKS_PER_SEC)
     }
 
     /// `None` while the game runs; once it has ended, `winner` (`"blue"`, `"red"`,
@@ -87,16 +92,20 @@ impl Engine {
 
     /// Plays up to `ticks` ticks and returns how many it played, fewer when the game
     /// ends first. Each tick the bots due decide, then the game ticks, as in
-    /// `run_bot_match`.
-    fn advance(&mut self, ticks: IntArg) -> PyResult<u64> {
+    /// `run_bot_match`. Other threads run meanwhile, but this engine stays borrowed: a
+    /// thread that uses it before `advance` returns gets a `RuntimeError`.
+    fn advance(&mut self, py: Python<'_>, ticks: IntArg) -> PyResult<u64> {
         let ticks = ticks.get("ticks", 0, u64::MAX)?;
-        let mut played = 0;
-        while played < ticks && self.game.outcome.is_none() {
-            self.bots.decide(&mut self.game);
-            self.game.tick();
-            played += 1;
-        }
-        Ok(played)
+        let Engine { game, bots } = self;
+        Ok(py.detach(|| {
+            let mut played = 0;
+            while played < ticks && game.outcome.is_none() {
+                bots.decide(game);
+                game.tick();
+                played += 1;
+            }
+            played
+        }))
     }
 
     /// Fingerprint of all simulation state: equal for two games that would play on
@@ -113,13 +122,13 @@ impl Engine {
     signature = (seed, decide_every_ticks = IntArg::Fits(10)),
     text_signature = "(seed, decide_every_ticks=10)",
 )]
-pub fn bot_match_hash(seed: IntArg, decide_every_ticks: IntArg) -> PyResult<u64> {
+pub fn bot_match_hash(py: Python<'_>, seed: IntArg, decide_every_ticks: IntArg) -> PyResult<u64> {
     let config = GameConfig {
         seed: seed.get("seed", 0, u64::MAX)?,
         ..GameConfig::default()
     };
     let every = decide_every_ticks.get("decide_every_ticks", 1, u32::MAX)?;
-    Ok(run_bot_match(config, every).state_hash())
+    Ok(py.detach(|| run_bot_match(config, every).state_hash()))
 }
 
 /// A Python int argument of any size. PyO3 raises `OverflowError` for an int that

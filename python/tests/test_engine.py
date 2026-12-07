@@ -1,5 +1,7 @@
-"""The engine binding: bot seats inside `advance`, game over, and argument checks."""
+"""The engine binding: bot seats inside `advance`, game over, the GIL, and argument checks."""
 
+import threading
+import time
 from collections.abc import Callable
 from importlib.metadata import version
 from typing import Any
@@ -19,6 +21,14 @@ def test_new_engine_at_tick_zero() -> None:
     assert engine.tick == 0
     assert engine.game_secs == 0.0
     assert engine.outcome is None
+
+
+def test_game_secs_is_exact() -> None:
+    engine = Engine(1)
+    engine.advance(1)
+    assert engine.game_secs == 0.05
+    engine.advance(19)
+    assert engine.game_secs == 1.0
 
 
 def test_all_bot_engine_matches_rust_match() -> None:
@@ -55,6 +65,41 @@ def test_bot_seats_takes_any_iterable() -> None:
         engine.advance(200)
         hashes.add(engine.state_hash())
     assert len(hashes) == 1
+
+
+def counted_while(run: Callable[[], object]) -> int:
+    """How many times another thread went round a loop while `run` ran.
+
+    The thread starts counting just before `run` is called, and each round yields the GIL
+    with `time.sleep(0)`. If `run` held the GIL throughout, the thread could only count
+    the few rounds it gets as the call begins and ends.
+    """
+    started, stop = threading.Event(), threading.Event()
+    rounds = 0
+
+    def count() -> None:
+        nonlocal rounds
+        started.wait()
+        while not stop.is_set():
+            rounds += 1
+            time.sleep(0)
+
+    thread = threading.Thread(target=count)
+    thread.start()
+    started.set()
+    run()
+    stop.set()
+    thread.join()
+    return rounds
+
+
+def test_bot_match_hash_releases_the_gil() -> None:
+    assert counted_while(lambda: bot_match_hash(1)) > 1000
+
+
+def test_advance_releases_the_gil() -> None:
+    engine = Engine(1, bot_seats=range(10))
+    assert counted_while(lambda: engine.advance(600 * 20)) > 1000
 
 
 @pytest.mark.parametrize("seats", [[10], [-1], [0, 2**64]])
