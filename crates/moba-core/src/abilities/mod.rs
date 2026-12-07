@@ -360,10 +360,11 @@ mod tests {
     use crate::champions::ChampionKind;
     use crate::effects::{Dash, DashDest, apply_status, start_dash};
     use crate::game::GameConfig;
+    use crate::map::{StructureKind, TowerTier};
     use crate::orders::{Action, Command, WardKind};
     use crate::stats::{DamageType, StatMods, Stats};
     use crate::testkit::*;
-    use crate::types::{Team, secs};
+    use crate::types::{Lane, Team, secs};
     use crate::unit::UnitKind;
     use std::sync::Arc;
 
@@ -607,6 +608,32 @@ mod tests {
         assert_eq!(cast(&mut g, Slot::Q, target), Err(Reject::Dead));
     }
 
+    /// Of two failing checks, the earlier in the validation order decides: not
+    /// learned before on cooldown, on cooldown before not enough mana, and dead before
+    /// disabled. Each alone gives its own rejection.
+    #[test]
+    fn earlier_checks_decide_between_two_failures() {
+        let mut g = vesper_ready(GameConfig::sandbox(0));
+        let id = g.champion_id(VESPER);
+        let (mana, target) = (g.champion(VESPER).mana, ahead(&g, 500.0));
+        let q = Slot::Q.index();
+        let until = g.tick + secs(5.0);
+        g.unit_mut(id).unwrap().mana = 0.0;
+        assert_eq!(cast(&mut g, Slot::Q, target), Err(Reject::NotEnoughMana));
+        let u = g.unit_mut(id).unwrap();
+        u.mana = mana;
+        u.champion_mut().unwrap().ready_at[q] = until;
+        assert_eq!(cast(&mut g, Slot::Q, target), Err(Reject::OnCooldown));
+        g.unit_mut(id).unwrap().mana = 0.0;
+        assert_eq!(cast(&mut g, Slot::Q, target), Err(Reject::OnCooldown));
+        g.unit_mut(id).unwrap().champion_mut().unwrap().ranks[q] = 0;
+        assert_eq!(cast(&mut g, Slot::Q, target), Err(Reject::NotLearned));
+        apply_status(&mut g, id, StatusKind::Stun, 1.0, None);
+        assert_eq!(cast(&mut g, Slot::Q, target), Err(Reject::Disabled));
+        g.unit_mut(id).unwrap().hp = 0.0;
+        assert_eq!(cast(&mut g, Slot::Q, target), Err(Reject::Dead));
+    }
+
     #[test]
     fn enemy_unit_target_checks() {
         let mut g = q_targeting(Targeting::EnemyUnit, 500.0);
@@ -628,13 +655,6 @@ mod tests {
         let ally = spawn_dummy(&mut g, Some(Team::Blue), p + Vec2::new(0.0, -300.0), 100.0);
         let dying = spawn_dummy(&mut g, Some(Team::Red), p + Vec2::new(-300.0, 0.0), 100.0);
         g.apply_damage(dying, 100.0, DamageType::True, None);
-        let tower = g
-            .units
-            .iter()
-            .find(|u| u.team == Some(Team::Red))
-            .unwrap()
-            .id;
-        g.unit_mut(tower).unwrap().pos = p + Vec2::new(-200.0, 0.0);
         // Red's wards: Blue sees a sentry, but not a stealth ward without a sentry.
         let sentry = spawn_ward(&mut g, Seat(5), WardKind::Sentry, p + Vec2::new(150.0, 0.0));
         let stealth = spawn_ward(
@@ -653,7 +673,7 @@ mod tests {
         let me = g.champion_id(VESPER);
         let unit = CastTarget::Unit;
         let point = CastTarget::Point(p);
-        for bad in [me, ally, tower, dying, sentry] {
+        for bad in [me, ally, dying, sentry] {
             assert_eq!(cast(&mut g, Slot::Q, unit(bad)), Err(Reject::InvalidTarget));
         }
         for unseen in [stealth, gone, UnitId(999_999)] {
@@ -665,6 +685,19 @@ mod tests {
         assert_eq!(cast(&mut g, Slot::Q, unit(near)), Ok(()));
         g.unit_mut(me).unwrap().champion_mut().unwrap().ready_at = [0; 4];
         assert_eq!(cast(&mut g, Slot::Q, unit(neutral)), Ok(()));
+        // A real Red tower where it stands, seen and in range.
+        let kind = StructureKind::Tower {
+            lane: Lane::Mid,
+            tier: TowerTier::Outer,
+        };
+        let tower = crate::structures::structure_id(&g, Team::Red, kind).unwrap();
+        let at = g.unit(tower).unwrap().pos;
+        place(&mut g, VESPER, at + Vec2::new(-300.0, -300.0));
+        g.unit_mut(me).unwrap().champion_mut().unwrap().ready_at = [0; 4];
+        assert!(crate::vision::is_visible(&g, Team::Blue, tower));
+        assert!(g.champion(VESPER).in_range(g.unit(tower).unwrap(), 500.0));
+        let got = cast(&mut g, Slot::Q, unit(tower));
+        assert_eq!(got, Err(Reject::InvalidTarget));
     }
 
     #[test]
