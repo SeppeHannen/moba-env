@@ -700,6 +700,54 @@ mod tests {
         )));
     }
 
+    /// The `by` of the first `StructureDestroyed` after the given sources land lethal
+    /// hits on Blue's mid outer tower in one tick, in the given order.
+    fn destroyed_by(g: &mut Game, sources: &[UnitId]) -> Option<Seat> {
+        let tower = sid(g, Team::Blue, MID_OUTER);
+        g.unit_mut(tower).unwrap().hp = 10.0;
+        for &source in sources {
+            g.apply_damage(tower, 100.0, DamageType::True, Some(source));
+        }
+        g.tick();
+        let by = g.events.iter().find_map(|(_, e)| match e {
+            Event::StructureDestroyed { by, .. } => Some(*by),
+            _ => None,
+        });
+        by.expect("the tower fell")
+    }
+
+    /// Same-tick lethal hits on a structure credit it the way kill credit does
+    /// (`economy::credit_kill`): an enemy champion over a minion, and among champions
+    /// one chosen by `ties::pick`, whatever order the hits landed in.
+    #[test]
+    fn structure_destroyed_credit_ignores_hit_order() {
+        let both = |g: &mut Game| {
+            let at = tower_pos(g, Team::Blue, MID_OUTER) + Vec2::new(300.0, 0.0);
+            let minion = spawn_dummy(g, Some(Team::Red), at, 100.0);
+            [minion, g.champion_id(Seat(5))]
+        };
+        let mut g = sandbox();
+        let [minion, champion] = both(&mut g);
+        assert_eq!(destroyed_by(&mut g, &[minion, champion]), Some(Seat(5)));
+        let mut g = sandbox();
+        let [minion, champion] = both(&mut g);
+        assert_eq!(destroyed_by(&mut g, &[champion, minion]), Some(Seat(5)));
+        // A minion alone is no champion's kill.
+        let mut g = sandbox();
+        let [minion, _] = both(&mut g);
+        assert_eq!(destroyed_by(&mut g, &[minion]), None);
+        // Two champions: the same one whichever hit first.
+        let champions = |g: &Game| [Seat(5), Seat(6)].map(|s| g.champion_id(s));
+        let mut g = sandbox();
+        let in_order = champions(&g);
+        let first = destroyed_by(&mut g, &in_order);
+        let mut g = sandbox();
+        let mut reversed = champions(&g);
+        reversed.reverse();
+        assert_eq!(destroyed_by(&mut g, &reversed), first);
+        assert!(first.is_some());
+    }
+
     #[test]
     fn tower_last_hit_gives_no_gold() {
         let mut g = sandbox();

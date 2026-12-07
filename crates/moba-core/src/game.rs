@@ -425,7 +425,6 @@ impl Game {
             .map(|(id, _)| economy::snapshot(self, *id))
             .collect();
         for ((id, sources), snap) in dead.into_iter().zip(snapshots) {
-            let source = sources.first().copied().flatten();
             let u = self.unit(id).expect("dead units stay until cleanup");
             let event = match (&u.kind, u.team) {
                 (UnitKind::Champion(c), _) => {
@@ -444,7 +443,7 @@ impl Game {
                 }
                 (UnitKind::Structure(s), Some(team)) => {
                     let kind = s.kind;
-                    let by = source
+                    let by = economy::credit_kill(self, id, &sources)
                         .and_then(|s| self.unit(s))
                         .filter(|k| k.team != Some(team))
                         .and_then(Unit::seat);

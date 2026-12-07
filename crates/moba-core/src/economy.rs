@@ -220,11 +220,11 @@ pub(crate) fn champion_died(
     (killer, assisters)
 }
 
-/// The unit credited with killing a minion or monster `victim`, from the sources of
-/// every lethal hit this tick. Champions not on the victim's team compete (every
-/// champion, for a neutral monster); only when none landed one do the other sources
-/// still on the map compete. When several do, `ties::pick` chooses one, so that
-/// neither side nor the order of the hits is favored.
+/// The unit credited with killing a minion, monster, or structure `victim`, from the
+/// sources of every lethal hit this tick. Champions not on the victim's team compete
+/// (every champion, for a neutral monster); only when none landed one do the other
+/// sources still on the map compete. When several do, `ties::pick` chooses one, so
+/// that neither side nor the order of the hits is favored.
 pub(crate) fn credit_kill(
     game: &Game,
     victim: UnitId,
