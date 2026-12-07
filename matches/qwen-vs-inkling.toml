@@ -15,7 +15,7 @@
 # so that Inkling plays Blue and Qwen plays Red, and run the copy into another directory.
 
 seed = 1
-decision_interval = 4.0     # game seconds between decisions; the game pauses meanwhile
+decision_interval = 4.0     # game seconds between decisions; the game pauses while the models answer
 max_game_secs = 2400        # the time cap, in game seconds
 history_decisions = 3       # past decisions each seat is shown, with what came of each
 auto_level = true           # spend the skill points a model leaves unspent

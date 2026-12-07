@@ -276,6 +276,7 @@ uv run moba-env run matches/qwen-vs-inkling.toml --out runs/qwen-vs-inkling
 ```
 
 Before any game is played, a preflight checks that the key variable of every `llm` seat is set and that each endpoint and model answers one short request; if not, the run stops with a message naming the seats.
+It first prints how many endpoints it checks, as it can wait up to an endpoint's `timeout_s` for an answer.
 `--no-preflight` skips the request (the key variables must still be set).
 `runs/` is ignored by git.
 
@@ -321,8 +322,16 @@ wrote runs/stub
 
 The stubs' rejects are their push orders sent while dead, which the rules refuse.
 
-`run` exits with 0 when the match is played, and with 1 and a one-line message on stderr for a config that cannot be played, a failed preflight, or an out directory that is not empty.
-Ctrl-C aborts the match and exits with 130; the directory then holds the match so far, `result.json` says `aborted`, and the replay verifies up to where it stopped.
+`run` exits with 0 when the match is played, and with 1 and a one-line message on stderr for a config that cannot be played, a failed preflight, or an out path that is a file or a directory that is not empty.
+Ctrl-C, `kill` (SIGTERM), or a closed terminal (SIGHUP) aborts the match and exits with 128 plus the signal's number, 130, 143, or 129; the directory then holds the match so far, `result.json` says `aborted`, and the replay verifies up to where it stopped.
+
+A match between models is large and slow.
+Each call sends about 22 KB: the seat's system prompt, about 17 KB, and a user message of 2.5 to 5.5 KB, more when the model writes long notes or its teammates chat.
+At about 4 characters a token, a 35-minute match at the default 4-second `decision_interval`, 525 rounds of 10 calls, sends some 29 million prompt tokens, and a pairing played on both sides twice that, before the completion and reasoning tokens.
+Each round waits for its slowest call, up to `timeout_s`, and a progress row comes every 15 rounds, so at 10 seconds a round a row takes 2.5 minutes and the match about an hour and a half.
+From the first round on, `tail -f DIR/transcripts/seat-0.jsonl` prints each of seat 0's calls as it is written.
+Run it under `tmux` or `screen`, or with `nohup`, where a closed terminal or a dropped ssh connection does not stop it.
+Keep the machine awake too: sleep pauses the match, and a call in flight when it sleeps can then time out and count as a timeout.
 
 ### Both sides of the map
 
@@ -385,7 +394,7 @@ A match directory holds:
   Then `seats`, each with its `seat`, `team`, `role`, `champion`, `label`, and `kind`; its `kills`, `deaths`, `assists`, `minion_kills`, `monster_kills`, `damage_to_champions`, `gold_earned`, `objectives` (epic objectives it killed), and the commands `issued` for it and `rejected`; and what its model did: `decisions`, `invalid_decisions`, `invalid_decision_rate` (of the replies received), `timeouts`, `adapter_errors` (failed calls), `rejects` (of the model's own commands), `chat_messages`, the summed `prompt_tokens`, `completion_tokens`, and `reasoning_tokens`, `cost_usd`, and `latency_s_mean` and `latency_s_p95`.
   A value with nothing to count, such as the tokens of a stub, is `null`.
 - `replay.jsonl`: one JSON object per line, each with a `type`.
-  First the `header` (`format`, `seed`, `max_game_secs`, `map_version`, `balance_version`, `engine_version`, `config`, and each seat's `kind` and `label`); then, in the order they come, `commands` (a `tick` and the commands issued on it, each with its seat, source, and result), `event` (a `tick` and the event), and `snapshot` (the whole state at tick 0, every 10 ticks, and at the end); and last `end` (the outcome) or `aborted` (the reason and the tick), each with every seat's stats.
+  First the `header` (`format`, `seed`, `max_game_secs`, `map_version`, `balance_version`, `engine_version`, `config`, and `seats`, each seat's `kind` and `label`); then, in the order they come, `commands` (a `tick` and `entries`, the commands issued on it, each with its `tick`, `seat`, `source`, `command`, and `result`), `event` (a `tick` and the `event`), and `snapshot` (the whole state at tick 0, every 10 ticks, and at the end); and last `end` (the `outcome`) or `aborted` (the `reason` and the `tick`), each with `seat_stats`, every seat's stats.
 - `transcripts/seat-<n>.system.txt`: the system prompt of each seat a model plays.
 - `transcripts/seat-<n>.jsonl`: one line per call of that seat: `tick`, `game_secs`, `user_message`, the reply's `text` and `reasoning`, `usage` (`prompt_tokens`, `completion_tokens`, `reasoning_tokens`), `latency_s`, `attempts`, `error`, `timed_out`, the `decision` as read (`null` without a reply), and `issued`, each command issued from it with its result (`null` when accepted, else why it was refused).
 
