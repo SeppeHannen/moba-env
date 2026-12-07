@@ -1,6 +1,7 @@
 //! SVG rendering of a `MapData`, and of a match state over it (1 px = 10 units, y
 //! flipped so Blue is bottom-left).
 
+use crate::clock;
 use moba_core::map::grid::inside_polygon;
 use moba_core::map::{BushId, CampKind, MAP_SIZE, MapData, StructureKind};
 use moba_core::orders::WardKind;
@@ -205,12 +206,10 @@ pub fn render_state_svg(game: &Game) -> String {
             hp_bar(s, x, y - CHAMPION_R - 0.75, CHAMPION_BAR_W, hp_frac(u));
         });
     }
-    let t = game.game_secs() as u32;
     let mut title = format!(
-        "seed {} at {}:{:02}, shaded where Blue has no vision",
+        "seed {} at {}, shaded where Blue has no vision",
         game.config.seed,
-        t / 60,
-        t % 60
+        clock(game.game_secs())
     );
     let dead: Vec<String> = (game.units.iter())
         .filter(|u| !u.alive)
