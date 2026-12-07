@@ -6,8 +6,9 @@ rust-version.workspace = true
 publish = false
 
 # The Python extension module `moba_env._core`, built by maturin (see pyproject.toml)
-# and tested from Python. It has no Rust test harness, which would have to link
-# libpython, so `cargo test` builds nothing here.
+# and tested from Python. It has no Rust test harness, which would have to link the
+# libpython an extension module leaves out (see .cargo/config.toml), so `cargo test`
+# builds nothing here.
 [lib]
 name = "_core"
 crate-type = ["cdylib"]
@@ -17,3 +18,6 @@ doctest = false
 [dependencies]
 moba-core = { path = "../moba-core" }
 pyo3 = { version = "0.30.1", features = ["abi3-py311"] }
+
+[build-dependencies]
+pyo3-build-config = "0.30.1"

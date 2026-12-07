@@ -134,6 +134,7 @@ version = "0.1.0"
 dependencies = [
  "moba-core",
  "pyo3",
+ "pyo3-build-config",
 ]
 
 [[package]]

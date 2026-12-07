@@ -1,0 +1,6 @@
+[env]
+# moba-py is a Python extension module, so it must not link libpython: Python
+# provides those symbols when it loads the module. maturin sets this for its builds;
+# setting it here too means a plain `cargo build` at the root needs no Python
+# development files (on Linux, `-lpython3.x` fails without them).
+PYO3_BUILD_EXTENSION_MODULE = "1"
