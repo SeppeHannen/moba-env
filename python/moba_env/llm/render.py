@@ -235,12 +235,18 @@ def _sides(obs: dict[str, Any]) -> list[str]:
     return sorted(TEAMS, key=lambda name: name != obs["team"])
 
 
+def _count(n: int, noun: str) -> str:
+    """`n` of `noun`: `1 kill`, `3 kills`."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
 def _news(t: _Text, obs: dict[str, Any]) -> list[str]:
     """Time and score, the epic objectives, and the announcements and pings."""
     secs = obs["game_secs"]
     score = "; ".join(
-        f"{name}: {s['kills']} kills, {s['structures_destroyed']} structures destroyed,"
-        f" {s['ember_stacks']} ember stacks"
+        f"{name}: {_count(s['kills'], 'kill')},"
+        f" {_count(s['structures_destroyed'], 'structure')} destroyed,"
+        f" {_count(s['ember_stacks'], 'ember stack')}"
         for name, s in zip(TEAMS, obs["score"]["teams"], strict=True)
     )
     objectives = []

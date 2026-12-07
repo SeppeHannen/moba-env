@@ -67,6 +67,18 @@ def test_render_is_deterministic(catalog: Catalog) -> None:
     assert texts[0] != texts[1]
 
 
+def test_score_counts_one_in_the_singular(
+    catalog: Catalog, observations: dict[str, dict[str, Any]]
+) -> None:
+    obs = copy.deepcopy(observations["seat0_1m30s"])
+    obs["score"]["teams"][0].update(kills=1, structures_destroyed=1, ember_stacks=1)
+    obs["score"]["teams"][1].update(kills=2, structures_destroyed=3, ember_stacks=4)
+    assert render_observation(obs, catalog).splitlines()[0] == (
+        "time 1:30; score blue: 1 kill, 1 structure destroyed, 1 ember stack;"
+        " red: 2 kills, 3 structures destroyed, 4 ember stacks"
+    )
+
+
 def test_allies_show_no_order(catalog: Catalog) -> None:
     engine = Engine(1)
     assert engine.issue(0, {"type": "farm", "lane": "top"}) is None
