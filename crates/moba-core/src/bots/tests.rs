@@ -58,7 +58,8 @@ fn record(secs_to_play: u32) -> Recording {
     let mut samples = Vec::new();
     let mut jungler_first_clear_secs = [None; 2];
     // Per camp: the seat credited with each monster of it killed so far, `None` when
-    // more than one seat was credited with a monster kill that tick.
+    // no seat (a minion or tower made the kill) or more than one seat was credited
+    // with a monster kill that tick.
     let mut killed_by: Vec<Vec<Option<Seat>>> = vec![Vec::new(); game.map.camps.len()];
     let mut titan_taken = [None; 2];
     loop {
@@ -275,6 +276,7 @@ fn bots_level_abilities() {
 /// Counts every command of the recording, the first 30 minutes of the match: twice
 /// the 15-minute game the milestone 1 plan named, so that each seat's rate rests on
 /// more commands and covers the mid game.
+///
 /// Laners keep one `Push` order for minutes at a time, so a top laner issues few
 /// commands: 123 (Blue) and 131 (Red) in the recording when last measured, and 65
 /// to 193 in whole matches on seeds 0 to 40. The floor only makes sure the rate is
