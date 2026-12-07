@@ -3,7 +3,7 @@
 //! from `kit_text`.
 
 use super::{List, Named, StatModsW, StatsW, Wire, mirror};
-use moba_core::abilities::{MAX_BASIC_RANK, Summoner, ULT_LEVELS};
+use moba_core::abilities::{Summoner, rank_count};
 use moba_core::champions::{ChampionKind, default_level_order};
 use moba_core::items::SHOP;
 use moba_core::kit_text::{ability_text, summoner_text};
@@ -113,15 +113,6 @@ struct ItemEntry {
 pub(crate) fn catalog(game: &Game) -> Catalog {
     let map = &game.map;
     let balance = game.balance();
-    let summoner_cooldown = |spell| {
-        let b = &balance.summoners;
-        let secs = match spell {
-            Summoner::Flash => b.flash_cooldown_secs,
-            Summoner::Smite => b.smite_cooldown_secs,
-            Summoner::Heal => b.heal_cooldown_secs,
-        };
-        secs.wire(map)
-    };
     Catalog {
         balance_version: balance.version,
         map_version: MAP_VERSION,
@@ -162,7 +153,7 @@ pub(crate) fn catalog(game: &Game) -> Catalog {
             .map(|spell| SummonerEntry {
                 name: spell.name(),
                 text: summoner_text(balance, spell),
-                cooldown: summoner_cooldown(spell),
+                cooldown: spell.cooldown_secs(&balance.summoners).wire(map),
             })
             .into(),
         items: (SHOP.iter())
@@ -188,11 +179,7 @@ fn champion(game: &Game, role: Role) -> ChampionEntry {
     let def = balance.champion(kind);
     let ability = |slot: Slot| {
         let a = &def.abilities[slot.index()];
-        // As `ability_text` gives them: R has fewer ranks than the basic abilities.
-        let ranks = match slot {
-            Slot::Q | Slot::W | Slot::E => usize::from(MAX_BASIC_RANK),
-            Slot::R => ULT_LEVELS.len(),
-        };
+        let ranks = usize::from(rank_count(slot));
         AbilityEntry {
             slot: slot.name(),
             name: a.name,
@@ -211,12 +198,6 @@ fn champion(game: &Game, role: Role) -> ChampionEntry {
         growth: def.growth.wire(map),
         level_order: default_level_order(kind).wire(map),
         abilities: [Slot::Q, Slot::W, Slot::E, Slot::R].map(ability).into(),
-        // Spec section 6.7: Smite for the jungle seat, Heal for the others.
-        summoner: if role == Role::Jungle {
-            Summoner::Smite
-        } else {
-            Summoner::Heal
-        }
-        .name(),
+        summoner: Summoner::for_role(role).name(),
     }
 }

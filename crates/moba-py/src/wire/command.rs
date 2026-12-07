@@ -5,7 +5,7 @@
 //! observation's `me.order` reads like the command that set it.
 
 use super::{List, Named, Wire};
-use crate::engine::IntArg;
+use crate::engine::{IntArg, LAST_SEAT};
 use moba_core::map::{CampId, MapData, camp_name};
 use moba_core::orders::{Action, CastTarget, Command, StandingOrder};
 use moba_core::{Reject, Seat, Slot, Tick, UnitId, Vec2};
@@ -82,7 +82,7 @@ pub(crate) fn parse(map: &MapData, command: &Bound<'_, PyAny>) -> PyResult<Comma
         "push" => order(StandingOrder::Push(f.named("lane")?)),
         "clear_camp" => order(StandingOrder::ClearCamp(f.camp(map, "camp")?)),
         "take_objective" => order(StandingOrder::TakeObjective(f.named("objective")?)),
-        "follow" => order(StandingOrder::Follow(Seat(f.int("ally", 0, 9)?))),
+        "follow" => order(StandingOrder::Follow(Seat(f.int("ally", 0, LAST_SEAT)?))),
         "retreat" => order(StandingOrder::Retreat),
         "cast" => act(Action::Cast {
             slot: f.named("ability")?,

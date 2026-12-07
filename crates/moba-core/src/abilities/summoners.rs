@@ -21,6 +21,28 @@ pub enum Summoner {
     Heal,
 }
 
+impl Summoner {
+    /// The spell a champion in `role` holds beside Flash: Smite for the jungle seat,
+    /// Heal for the others.
+    pub fn for_role(role: Role) -> Summoner {
+        if role == Role::Jungle {
+            Summoner::Smite
+        } else {
+            Summoner::Heal
+        }
+    }
+
+    /// Seconds until the spell can be cast again once cast; ability haste does not
+    /// shorten it.
+    pub fn cooldown_secs(self, b: &SummonerBalance) -> f32 {
+        match self {
+            Summoner::Flash => b.flash_cooldown_secs,
+            Summoner::Smite => b.smite_cooldown_secs,
+            Summoner::Heal => b.heal_cooldown_secs,
+        }
+    }
+}
+
 /// A validated, paid-for summoner spell waiting to resolve with the next tick's casts.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PendingSummoner {
@@ -59,13 +81,7 @@ pub(crate) fn cast_summoner(
 ) -> Result<(), Reject> {
     let balance = Arc::clone(&game.config.balance);
     let b = &balance.summoners;
-    let jungle = seat.role() == Role::Jungle;
-    let available = match spell {
-        Summoner::Flash => true,
-        Summoner::Smite => jungle,
-        Summoner::Heal => !jungle,
-    };
-    if !available {
+    if spell != Summoner::Flash && spell != Summoner::for_role(seat.role()) {
         return Err(Reject::NotAvailable);
     }
     let me = game.champion(seat);
@@ -103,11 +119,7 @@ pub(crate) fn cast_summoner(
         (Summoner::Heal, CastTarget::None) => CastTarget::None,
         _ => return Err(Reject::InvalidTarget),
     };
-    let cooldown = match spell {
-        Summoner::Flash => b.flash_cooldown_secs,
-        Summoner::Smite => b.smite_cooldown_secs,
-        Summoner::Heal => b.heal_cooldown_secs,
-    };
+    let cooldown = spell.cooldown_secs(b);
     let (caster, now) = (me.id, game.tick);
     let c = game
         .unit_mut(caster)

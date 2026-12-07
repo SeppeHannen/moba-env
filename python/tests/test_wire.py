@@ -675,6 +675,21 @@ def test_catalog_champions() -> None:
             assert ability["text"].startswith(f"{ability['name']} ({ability['slot']})")
 
 
+SPELL_COMMANDS = {"smite": {"type": "smite", "target": 7}, "heal": {"type": "heal"}}
+
+
+def test_every_seat_holds_its_catalog_summoner() -> None:
+    """The catalog's summoner is the one the engine lets the seat cast; the other is not."""
+    engine = Engine(1)
+    catalog = engine.catalog()
+    summoner = {c["role"]: c["summoner"] for c in catalog["champions"]}
+    for seat in catalog["seats"]:
+        held = summoner[seat["role"]]
+        for spell, command in SPELL_COMMANDS.items():
+            result = engine.issue(seat["seat"], command)
+            assert (result != "not_available") == (spell == held), (seat, spell, result)
+
+
 def test_catalog_map_and_shop() -> None:
     catalog = Engine(1).catalog()
     landmarks = {lm["name"]: lm["pos"] for lm in catalog["landmarks"]}

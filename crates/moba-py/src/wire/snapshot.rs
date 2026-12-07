@@ -172,7 +172,11 @@ pub(crate) struct SeatStatsW {
 }
 
 /// Seats 0 to 9, in order; `issued` and `rejected` are indexed by seat.
-pub(crate) fn seat_stats(game: &Game, issued: &[u64; 10], rejected: &[u64; 10]) -> Vec<SeatStatsW> {
+pub(crate) fn seat_stats(
+    game: &Game,
+    issued: &[u64; Seat::ALL.len()],
+    rejected: &[u64; Seat::ALL.len()],
+) -> Vec<SeatStatsW> {
     let map = &game.map;
     Seat::ALL
         .into_iter()

@@ -33,8 +33,8 @@ struct CommandLog {
     /// Those since the last `drain_command_log`, in issue order.
     entries: Vec<LogEntry>,
     /// Per seat, over the whole match: commands issued, and how many were rejected.
-    issued: [u64; 10],
-    rejected: [u64; 10],
+    issued: [u64; Seat::ALL.len()],
+    rejected: [u64; Seat::ALL.len()],
 }
 
 impl CommandLog {
@@ -127,7 +127,7 @@ impl Engine {
         seat: IntArg,
         since: IntArg,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let seat = Seat(seat.get("seat", 0, 9)?);
+        let seat = Seat(seat.get("seat", 0, LAST_SEAT)?);
         let since = since.get("since", 0, u32::MAX)?;
         let obs = self.game.observe(seat, since);
         wire::to_python(py, &wire::observation::observation(&obs, &self.game.map))
@@ -148,7 +148,7 @@ impl Engine {
         command: &Bound<'_, PyAny>,
         source: String,
     ) -> PyResult<Option<&'static str>> {
-        let seat = Seat(seat.get("seat", 0, 9)?);
+        let seat = Seat(seat.get("seat", 0, LAST_SEAT)?);
         if self.bot_seats.contains(&seat) {
             let message = format!("seat {} is played by a bot", seat.0);
             return Err(PyValueError::new_err(message));
@@ -258,6 +258,9 @@ pub fn bot_match_hash(py: Python<'_>, seed: IntArg, decide_every_ticks: IntArg) 
     Ok(py.detach(|| run_bot_match(config, every).state_hash()))
 }
 
+/// The highest seat number: seat arguments run from 0 to this, the core's seats.
+pub(crate) const LAST_SEAT: u8 = Seat::ALL[Seat::ALL.len() - 1].0;
+
 /// A Python int argument of any size. PyO3 raises `OverflowError` for an int that
 /// does not fit the Rust type asked for; this keeps such an int so that `get` can
 /// raise `ValueError` naming the argument. A value that is not an int still raises
@@ -340,7 +343,7 @@ impl IntsArg<'_> {
                 let given = item.get_type().name().map_or("?".into(), |n| n.to_string());
                 PyTypeError::new_err(format!("a seat in {name} must be an int, got {given}"))
             })?;
-            let seat = Seat(int.get(&format!("a seat in {name}"), 0, 9)?);
+            let seat = Seat(int.get(&format!("a seat in {name}"), 0, LAST_SEAT)?);
             if seats.contains(&seat) {
                 return Err(PyValueError::new_err(format!(
                     "{name} lists seat {} twice",

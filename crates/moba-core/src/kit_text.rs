@@ -2,7 +2,7 @@
 //! number comes from the `Balance` passed in, so the text always states the rules
 //! the game is played with.
 
-use crate::abilities::{AbilityEffect, MAX_BASIC_RANK, Summoner, Targeting, ULT_LEVELS};
+use crate::abilities::{AbilityEffect, Summoner, Targeting, rank_count};
 use crate::balance::Balance;
 use crate::champions::ChampionKind;
 use crate::types::Slot;
@@ -14,10 +14,7 @@ use crate::types::Slot;
 /// AD) bonus physical damage and slows the target by 30% for 1.5 s."
 pub fn ability_text(balance: &Balance, kind: ChampionKind, slot: Slot) -> String {
     let def = &balance.champion(kind).abilities[slot.index()];
-    let ranks = match slot {
-        Slot::Q | Slot::W | Slot::E => usize::from(MAX_BASIC_RANK),
-        Slot::R => ULT_LEVELS.len(),
-    };
+    let ranks = usize::from(rank_count(slot));
     let range = num(def.range);
     let aim = match def.targeting {
         Targeting::SelfCast => "no target".to_string(),
@@ -191,26 +188,24 @@ pub fn ability_text(balance: &Balance, kind: ChampionKind, slot: Slot) -> String
 /// (which ability haste does not shorten), what it does, and which seats have it.
 pub fn summoner_text(balance: &Balance, summoner: Summoner) -> String {
     let b = &balance.summoners;
+    let cooldown = duration(summoner.cooldown_secs(b));
     match summoner {
         Summoner::Flash => format!(
-            "Flash: point within {}. Cooldown {}. Teleports to the point, across walls. \
-             Every seat has it.",
+            "Flash: point within {}. Cooldown {cooldown}. Teleports to the point, across \
+             walls. Every seat has it.",
             num(b.flash_range),
-            duration(b.flash_cooldown_secs),
         ),
         Summoner::Smite => format!(
-            "Smite: enemy minion or monster within {}. Cooldown {}. Deals {} true damage, \
-             plus {} for each level after the first. Only the jungle seat has it.",
+            "Smite: enemy minion or monster within {}. Cooldown {cooldown}. Deals {} true \
+             damage, plus {} for each level after the first. Only the jungle seat has it.",
             num(b.smite_range),
-            duration(b.smite_cooldown_secs),
             num(b.smite_damage),
             num(b.smite_damage_per_level),
         ),
         Summoner::Heal => format!(
-            "Heal: no target. Cooldown {}. Heals the caster and the other allied champion \
-             within {} with the lowest HP fraction by {} each, plus {} for each level after \
-             the first. Every seat but the jungle has it.",
-            duration(b.heal_cooldown_secs),
+            "Heal: no target. Cooldown {cooldown}. Heals the caster and the other allied \
+             champion within {} with the lowest HP fraction by {} each, plus {} for each \
+             level after the first. Every seat but the jungle has it.",
             num(b.heal_range),
             num(b.heal_amount),
             num(b.heal_per_level),

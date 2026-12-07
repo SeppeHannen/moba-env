@@ -10,6 +10,7 @@ use crate::champions::mender::{Bind, Bulwark, Mend, Sanctuary};
 use crate::champions::quill::{Focus, Longshot, Tumble, Volley};
 use crate::champions::thorn::{Bramble, Hamstring, Hunt, Lunge};
 use crate::champions::vesper::{ArcBolt, GravityWell, Starfall};
+use crate::economy::MAX_LEVEL;
 use crate::game::Game;
 use crate::map::MAP_SIZE;
 use crate::math::Vec2;
@@ -171,6 +172,12 @@ pub fn max_rank(slot: Slot, level: u8) -> u8 {
         Slot::R => ULT_LEVELS.iter().filter(|&&l| level >= l).count() as u8,
         _ => level.div_ceil(2).min(MAX_BASIC_RANK),
     }
+}
+
+/// How many ranks `slot` has: as many as `max_rank` allows at `MAX_LEVEL`, so
+/// `MAX_BASIC_RANK` for Q, W, and E and one per level in `ULT_LEVELS` for R.
+pub fn rank_count(slot: Slot) -> u8 {
+    max_rank(slot, MAX_LEVEL)
 }
 
 /// Validates a cast for `seat` and pays for it: the mana is spent and the hasted
