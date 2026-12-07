@@ -7,14 +7,25 @@
 //! the same words. Every struct is unpacked field by field, so a field added later
 //! fails to compile here until it is hashed or listed as left out.
 
-use crate::abilities::{PendingCast, PendingSummoner, Summoner};
-use crate::champions::ChampionKind;
+use crate::abilities::{
+    AbilityDef, AbilityEffect, PendingCast, PendingSummoner, Summoner, Targeting,
+};
+use crate::balance::{
+    Balance, CombatBalance, ControllerBalance, EconomyBalance, JungleBalance, MinionBalance,
+    MonsterDef, ShopBalance, StructureBalance, SummonerBalance, VisionBalance,
+};
+use crate::champions::gravel::{Charge, Landslide, ShatterStrike, StoneSkin};
+use crate::champions::mender::{Bind, Bulwark, Mend, Sanctuary};
+use crate::champions::quill::{Focus, Longshot, Tumble, Volley};
+use crate::champions::thorn::{Bramble, Hamstring, Hunt, Lunge};
+use crate::champions::vesper::{ArcBolt, GravityWell, Starfall};
+use crate::champions::{ChampionDef, ChampionKind};
 use crate::combat::{Hit, OnHit, Projectile, ProjectileKind};
 use crate::effects::{Area, Dash, DashDest, LineHits, Strike, Zone, ZoneEffect};
 use crate::events::Event;
 use crate::game::{EndReason, Game, GameConfig, Outcome, Ping, TeamStats};
 use crate::hash::StateHasher;
-use crate::items::{ItemId, ItemSlot};
+use crate::items::{ItemDef, ItemId, ItemSlot};
 use crate::jungle::JungleState;
 use crate::map::{CampId, Objective, StructureKind, TowerTier};
 use crate::math::Vec2;
@@ -60,19 +71,18 @@ impl Game {
     /// Fingerprint of all simulation state: everything that carries from one tick to
     /// the next, so two games that would play on differently hash apart.
     ///
-    /// It covers the tick; the config's seed, time cap, spawn switches, and balance
-    /// version; every unit, field by field (its kind's state, statuses, attack state,
+    /// It covers the tick; the config's seed, time cap, spawn switches, and every
+    /// balance value (hashed on each call rather than cached, since `config.balance`
+    /// is public and a cached fingerprint could go stale); every unit, field by field (its kind's state, statuses, attack state,
     /// path, dash, base and effective stats, and which teams see it); projectiles,
     /// zones, pending casts, summoner spells, hits, and killing blows; events and
     /// pings; the outcome; team totals and jungle timers; the next unit id and each
     /// seat's champion id; and per team, its sightings, its vision sources, and the
     /// units it saw go.
     ///
-    /// It leaves out the map, which is always the standard map and never changes; the
-    /// balance's values beyond `Balance::version`, inputs fixed for the whole match
-    /// rather than state (so two games under one version but edited values can hash
-    /// alike); and each team's sighting index, the inverse of its first-seen order,
-    /// which is hashed. No field is left out as a cache: effective stats, visibility,
+    /// It leaves out only the map, which is always the standard map and never changes,
+    /// and each team's sighting index, the inverse of its first-seen order, which is
+    /// hashed. No field is left out as a cache: effective stats, visibility,
     /// vision sources, and the units seen going are each read by commands or by the
     /// next tick before that tick recomputes them.
     pub fn state_hash(&self) -> u64 {
@@ -108,7 +118,7 @@ impl Game {
         } = config;
         let h = &mut StateHasher::new();
         feed!(h; tick, seed, max_game_secs, spawn_waves, spawn_jungle, spawn_objectives);
-        feed!(h; balance.version, units, projectiles, zones, events, pings, outcome, teams);
+        feed!(h; balance, units, projectiles, zones, events, pings, outcome, teams);
         feed!(h; jungle, next_id, champion_ids, killing_blows, casts, summoners, pending_hits);
         feed!(h; sightings, vision_sources, seen_going);
         h.finish()
@@ -159,6 +169,13 @@ impl Fingerprint for f32 {
 impl Fingerprint for bool {
     fn fingerprint(&self, h: &mut StateHasher) {
         h.bool(*self);
+    }
+}
+
+impl Fingerprint for str {
+    fn fingerprint(&self, h: &mut StateHasher) {
+        h.u64(self.len() as u64);
+        h.bytes(self.as_bytes());
     }
 }
 
@@ -235,6 +252,7 @@ fingerprint_variant_number!(
     PingKind,
     Slot,
     Summoner,
+    Targeting,
     Team,
     TowerTier,
     WardKind,
@@ -518,13 +536,221 @@ impl Fingerprint for Event {
     }
 }
 
+// The balance: every tunable, so games under one version but edited values hash apart.
+fingerprint_fields! {
+    Balance {
+        version,
+        champions,
+        combat,
+        structures,
+        economy,
+        minions,
+        summoners,
+        jungle,
+        items,
+        shop,
+        vision,
+        controller,
+    }
+    ChampionDef { base, growth, ranged, projectile_speed, windup_frac, abilities }
+    AbilityDef { name, targeting, range, cooldown, mana, effect }
+    ShatterStrike { bonus, ad_ratio, slow, slow_secs, window_secs }
+    StoneSkin { shield, hp_ratio, armor, duration_secs }
+    Charge { damage, ad_ratio, speed, stun_secs }
+    Landslide { damage, ad_ratio, radius, delay_secs, stun_secs }
+    Lunge { damage, ad_ratio, speed }
+    Bramble { damage, ad_ratio, radius, heal, heal_champion_or_monster }
+    Hamstring { damage, ad_ratio, slow, slow_secs }
+    Hunt { damage, ad_ratio, missing_hp_ratio, speed }
+    ArcBolt { damage, ap_ratio, speed, width }
+    GravityWell { damage, ap_ratio, radius, delay_secs, stun_secs }
+    Starfall { damage, ap_ratio, radius, duration_secs, pulses }
+    Volley { damage, ad_ratio, width }
+    Focus { attack_speed_pct, duration_secs }
+    Tumble { speed }
+    Longshot { damage, ad_ratio, speed, width }
+    Bind { damage, ap_ratio, speed, width, root_secs }
+    Mend { heal, ap_ratio }
+    Bulwark { shield, ap_ratio, duration_secs, move_speed_pct }
+    Sanctuary { heal, ap_ratio, radius, duration_secs, pulses, damage_reduction }
+    CombatBalance {
+        champion_radius,
+        minion_radius,
+        large_minion_radius,
+        tower_radius,
+        barracks_radius,
+        core_radius,
+        small_monster_radius,
+        buff_monster_radius,
+        epic_monster_radius,
+        ward_radius,
+        minion_projectile_speed,
+        min_move_speed,
+        max_attack_speed,
+    }
+    StructureBalance {
+        tower,
+        core_tower,
+        barracks,
+        core,
+        tower_projectile_speed,
+        tower_minion_damage_frac,
+        tower_champion_damage,
+        tower_ramp_step,
+        tower_ramp_max,
+        tower_aggro_secs,
+        barracks_respawn_secs,
+        fountain_regen_frac,
+        fountain_dps,
+    }
+    EconomyBalance {
+        starting_gold,
+        passive_gold_per_sec,
+        passive_gold_start_secs,
+        minion_gold,
+        kill_gold,
+        assist_pool,
+        assist_window_secs,
+        tower_gold_each,
+        barracks_gold_each,
+        minion_xp,
+        xp_share_radius,
+        xp_share_factor,
+        xp_base,
+        xp_step,
+        kill_xp_base,
+        kill_xp_per_level,
+        respawn_base_secs,
+        respawn_per_level_secs,
+        respawn_late_start_mins,
+        respawn_late_per_min,
+    }
+    MinionBalance {
+        first_wave_secs,
+        wave_interval_secs,
+        melee_per_wave,
+        casters_per_wave,
+        siege_early_every,
+        siege_late_every,
+        siege_late_start_secs,
+        stats,
+        projectile,
+        windup_frac,
+        growth_interval_secs,
+        hp_growth,
+        ad_growth,
+        acquisition_range,
+        leash_range,
+        assist_range,
+        aggro_window_secs,
+        return_secs,
+        waypoint_reach,
+    }
+    SummonerBalance {
+        flash_range,
+        flash_cooldown_secs,
+        smite_range,
+        smite_damage,
+        smite_damage_per_level,
+        smite_cooldown_secs,
+        heal_range,
+        heal_amount,
+        heal_per_level,
+        heal_cooldown_secs,
+    }
+    MonsterDef { stats, gold, xp }
+    JungleBalance {
+        camp_first_spawn_secs,
+        small_camp_respawn_secs,
+        buff_camp_respawn_secs,
+        ember_first_spawn_secs,
+        ember_respawn_secs,
+        titan_first_spawn_secs,
+        titan_respawn_secs,
+        leash_range,
+        windup_frac,
+        monsters,
+        camp_buff_secs,
+        haste_ability_haste,
+        haste_mana_regen_pct,
+        fury_burn_dps,
+        fury_effect_secs,
+        fury_slow,
+        ember_max_stacks,
+        ember_damage_per_stack,
+        titan_blessing_secs,
+        titan_ad,
+        titan_ap,
+        titan_recall_factor,
+        titan_aura_range,
+        titan_minion_damage_dealt_pct,
+        titan_minion_damage_taken_pct,
+    }
+    ItemDef { name, cost, mods, max_stack }
+    ShopBalance { sell_refund_frac, potion_heal, potion_secs }
+    VisionBalance {
+        champion_sight,
+        minion_sight,
+        tower_sight,
+        stealth_ward_sight,
+        sentry_ward_sight,
+        ward_hp,
+        stealth_ward_secs,
+        ward_charges,
+        ward_recharge_secs,
+        ward_place_range,
+        max_stealth_wards,
+        max_sentry_wards,
+        reveal_secs,
+        lose_target_secs,
+    }
+    ControllerBalance {
+        attack_move_radius,
+        farm_stand_min,
+        farm_stand_max,
+        last_hit_horizon_secs,
+        follow_min,
+        follow_max,
+        recall_secs,
+    }
+}
+
+impl Fingerprint for AbilityEffect {
+    fn fingerprint(&self, h: &mut StateHasher) {
+        match self {
+            AbilityEffect::ShatterStrike(a) => feed!(h; 0u32, a),
+            AbilityEffect::StoneSkin(a) => feed!(h; 1u32, a),
+            AbilityEffect::Charge(a) => feed!(h; 2u32, a),
+            AbilityEffect::Landslide(a) => feed!(h; 3u32, a),
+            AbilityEffect::Lunge(a) => feed!(h; 4u32, a),
+            AbilityEffect::Bramble(a) => feed!(h; 5u32, a),
+            AbilityEffect::Hamstring(a) => feed!(h; 6u32, a),
+            AbilityEffect::Hunt(a) => feed!(h; 7u32, a),
+            AbilityEffect::ArcBolt(a) => feed!(h; 8u32, a),
+            AbilityEffect::GravityWell(a) => feed!(h; 9u32, a),
+            AbilityEffect::Blink => feed!(h; 10u32),
+            AbilityEffect::Starfall(a) => feed!(h; 11u32, a),
+            AbilityEffect::Volley(a) => feed!(h; 12u32, a),
+            AbilityEffect::Focus(a) => feed!(h; 13u32, a),
+            AbilityEffect::Tumble(a) => feed!(h; 14u32, a),
+            AbilityEffect::Longshot(a) => feed!(h; 15u32, a),
+            AbilityEffect::Bind(a) => feed!(h; 16u32, a),
+            AbilityEffect::Mend(a) => feed!(h; 17u32, a),
+            AbilityEffect::Bulwark(a) => feed!(h; 18u32, a),
+            AbilityEffect::Sanctuary(a) => feed!(h; 19u32, a),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::abilities::{PendingCast, PendingSummoner, Summoner};
+    use crate::abilities::{AbilityEffect, PendingCast, PendingSummoner, Summoner};
+    use crate::balance::Balance;
+    use crate::champions::ChampionKind;
     use crate::combat::{Hit, OnHit, Projectile, ProjectileKind};
     use crate::effects::{Area, Dash, DashDest, LineHits, Strike, Zone, ZoneEffect};
     use crate::events::Event;
-    use crate::game::{EndReason, Game, Outcome, Ping};
+    use crate::game::{EndReason, Game, GameConfig, Outcome, Ping};
     use crate::items::{ItemId, ItemSlot};
     use crate::map::{CampId, Objective, StructureKind, TowerTier};
     use crate::math::Vec2;
@@ -539,7 +765,7 @@ mod tests {
     };
     use std::sync::Arc;
 
-    type Change<'a> = (&'a str, &'a dyn Fn(&mut Game));
+    type Change<'a, T = Game> = (&'a str, &'a dyn Fn(&mut T));
 
     /// Asserts that each change, made alone to a clone of `g`, changes the state hash.
     #[track_caller]
@@ -1473,6 +1699,42 @@ mod tests {
                 }),
             ],
         );
+    }
+
+    /// Two games under one balance version but with edited values hash apart from
+    /// tick 0, as `moba tune` makes them; the edits reach nested balance structs.
+    #[test]
+    fn state_hash_sees_balance_values() {
+        let game = |edit: &dyn Fn(&mut Balance)| {
+            let mut balance = Balance::default();
+            edit(&mut balance);
+            Game::new(GameConfig {
+                balance: Arc::new(balance),
+                ..GameConfig::sandbox(0)
+            })
+        };
+        let base = game(&|_| {});
+        let edits: [Change<Balance>; 4] = [
+            ("an ability number", &|b| {
+                let gravel = &mut b.champions[ChampionKind::Gravel.index()];
+                match &mut gravel.abilities[Slot::Q.index()].effect {
+                    AbilityEffect::ShatterStrike(q) => q.bonus[0] += 1.0,
+                    other => panic!("Gravel's Q is {other:?}"),
+                }
+            }),
+            ("an item cost", &|b| {
+                b.items[ItemId::Boots.index()].cost += 1.0
+            }),
+            ("a monster's stats", &|b| {
+                b.jungle.monsters[0].stats.ad += 1.0
+            }),
+            ("a controller distance", &|b| b.controller.follow_max += 1.0),
+        ];
+        for (what, edit) in edits {
+            let g = game(edit);
+            assert_eq!(g.balance().version, base.balance().version);
+            assert_ne!(g.state_hash(), base.state_hash(), "the hash misses {what}");
+        }
     }
 
     #[test]

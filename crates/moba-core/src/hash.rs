@@ -18,7 +18,7 @@ impl StateHasher {
         StateHasher { state: FNV_OFFSET }
     }
 
-    fn bytes(&mut self, bytes: &[u8]) {
+    pub(crate) fn bytes(&mut self, bytes: &[u8]) {
         for b in bytes {
             self.state = (self.state ^ u64::from(*b)).wrapping_mul(FNV_PRIME);
         }
