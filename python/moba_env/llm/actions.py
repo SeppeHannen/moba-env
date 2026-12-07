@@ -74,15 +74,22 @@ _Resolve = Callable[[_Context, str, Any], Any]
 
 
 def _shown(value: object, limit: int = 40) -> str:
-    """`value` as a message shows it: as JSON, a string cut to `limit` characters, or by
-    its kind."""
+    """`value` as a message shows it: by its kind for an array or object, else as JSON,
+    a string cut to `limit` characters and anything else to `limit` characters of JSON."""
     if isinstance(value, list):
         return "an array"
     if isinstance(value, dict):
         return "an object"
     if isinstance(value, str) and len(value) > limit:
         return json.dumps(value[:limit], ensure_ascii=False) + "..."
-    return json.dumps(value, ensure_ascii=False)
+    shown = json.dumps(value, ensure_ascii=False)
+    return shown if isinstance(value, str) or len(shown) <= limit else shown[:limit] + "..."
+
+
+def _clean(text: str) -> str:
+    """`text` with each unpaired surrogate (which JSON escapes can produce and UTF-8
+    cannot encode) replaced by `?`."""
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def _one_of(names: tuple[str, ...]) -> str:
@@ -370,11 +377,15 @@ def parse_decision(text: str | None, seat: int, catalog: Catalog) -> Decision:
     `standing_order`, `actions`, `chat`, and `notes`; landmarks, camps, items, and roles
     through `catalog`; and command types, lanes, objectives, and ward and ping kinds to
     their exact wire values. Other keys beside a decision key are ignored, and a key
-    (there or inside a command) whose value is `null` counts as absent.
+    (there or inside a command) whose value is `null` counts as absent; of keys that
+    read as the same decision key, the first not `null` is taken.
 
     An object other than `{}` with no decision key is invalid: it is usually the inner
     object the scan found inside a broken outer one (a trailing comma, a comment, or
-    single quotes), and the failure names its keys.
+    single quotes), and the failure names its keys and the decision's.
+
+    Every unpaired surrogate in `chat`, `notes`, the errors, and the failure is replaced
+    by `?`, so each encodes as UTF-8.
 
     A reply cut off inside a JSON object is invalid, so the model learns it was cut: it
     ends inside an object still open, and the last complete object, if there is one, is
@@ -390,31 +401,38 @@ def parse_decision(text: str | None, seat: int, catalog: Catalog) -> Decision:
     if found is None:
         return _invalid("no JSON object found")
     decision: dict[str, Any] = {}
+    has_key = False
     for key, value in found.items():
         if (name := _DECISION_KEYS.get(normalize_name(key))) is not None:
-            decision[name] = value
-    if found and not decision:
+            has_key = True
+            if value is not None:
+                decision.setdefault(name, value)
+    if found and not has_key:
         keys = [_shown(key, limit=20) for key in list(found)[:3]] + ["..."] * (len(found) > 3)
+        expected = ", ".join(json.dumps(key) for key in _DECISION_KEYS.values())
         return _invalid(
-            f"the last JSON object is not a decision (it has {', '.join(keys)});"
-            " check for trailing commas or comments"
+            f"the last JSON object is not a decision (it has {', '.join(keys)};"
+            f" a decision has {expected}); check for trailing commas or comments"
         )
     ctx = _Context(seat, catalog)
     errors: list[str] = []
     standing_order = None
-    if decision.get("standing_order") is not None:
+    if "standing_order" in decision:
         standing_order = _read(ctx, decision["standing_order"], "standing_order", _ORDERS, errors)
     actions = []
     given = decision.get("actions")
     if given is not None and not isinstance(given, list):
         errors.append(f"actions: must be an array, got {_shown(given)}")
     elif given is not None:
-        for i, value in enumerate(given):
-            where = f"actions[{i}]"
-            if i >= MAX_ACTIONS:
-                errors.append(f"{where}: dropped, at most {MAX_ACTIONS} actions are taken")
-            elif (command := _read(ctx, value, where, _ACTIONS, errors)) is not None:
+        for i, value in enumerate(given[:MAX_ACTIONS]):
+            if (command := _read(ctx, value, f"actions[{i}]", _ACTIONS, errors)) is not None:
                 actions.append(command)
+        if (dropped := len(given) - MAX_ACTIONS) > 0:
+            where = f"{MAX_ACTIONS}..{len(given) - 1}" if dropped > 1 else f"{MAX_ACTIONS}"
+            errors.append(
+                f"actions[{where}]: dropped {dropped} action{'s' * (dropped > 1)},"
+                f" at most {MAX_ACTIONS} are taken"
+            )
     chat = _text(decision, "chat", errors)
     notes = _text(decision, "notes", errors)
     return Decision(
@@ -425,18 +443,20 @@ def parse_decision(text: str | None, seat: int, catalog: Catalog) -> Decision:
         chat=None if chat is None else chat[:MAX_CHAT_CHARS],
         chat_truncated=chat is not None and len(chat) > MAX_CHAT_CHARS,
         notes=None if notes is None else notes[:MAX_NOTES_CHARS],
-        errors=errors,
+        errors=[_clean(error) for error in errors],
     )
 
 
 def _invalid(failure: str) -> Decision:
-    return Decision(False, failure, None, [], None, False, None, [])
+    return Decision(False, _clean(failure), None, [], None, False, None, [])
 
 
 def _text(decision: dict[str, Any], key: str, errors: list[str]) -> str | None:
     value = decision.get(key)
-    if value is None or isinstance(value, str):
-        return value
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return _clean(value)
     errors.append(f"{key}: must be a string, got {_shown(value)}")
     return None
 

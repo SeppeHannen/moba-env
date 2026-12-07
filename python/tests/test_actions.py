@@ -361,7 +361,8 @@ def test_empty_object_or_null_keys_is_an_empty_valid_decision(catalog: Catalog) 
 
 def not_a_decision(*keys: str) -> str:
     return (
-        f"the last JSON object is not a decision (it has {', '.join(keys)});"
+        f"the last JSON object is not a decision (it has {', '.join(keys)};"
+        ' a decision has "standing_order", "actions", "chat", "notes");'
         " check for trailing commas or comments"
     )
 
@@ -418,6 +419,19 @@ def test_decision_keys_read_in_any_case_and_spacing(catalog: Catalog) -> None:
     assert (decision.chat, decision.notes) == ("omw", "n")
     for key in ["standing-order", "STANDING_ORDER", "standing  order"]:
         assert parse(catalog, {key: {"type": "retreat"}}).standing_order == {"type": "retreat"}
+
+
+def test_first_non_null_of_keys_alike_wins(catalog: Catalog) -> None:
+    """Keys that read as the same decision key: the first one not null is taken."""
+    recall = [{"type": "recall"}]
+    for text in [
+        '{"actions": [{"type": "recall"}], "Actions": null}',
+        '{"Actions": null, "actions": [{"type": "recall"}]}',
+        '{"actions": null, "ACTIONS": [{"type": "recall"}], "Actions": [{"type": "heal"}]}',
+    ]:
+        assert parse(catalog, text).actions == recall, text
+    decision = parse(catalog, '{"chat": "a", "Chat": "b", "notes": null, "NOTES": "n"}')
+    assert (decision.chat, decision.notes) == ("a", "n")
 
 
 def test_landmark_names_resolve_case_insensitively(catalog: Catalog) -> None:
@@ -688,16 +702,50 @@ def test_chat_and_notes_must_be_strings(catalog: Catalog, value: Any) -> None:
     ]
 
 
-def test_ninth_action_dropped_with_error(catalog: Catalog) -> None:
+def test_actions_past_the_eighth_dropped_with_one_error(catalog: Catalog) -> None:
     actions = [{"type": "ping", "point": [i, i], "kind": "assist"} for i in range(10)]
     decision = parse(catalog, {"actions": actions})
     assert decision.actions == [
         {**a, "point": [float(i), float(i)]} for i, a in enumerate(actions[:8])
     ]
+    assert decision.errors == ["actions[8..9]: dropped 2 actions, at most 8 are taken"]
+    decision = parse(catalog, {"actions": [{"type": "heal"}] * 1000})
+    assert decision.actions == [{"type": "heal"}] * 8
+    assert decision.errors == ["actions[8..999]: dropped 992 actions, at most 8 are taken"]
+    decision = parse(catalog, {"actions": [{"type": "heal"}] * 9})
+    assert decision.errors == ["actions[8]: dropped 1 action, at most 8 are taken"]
+
+
+def test_every_shown_value_is_cut(catalog: Catalog) -> None:
+    """A huge number in a bad element costs the next prompt a few dozen characters, as a
+    long string does."""
+    huge = int("7" * 4000)
+    decision = parse(catalog, {"actions": [{"type": "smite", "target": huge}] * 8})
     assert decision.errors == [
-        "actions[8]: dropped, at most 8 actions are taken",
-        "actions[9]: dropped, at most 8 actions are taken",
+        f'actions[{i}]: target must be a unit id such as 12 or "#12", got {"7" * 40}...'
+        for i in range(8)
     ]
+    decision = parse(catalog, {"standing_order": {"type": "follow", "ally": 10**60}})
+    assert decision.errors == [
+        f"standing_order: ally must be an ally's seat or role, got {'1' + '0' * 39}..."
+    ]
+
+
+def test_unpaired_surrogates_are_replaced(catalog: Catalog) -> None:
+    """A lone surrogate in a reply's strings cannot reach a prompt or a UTF-8 log."""
+    decision = parse(
+        catalog,
+        '{"chat": "hi \\ud800", "notes": "\\udfff x",'
+        ' "actions": [{"type": "buy", "item": "\\ud800sword"}]}',
+    )
+    assert (decision.chat, decision.notes) == ("hi ?", "? x")
+    assert decision.errors == ['actions[0]: unknown item "?sword"']
+    failure = parse(catalog, '{"\\ud800": 1}').failure
+    assert failure == not_a_decision('"?"')
+    for text in [decision.chat, decision.notes, *decision.errors, failure]:
+        text.encode("utf-8")
+    # A pair is one character, kept.
+    assert parse(catalog, '{"chat": "\\ud83d\\ude00"}').chat == "\U0001f600"
 
 
 def test_action_in_standing_order_is_element_error(catalog: Catalog) -> None:
@@ -939,7 +987,7 @@ def test_large_mixed_decision(catalog: Catalog) -> None:
             'actions[2]: unknown item "excalibur"',
             'actions[3]: must be an object, got "recall"',
             "actions[6]: point must be [x, y] or a landmark name, got an array",
-            "actions[8]: dropped, at most 8 actions are taken",
+            "actions[8]: dropped 1 action, at most 8 are taken",
         ]
         assert (decision.chat, decision.notes) == ("Pushing top", "Buy boots next.")
         issues_cleanly(Engine(1), seat, decision)
