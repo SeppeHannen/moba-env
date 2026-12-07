@@ -694,6 +694,38 @@ mod tests {
         assert_eq!(gold(&g, 1), 500.0);
     }
 
+    /// Kill credit covers one life: hits taken before a death earn no kill or assist
+    /// for a death soon after the respawn, though still inside the assist window.
+    #[test]
+    fn hits_before_a_death_earn_nothing_after_the_respawn() {
+        let e = Balance::default().economy;
+        let mut g = sandbox();
+        let (victim, helper) = (g.champion_id(Seat(5)), g.champion_id(Seat(1)));
+        g.apply_damage(victim, 10.0, DamageType::True, Some(helper));
+        kill_with(&mut g, Seat(0), victim);
+        let died = g.tick;
+        g.tick();
+        let respawn_at = g.champion_state(Seat(5)).respawn_at.unwrap();
+        g.advance(respawn_at + 1 - g.tick);
+        assert!(g.champion(Seat(5)).alive);
+        assert!(g.tick - died <= secs(e.assist_window_secs));
+        g.apply_damage(victim, 100_000.0, DamageType::True, None);
+        g.tick();
+        let deaths: Vec<(Option<Seat>, Vec<Seat>)> = (g.events.iter())
+            .filter_map(|(_, e)| match e {
+                Event::ChampionKilled {
+                    killer, assists, ..
+                } => Some((*killer, assists.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            deaths,
+            [(Some(Seat(0)), vec![Seat(1)]), (None, vec![])],
+            "the second death is no one's kill"
+        );
+    }
+
     #[test]
     fn non_champion_kill_credits_recent_damager() {
         let mut g = sandbox();
