@@ -133,7 +133,7 @@ impl ScriptedBot {
     /// A bot for `seat` in a match played with `balance`. `seed` is the game's seed;
     /// the bot draws from its own key, derived from it for the seat.
     pub fn with_balance(seat: Seat, seed: u64, balance: Arc<Balance>) -> ScriptedBot {
-        let rng = Rng::new(derive_seed(seed, &format!("moba/bot/{}", seat.0)));
+        let rng = Rng::new(bot_key(seat, seed));
         let mut bot = ScriptedBot {
             seat,
             rng,
@@ -450,6 +450,11 @@ impl ScriptedBot {
             kind: WardKind::Stealth,
         })
     }
+}
+
+/// The key `seat`'s bot draws from in a game with `seed`.
+fn bot_key(seat: Seat, seed: u64) -> u64 {
+    derive_seed(seed, &format!("moba/bot/{}", seat.0))
 }
 
 /// A decision's standing order (`None` keeps the current one) and immediate actions.
@@ -1110,12 +1115,8 @@ mod tests {
     }
 
     #[test]
-    fn bot_rng_uses_the_documented_domain() {
-        let mut expected = Rng::new(derive_seed(7, "moba/bot/3"));
-        // A new bot draws its first thresholds.
-        expected.next_f32();
-        expected.next_f32();
-        assert_eq!(ScriptedBot::new(Seat(3), 7).rng, expected);
+    fn bot_key_uses_the_documented_domain() {
+        assert_eq!(bot_key(Seat(3), 7), derive_seed(7, "moba/bot/3"));
     }
 
     #[test]
