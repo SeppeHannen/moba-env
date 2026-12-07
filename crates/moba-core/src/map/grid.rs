@@ -224,7 +224,9 @@ impl NavGrid {
     /// near, as often happens from a point on a cell corner, the one nearer the line
     /// `mirror` reflects across wins, then the lower `ix - iy`. `mirror` keeps both, so
     /// a point and its mirror image get mirror-image answers; only a point on that line
-    /// can have two, and it takes the one on Blue's side.
+    /// can have two, and it takes the one on Blue's side. A point off the map is first
+    /// moved to the nearest point of the map, kept half a unit inside the right and
+    /// bottom edges, which the map leaves out (see `cell_of`).
     pub fn nearest_walkable(&self, p: Vec2) -> Vec2 {
         let p = Vec2::new(p.x.clamp(0.0, MAP_SIZE - 0.5), p.y.clamp(0.5, MAP_SIZE));
         let Some((cx, cy)) = cell_of(p) else {
@@ -352,46 +354,71 @@ mod tests {
     }
 
     /// On the standard map, `nearest_walkable` of points in walls and off the map is
-    /// what a search of every cell finds: the clamped point when its cell is open,
-    /// else the nearest open cell centre, ties broken as its doc says.
+    /// what its doc defines, found by a search of the open cells in a square around
+    /// the point that grows until no cell outside it can be as near.
     #[test]
-    fn nearest_walkable_matches_a_search_of_every_cell() {
+    fn nearest_walkable_matches_a_search_of_the_cells_around_the_point() {
         let map = crate::map::MapData::standard();
         let g = &map.grid;
-        let axis = GRID_W as i32 - 1;
-        let open: Vec<(i32, i32)> = (0..GRID_W)
-            .flat_map(|iy| (0..GRID_W).map(move |ix| (ix, iy)))
-            .filter(|&(ix, iy)| g.cell_open(ix, iy))
-            .map(|(ix, iy)| (ix as i32, iy as i32))
-            .collect();
-        let search = |p: Vec2| {
-            let p = Vec2::new(p.x.clamp(0.0, MAP_SIZE - 0.5), p.y.clamp(0.5, MAP_SIZE));
+        let blue_fountain = map.fountains[crate::types::Team::Blue.index()];
+        // The nearest point of the map, half a unit inside the edges it leaves out.
+        let onto_map =
+            |p: Vec2| Vec2::new(p.x.max(0.0).min(MAP_SIZE - 0.5), p.y.max(0.5).min(MAP_SIZE));
+        let expected = |p: Vec2| {
+            let p = onto_map(p);
             if g.is_walkable(p) {
                 return p;
             }
-            let centre = |(ix, iy): (i32, i32)| cell_center(ix as usize, iy as usize);
-            let key = |c: (i32, i32)| {
-                let (ix, iy) = c;
-                let d = centre(c).distance_sq(p);
-                (d, (ix + iy - axis).abs(), ix - iy, ix + iy)
+            // Nearer `p`, then nearer the line `mirror` reflects across (half the way
+            // to the cell's mirror image), then the lower `ix - iy`, then Blue's side.
+            let key = |ix: usize, iy: usize| {
+                let c = cell_center(ix, iy);
+                let to_line = c.distance_sq(mirror(c));
+                let diagonal = ix as i32 - iy as i32;
+                (
+                    c.distance_sq(p),
+                    to_line,
+                    diagonal,
+                    c.distance_sq(blue_fountain),
+                )
             };
-            let best = (open.iter().map(|&c| (key(c), c)))
-                .min_by(|a, b| a.0.partial_cmp(&b.0).expect("finite distances"));
-            centre(best.expect("open cells").1)
+            let (cx, cy) = cell_of(p).expect("on the map");
+            let mut half = 4;
+            loop {
+                let (xs, ys) = (
+                    cx.saturating_sub(half)..=(cx + half).min(GRID_W - 1),
+                    cy.saturating_sub(half)..=(cy + half).min(GRID_W - 1),
+                );
+                let best = (ys.flat_map(|iy| xs.clone().map(move |ix| (ix, iy))))
+                    .filter(|&(ix, iy)| g.cell_open(ix, iy))
+                    .map(|(ix, iy)| (key(ix, iy), cell_center(ix, iy)))
+                    .min_by(|a, b| a.0.partial_cmp(&b.0).expect("finite keys"));
+                // A cell outside the square is more than `half` cells from `p`.
+                let reach = half as f32 * CELL;
+                match best {
+                    Some(((d, ..), c)) if d < reach * reach || half >= GRID_W => return c,
+                    _ => half *= 2,
+                }
+            }
         };
-        let mut checked = 0;
-        // Every 125 units, cell corners included, from 500 outside the map.
+        let (mut checked, mut off_map_onto_open_ground) = (0, 0);
+        // Every 125 units, cell centres, edges, and corners included, from 500
+        // outside the map.
         for i in -4..=100 {
             for j in -4..=100 {
                 let p = Vec2::new(i as f32 * 125.0, j as f32 * 125.0);
                 if g.is_walkable(p) {
                     continue;
                 }
-                assert_eq!(g.nearest_walkable(p), search(p), "{p:?}");
+                assert_eq!(g.nearest_walkable(p), expected(p), "{p:?}");
                 checked += 1;
+                if cell_of(p).is_none() && g.is_walkable(onto_map(p)) {
+                    off_map_onto_open_ground += 1;
+                }
             }
         }
         assert!(checked > 2000, "{checked}");
+        assert!(off_map_onto_open_ground > 0);
     }
 
     #[test]
