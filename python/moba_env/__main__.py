@@ -12,13 +12,15 @@ invalid ones), then the result and a table of the seats. `verify` plays a replay
 
 Both exit with 0 when all is well. They exit with 1 and a one-line message on stderr
 for a config that cannot be played, a failed preflight, an out directory that is not
-empty, or a replay that does not verify. Ctrl-C aborts a match, which leaves DIR
-holding it so far (`result.json` says `aborted`, and the replay verifies), and exits
-with 130.
+empty, or a replay that does not verify. Ctrl-C, SIGTERM, or SIGHUP aborts a match,
+which leaves DIR holding it so far (`result.json` says `aborted`, and the replay
+verifies), and exits with 128 plus the signal's number: 130, 143, or 129. A signal the
+process was started ignoring, as `nohup` ignores SIGHUP, stays ignored.
 """
 
 import argparse
 import asyncio
+import signal
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -35,14 +37,24 @@ from moba_env.replay import verify_replay
 
 __all__ = ["main"]
 
-# The exit codes besides 0.
+# The exit codes besides 0; a signal that stops a run exits with 128 plus its number.
 FAILED = 1
-INTERRUPTED = 130
+INTERRUPTED = 128 + signal.SIGINT
+# The signals besides Ctrl-C's that abort a match as it does.
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 MINUTE_TICKS = 60 * TICKS_PER_SEC
 
 
 class _Failure(Exception):
     """What stops the command: the message to exit with `FAILED` on."""
+
+
+class _Signalled(Exception):
+    """A match one of `STOP_SIGNALS` aborted."""
+
+    def __init__(self, signum: signal.Signals) -> None:
+        super().__init__(signum.name)
+        self.signum = signum
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -107,22 +119,62 @@ def _run(config_path: Path, out: Path, *, preflight: bool) -> int:
         raise _Failure(f"cannot create {out}: {e.strerror}") from None
     progress = _Progress(recorder)
     try:
-        result = asyncio.run(run_match(config, recorder=progress, preflight=preflight))
+        result = asyncio.run(_play(config, progress, preflight=preflight))
     except (ConfigError, PreflightError) as e:
         raise _Failure(e) from None
     except KeyboardInterrupt:
-        if progress.snap is None:
-            print("interrupted before the match started", file=sys.stderr)
-        else:
-            print(
-                f"interrupted: the match was aborted at {_clock(progress.snap['game_secs'])};"
-                f" {out} holds the match so far",
-                file=sys.stderr,
-            )
-        return INTERRUPTED
+        return _stopped(signal.SIGINT, progress, out)
+    except _Signalled as e:
+        return _stopped(e.signum, progress, out)
     _summary(result, progress)
     print(f"\nwrote {out}")
     return 0
+
+
+async def _play(config: MatchConfig, recorder: Recorder, *, preflight: bool) -> dict[str, Any]:
+    """`run_match`, which each of `STOP_SIGNALS` aborts as `asyncio.run` aborts it on
+    Ctrl-C, by cancelling this task; the match then raises `_Signalled`. A signal the
+    process ignores stays ignored."""
+    task = asyncio.current_task()
+    assert task is not None
+    loop = asyncio.get_running_loop()
+    received: list[signal.Signals] = []
+
+    def stop(signum: int, _frame: object) -> None:
+        # As `asyncio.run` does for Ctrl-C: a signal handler runs even while a bot match
+        # plays on without waiting, and the loop is woken should it be waiting.
+        received.append(signal.Signals(signum))
+        task.cancel()
+        loop.call_soon_threadsafe(lambda: None)
+
+    previous = {s: signal.getsignal(s) for s in STOP_SIGNALS}
+    caught = [s for s, handler in previous.items() if handler is not signal.SIG_IGN]
+    for s in caught:
+        signal.signal(s, stop)
+    try:
+        return await run_match(config, recorder=recorder, preflight=preflight)
+    except asyncio.CancelledError:
+        if received:
+            raise _Signalled(received[0]) from None
+        raise
+    finally:
+        for s in caught:
+            signal.signal(s, previous[s])
+
+
+def _stopped(signum: signal.Signals, progress: "_Progress", out: Path) -> int:
+    """Says that `signum` stopped the run, and where the match got to; returns the exit
+    code for it."""
+    interrupted = "interrupted" if signum == signal.SIGINT else f"interrupted by {signum.name}"
+    if progress.snap is None:
+        print(f"{interrupted} before the match started", file=sys.stderr)
+    else:
+        print(
+            f"{interrupted}: the match was aborted at {_clock(progress.snap['game_secs'])};"
+            f" {out} holds the match so far",
+            file=sys.stderr,
+        )
+    return 128 + signum
 
 
 def _verify(replay: Path) -> int:
@@ -234,8 +286,8 @@ class _Progress:
 def _stop_if_cancelled() -> None:
     """Raises `CancelledError` once the running task has been asked to cancel.
 
-    `asyncio.run` turns Ctrl-C into a cancel of its task, which only reaches the task
-    where it waits; a match no model plays never waits, so this brings it there."""
+    Ctrl-C and `STOP_SIGNALS` cancel the task, which only reaches it where it waits; a
+    match no model plays never waits, so this brings it there."""
     task = asyncio.current_task()
     if task is not None and task.cancelling():
         raise asyncio.CancelledError

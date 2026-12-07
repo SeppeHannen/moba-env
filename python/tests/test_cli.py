@@ -179,10 +179,22 @@ def test_cli_verify_failure_exits_1(bots_run: tuple[Path, str], tmp_path: Path) 
     assert one_line(missing.stderr).startswith(f"error: cannot read {tmp_path / 'none.jsonl'}: ")
 
 
+@pytest.mark.parametrize(
+    ("signum", "exit_code", "interrupted"),
+    [
+        (signal.SIGINT, 130, "interrupted"),
+        (signal.SIGTERM, 143, "interrupted by SIGTERM"),
+        (signal.SIGHUP, 129, "interrupted by SIGHUP"),
+    ],
+    ids=["SIGINT", "SIGTERM", "SIGHUP"],
+)
 @pytest.mark.parametrize("name", ["bots.toml", "stub.toml"])
-def test_cli_interrupt_exits_130_and_leaves_a_valid_out_dir(tmp_path: Path, name: str) -> None:
-    """Ctrl-C mid-match aborts it: the files say so and the replay verifies to where it
-    stopped. A bot match never waits on a model, so it must stop just as soon."""
+def test_cli_signal_aborts_the_match_and_leaves_a_valid_out_dir(
+    tmp_path: Path, name: str, signum: signal.Signals, exit_code: int, interrupted: str
+) -> None:
+    """Ctrl-C, `kill`, or a closed terminal mid-match aborts it: the files say so, the
+    replay verifies to where it stopped, and the exit code is 128 plus the signal's
+    number. A bot match never waits on a model, so it must stop just as soon."""
     assert MOBA_ENV is not None
     out = tmp_path / "out"
     with subprocess.Popen(
@@ -195,15 +207,37 @@ def test_cli_interrupt_exits_130_and_leaves_a_valid_out_dir(tmp_path: Path, name
         for line in run.stdout:
             if PROGRESS.match(line):
                 break
-        run.send_signal(signal.SIGINT)
+        run.send_signal(signum)
         rest, stderr = run.communicate(timeout=60)
-    assert run.returncode == 130
+    assert run.returncode == exit_code, stderr
     result = json.loads((out / "result.json").read_text())
     assert result["end_reason"] == "aborted"
     assert result["duration_secs"] < 2400
-    assert one_line(stderr).startswith("interrupted: the match was aborted at ")
+    assert one_line(stderr).startswith(f"{interrupted}: the match was aborted at ")
     assert f"{out} holds the match so far" in stderr
     assert "seed 1:" not in rest
     report = verify_replay(out / "replay.jsonl")
     assert report.ok, report.mismatches
     assert report.ticks > 0
+
+
+def test_cli_leaves_an_ignored_sighup_ignored(tmp_path: Path) -> None:
+    """Under `nohup`, which ignores SIGHUP, a closed terminal does not stop the match."""
+    assert MOBA_ENV is not None
+    out = tmp_path / "out"
+    with subprocess.Popen(
+        ["nohup", MOBA_ENV, "run", str(short("bots.toml", tmp_path, 120)), "--out", str(out)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as run:
+        assert run.stdout is not None
+        for line in run.stdout:
+            if PROGRESS.match(line):
+                break
+        run.send_signal(signal.SIGHUP)
+        rest, stderr = run.communicate(timeout=60)
+    assert run.returncode == 0, stderr
+    assert "seed 1: " in rest
+    assert json.loads((out / "result.json").read_text())["end_reason"] == "time_cap"
