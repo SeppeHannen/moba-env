@@ -583,6 +583,104 @@ mod tests {
         )));
     }
 
+    /// An assister beyond the experience share radius of the victim gets its share
+    /// of the assist gold but no experience; the killer and the near assister split
+    /// the kill's experience.
+    #[test]
+    fn assister_beyond_the_share_radius_gets_gold_but_no_xp() {
+        let b = Balance::default().economy;
+        let mut g = sandbox();
+        let p = open_point(0);
+        for s in [0, 1, 5] {
+            place(&mut g, Seat(s), p);
+        }
+        place(
+            &mut g,
+            Seat(2),
+            p + Vec2::new(b.xp_share_radius + 100.0, 0.0),
+        );
+        let victim = g.champion_id(Seat(5));
+        for s in [1, 2] {
+            let id = g.champion_id(Seat(s));
+            g.apply_damage(victim, 10.0, DamageType::True, Some(id));
+        }
+        kill_with(&mut g, Seat(0), victim);
+        g.tick();
+        assert_eq!(gold(&g, 0), kill_gold());
+        assert_eq!(gold(&g, 1), assist_gold(2.0));
+        assert_eq!(gold(&g, 2), assist_gold(2.0));
+        let half = champion_kill_xp(&b, 1) / 2.0;
+        assert_eq!(g.champion_state(Seat(0)).xp, half);
+        assert_eq!(g.champion_state(Seat(1)).xp, half);
+        assert_eq!(g.champion_state(Seat(2)).xp, 0.0);
+        assert_eq!(g.champion_state(Seat(2)).log.assists, 1);
+    }
+
+    /// Experience past several levels carries over: each level up uses its own
+    /// requirement, and what is left stays as experience toward the next.
+    #[test]
+    fn grant_xp_carries_over_across_levels() {
+        let b = Balance::default();
+        let e = &b.economy;
+        let mut g = sandbox();
+        grant_xp(&mut g, Seat(0), xp_to_next(e, 1) + xp_to_next(e, 2) + 37.0);
+        let c = g.champion_state(Seat(0));
+        assert_eq!((c.level, c.skill_points), (3, 3));
+        assert!((c.xp - 37.0).abs() < 1e-3, "{}", c.xp);
+        let def = b.champion(c.champ);
+        assert_eq!(g.champion(Seat(0)).base, def.stats_at(3));
+        grant_xp(&mut g, Seat(0), xp_to_next(e, 3) - 37.0);
+        assert_eq!(g.champion_state(Seat(0)).level, 4);
+        assert!(g.champion_state(Seat(0)).xp.abs() < 1e-3);
+    }
+
+    /// A champion that dies late in the match waits longer: the respawn time grows by
+    /// `respawn_late_per_min` for each minute past `respawn_late_start_mins`.
+    #[test]
+    fn late_deaths_wait_longer_to_respawn() {
+        let b = Balance::default().economy;
+        let mut g = sandbox();
+        let mins = 35.0;
+        g.tick = secs(mins * 60.0);
+        let victim = g.champion_id(Seat(0));
+        kill_with(&mut g, Seat(5), victim);
+        let died = g.tick;
+        g.tick();
+        let level = g.champion_state(Seat(0)).level;
+        let early = b.respawn_base_secs + b.respawn_per_level_secs * f32::from(level);
+        let late = early * (1.0 + b.respawn_late_per_min * (mins - b.respawn_late_start_mins));
+        assert!(late > early);
+        let respawn_at = died + secs(late);
+        assert_eq!(g.champion_state(Seat(0)).respawn_at, Some(respawn_at));
+        g.advance(respawn_at - g.tick);
+        assert!(!g.champion(Seat(0)).alive);
+        g.tick();
+        assert!(g.champion(Seat(0)).alive);
+    }
+
+    /// Passive income keeps coming while a champion is dead, and counts as gold
+    /// earned for it and its team.
+    #[test]
+    fn passive_gold_accrues_while_dead() {
+        let b = Balance::default().economy;
+        let mut g = sandbox();
+        run_secs(&mut g, b.passive_gold_start_secs);
+        let victim = g.champion_id(Seat(0));
+        g.apply_damage(victim, 100_000.0, DamageType::True, None);
+        g.tick();
+        assert!(!g.champion(Seat(0)).alive);
+        let (gold0, earned0) = (gold(&g, 0), g.champion_state(Seat(0)).log.gold_earned);
+        let team0 = g.teams[Team::Blue.index()].gold_earned;
+        run_secs(&mut g, 2.0);
+        assert!(!g.champion(Seat(0)).alive);
+        let income = 2.0 * b.passive_gold_per_sec;
+        assert!((gold(&g, 0) - gold0 - income).abs() < 0.01);
+        let earned = g.champion_state(Seat(0)).log.gold_earned - earned0;
+        assert!((earned - income).abs() < 0.01);
+        let team = g.teams[Team::Blue.index()].gold_earned - team0;
+        assert!((team - 5.0 * income).abs() < 0.01);
+    }
+
     #[test]
     fn stale_damage_is_not_an_assist() {
         let mut g = sandbox();
