@@ -10,13 +10,14 @@ import signal
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
-from moba_env.__main__ import _wall
+from moba_env.__main__ import _wall, main
+from moba_env.llm.players import Clocks
 from moba_env.replay import verify_replay
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -208,6 +209,35 @@ def test_cli_sums_tokens_and_cost(tmp_path: Path, endpoint: str) -> None:
 def test_wall_time_reads_in_seconds_minutes_or_hours(secs: float, shown: str) -> None:
     """How long a match took to play, which only a long match shows in minutes or hours."""
     assert _wall(secs) == shown
+
+
+def lid_closed(awake: float, asleep: float) -> Clocks:
+    """Clocks over which a match plays for `awake` seconds while the machine sleeps for
+    `asleep` more: each reads its start once, then its end ever after."""
+
+    def clock(start: float, elapsed: float) -> Callable[[], float]:
+        reads = itertools.count()
+        return lambda: start if next(reads) == 0 else start + elapsed
+
+    return Clocks(wall=clock(1.8e9, awake + asleep), steady=clock(100.0, awake))
+
+
+@pytest.mark.parametrize(
+    ("asleep", "played"),
+    [(1800, "played in 2 h 10 min, 1 h 40 min awake"), (5, "played in 1 h 40 min")],
+    ids=["slept", "awake"],
+)
+def test_cli_says_how_long_the_match_took_and_how_long_it_was_awake(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], asleep: float, played: str
+) -> None:
+    """With the lid closed for half an hour of a match, "played in" counts the half hour,
+    and adds the time awake; under the sleep gap, as with NTP, it shows only the first."""
+    config = short("bots.toml", tmp_path, 60)
+    code = main(
+        ["run", str(config), "--out", str(tmp_path / "out")], clocks=lid_closed(6000, asleep)
+    )
+    assert code == 0
+    assert f", {played}\n" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

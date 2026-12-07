@@ -24,7 +24,6 @@ import argparse
 import asyncio
 import signal
 import sys
-import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -33,7 +32,7 @@ from moba_env._core import TICKS_PER_SEC, Engine
 from moba_env.catalog import Catalog
 from moba_env.llm.config import TEAMS, MatchConfig, load_config
 from moba_env.llm.errors import ConfigError, PreflightError
-from moba_env.llm.players import endpoints
+from moba_env.llm.players import SLEEP_GAP_S, Clocks, endpoints
 from moba_env.llm.record import FileRecorder
 from moba_env.llm.runner import CallRecord, Recorder, run_match
 from moba_env.replay import verify_replay
@@ -74,13 +73,14 @@ class _Stopper:
             loop.call_soon_threadsafe(lambda: None)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, clocks: Clocks | None = None) -> int:
     """Runs the command `argv` (the process's arguments when `None`) and returns its exit
-    code."""
+    code. A match is timed on `clocks` (`time.time` and `time.monotonic` when `None`)."""
     args = _parser().parse_args(argv)
     try:
         if args.command == "run":
-            return _run(args.config, args.out, preflight=not args.no_preflight)
+            clocks = Clocks() if clocks is None else clocks
+            return _run(args.config, args.out, clocks, preflight=not args.no_preflight)
         return _verify(args.replay)
     except _Failure as e:
         print(f"error: {e}", file=sys.stderr)
@@ -123,7 +123,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _run(config_path: Path, out: Path, *, preflight: bool) -> int:
+def _run(config_path: Path, out: Path, clocks: Clocks, *, preflight: bool) -> int:
     try:
         config = load_config(config_path)
     except ConfigError as e:
@@ -141,7 +141,7 @@ def _run(config_path: Path, out: Path, *, preflight: bool) -> int:
         # Said first, as the preflight waits on each endpoint, up to its timeout_s.
         checked = len(endpoints(llm_seats))
         print(f"preflight: checking {checked} endpoint{'' if checked == 1 else 's'}", flush=True)
-    progress = _Progress(recorder)
+    progress = _Progress(recorder, clocks)
     # A signal the process ignores, as `nohup` ignores SIGHUP, stays ignored.
     stopper = _Stopper()
     previous = {s: signal.getsignal(s) for s in STOP_SIGNALS}
@@ -149,7 +149,7 @@ def _run(config_path: Path, out: Path, *, preflight: bool) -> int:
     for s in caught:
         signal.signal(s, stopper)
     try:
-        result = asyncio.run(_play(config, progress, stopper, preflight=preflight))
+        result = asyncio.run(_play(config, progress, clocks, stopper, preflight=preflight))
     except (ConfigError, PreflightError) as e:
         raise _Failure(e) from None
     except KeyboardInterrupt:
@@ -170,13 +170,13 @@ def _run(config_path: Path, out: Path, *, preflight: bool) -> int:
 
 
 async def _play(
-    config: MatchConfig, recorder: Recorder, stopper: _Stopper, *, preflight: bool
+    config: MatchConfig, recorder: Recorder, clocks: Clocks, stopper: _Stopper, *, preflight: bool
 ) -> dict[str, Any]:
     """`run_match`, its task handed to `stopper` first."""
     stopper.task, stopper.loop = asyncio.current_task(), asyncio.get_running_loop()
     if stopper.received is not None:
         raise asyncio.CancelledError
-    return await run_match(config, recorder=recorder, preflight=preflight)
+    return await run_match(config, recorder=recorder, preflight=preflight, clocks=clocks)
 
 
 def _stopped(signum: signal.Signals, progress: "_Progress", out: Path) -> int:
@@ -219,8 +219,9 @@ class _Progress:
     """A `Recorder` that hands everything on to `recorder` and prints how the match
     goes: who plays it as it starts, then a row every game minute and at the end."""
 
-    def __init__(self, recorder: Recorder) -> None:
+    def __init__(self, recorder: Recorder, clocks: Clocks) -> None:
         self.recorder = recorder
+        self.clocks = clocks
         # Whether a model plays any seat: if none does, the runner never waits.
         self.models = False
         self.decisions = 0
@@ -231,12 +232,13 @@ class _Progress:
         self.snap: dict[str, Any] | None = None
         self.result: dict[str, Any] | None = None
         self.printed: int | None = None
-        self.wall_start = 0.0
+        # The wall and steady clocks as the match started.
+        self.started = (0.0, 0.0)
         self.levels: dict[int, int] = {}
 
     def start(self, config: MatchConfig, catalog: Catalog, engine: Engine) -> None:
         self.recorder.start(config, catalog, engine)
-        self.wall_start = time.monotonic()
+        self.started = (self.clocks.wall(), self.clocks.steady())
         self.models = any(seat.kind != "bot" for seat in config.seats)
         sides = []
         for n, team in enumerate(TEAMS):
@@ -321,10 +323,13 @@ def _stop_if_cancelled() -> None:
 def _summary(result: dict[str, Any], progress: _Progress) -> None:
     """Prints the result, a row per seat, and, if a model plays any seat, a row of
     decisions, tokens, cost, and latency per such seat."""
-    wall = time.monotonic() - progress.wall_start
+    # The steady clock stops while the machine sleeps, so it gives the time awake.
+    wall = progress.clocks.wall() - progress.started[0]
+    awake = progress.clocks.steady() - progress.started[1]
+    played = _wall(wall) if wall - awake <= SLEEP_GAP_S else f"{_wall(wall)}, {_wall(awake)} awake"
     print(
         f"\nseed {result['seed']}: {_outcome(result)},"
-        f" balance version {result['balance_version']}, played in {_wall(wall)}\n"
+        f" balance version {result['balance_version']}, played in {played}\n"
     )
     seats = result["seats"]
     _table(
