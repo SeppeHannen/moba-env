@@ -378,3 +378,53 @@ def test_stub_fixed_and_callables() -> None:
         attempts=1,
     )
     asyncio.run(StubAdapter("x").aclose())
+
+
+def test_non_text_parts_with_a_text_key_are_skipped() -> None:
+    parts = [
+        {"type": "reasoning", "text": "secret thoughts"},
+        {"type": "text", "text": "a"},
+        {"type": "refusal", "text": "no"},
+        {"text": "untyped"},
+    ]
+    c = run(adapter(lambda r: httpx.Response(200, json=ok_body(parts))))
+    assert c.text == "a"
+
+
+def _make(**kwargs: Any) -> OpenAICompatibleAdapter:
+    kwargs.setdefault("base_url", "https://api.example/v1")
+    return OpenAICompatibleAdapter(model="m", api_key_env=kwargs.pop("api_key_env", None), **kwargs)
+
+
+def test_config_errors_for_inputs_that_would_raise_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ConfigError, match="bad"):
+        _make(extra={"bad": object()})
+    for base_url in ["not a url", "ftp://host/v1", "http://"]:
+        with pytest.raises(ConfigError, match="base_url"):
+            _make(base_url=base_url)
+    monkeypatch.setenv(KEY_VAR, "kéy-secret")
+    with pytest.raises(ConfigError, match=KEY_VAR) as info:
+        _make(api_key_env=KEY_VAR)
+    assert "kéy" not in str(info.value)
+
+
+def test_unexpected_exception_becomes_error_and_scrubs_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(KEY_VAR, SECRET)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise RuntimeError(f"weird {SECRET}")
+
+    c = run(adapter(handler, api_key_env=KEY_VAR))
+    assert c.error is not None and "RuntimeError" in c.error and SECRET not in c.error
+
+
+def test_key_straddling_the_body_cut_is_scrubbed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(KEY_VAR, SECRET)
+    body = "x" * 490 + SECRET + "y" * 100
+    for status in (400, 200):
+        c = run(adapter(lambda r, s=status: httpx.Response(s, text=body), api_key_env=KEY_VAR))
+        assert c.error
+        for i in range(len(SECRET) - 7):
+            assert SECRET[i : i + 8] not in c.error

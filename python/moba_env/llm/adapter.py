@@ -6,6 +6,7 @@ anything the provider or the network does; the failure comes back in `Completion
 
 import asyncio
 import inspect
+import json
 import math
 import os
 import time
@@ -120,13 +121,17 @@ class OpenAICompatibleAdapter:
             self._api_key = os.environ.get(api_key_env) or None
             if self._api_key is None:
                 raise ConfigError(f'api key env var "{api_key_env}" is not set')
+            if not self._api_key.isascii():
+                raise ConfigError(f'api key env var "{api_key_env}" holds non-ASCII characters')
+        _check_base_url(base_url)
+        self._extra = dict(extra) if extra else {}
+        _check_extra(self._extra)
         self._url = base_url.rstrip("/") + "/chat/completions"
         self._model = model
         self._temperature = temperature
         self._max_tokens = max_tokens
         self._timeout_s = timeout_s
         self._retries = retries
-        self._extra = dict(extra) if extra else {}
         self._transport = transport
         self._sleep = sleep
         self._client: httpx.AsyncClient | None = None
@@ -161,6 +166,8 @@ class OpenAICompatibleAdapter:
             if state.last_error:
                 error += f"; last error: {state.last_error}"
             result = _failed(error, timed_out=True)
+        except Exception as e:  # noqa: BLE001 - last resort: the runner must never crash on a model call
+            result = _failed(f"{type(e).__name__}: {e}")
         result.error = self._scrub(result.error) if result.error else None
         result.attempts = state.attempts
         result.latency_s = time.monotonic() - start
@@ -184,10 +191,10 @@ class OpenAICompatibleAdapter:
                     state.last_error = f"HTTP {status}"
                     retry_after = _parse_retry_after(response.headers.get("Retry-After"))
                 elif status >= 400:
-                    return _failed(f"HTTP {status}: {_quote(response.text)}")
+                    return _failed(f"HTTP {status}: {_quote(response.text, self._api_key)}")
                 else:
                     try:
-                        return _parse(response)
+                        return _parse(response, self._api_key)
                     except _Failure as e:
                         return _failed(str(e))
             if attempt == self._retries:
@@ -217,8 +224,28 @@ def _failed(error: str, *, timed_out: bool = False) -> Completion:
     )
 
 
-def _quote(text: str) -> str:
+def _quote(text: str, secret: str | None) -> str:
+    """Cut a provider body for an error; scrub first so a key at the cut is not left in part."""
+    if secret:
+        text = text.replace(secret, "[redacted]")
     return text[:MAX_ERROR_BODY_CHARS]
+
+
+def _check_base_url(base_url: str) -> None:
+    try:
+        url = httpx.URL(base_url)
+    except httpx.InvalidURL as e:
+        raise ConfigError(f"base_url is not a valid URL: {e}") from None
+    if url.scheme not in ("http", "https") or not url.host:
+        raise ConfigError("base_url must be an http(s) URL with a host")
+
+
+def _check_extra(extra: Mapping[str, object]) -> None:
+    for key, value in extra.items():
+        try:
+            json.dumps({key: value})
+        except (TypeError, ValueError):
+            raise ConfigError(f'extra["{key}"] is not JSON serializable') from None
 
 
 def _parse_retry_after(value: str | None) -> float | None:
@@ -238,22 +265,22 @@ def _int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _parse(response: httpx.Response) -> Completion:
+def _parse(response: httpx.Response, secret: str | None) -> Completion:
     try:
         data: Any = response.json()
     except ValueError:
-        raise _Failure(f"response is not JSON: {_quote(response.text)}") from None
+        raise _Failure(f"response is not JSON: {_quote(response.text, secret)}") from None
     if not isinstance(data, dict):
-        raise _Failure(f"response is not a JSON object: {_quote(response.text)}")
+        raise _Failure(f"response is not a JSON object: {_quote(response.text, secret)}")
     if data.get("error") is not None:
-        raise _Failure(f"provider error: {_quote(str(data['error']))}")
+        raise _Failure(f"provider error: {_quote(str(data['error']), secret)}")
     choices = data.get("choices")
     if not isinstance(choices, list) or not choices:
-        raise _Failure(f"response has no choices: {_quote(response.text)}")
+        raise _Failure(f"response has no choices: {_quote(response.text, secret)}")
     choice = choices[0]
     message = choice.get("message") if isinstance(choice, dict) else None
     if not isinstance(message, dict):
-        raise _Failure(f"choice has no message: {_quote(response.text)}")
+        raise _Failure(f"choice has no message: {_quote(response.text, secret)}")
 
     reasoning: str | None = None
     for key in ("reasoning_content", "reasoning"):
@@ -272,7 +299,9 @@ def _parse(response: httpx.Response) -> Completion:
         text = "".join(
             part["text"]
             for part in content
-            if isinstance(part, dict) and isinstance(part.get("text"), str)
+            if isinstance(part, dict)
+            and part.get("type") == "text"
+            and isinstance(part.get("text"), str)
         )
     else:
         raise _Failure(f"message content has unexpected type {type(content).__name__}")
