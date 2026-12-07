@@ -98,9 +98,11 @@ def counted_while(run: Callable[[], object]) -> int:
     thread = threading.Thread(target=count)
     thread.start()
     started.set()
-    run()
-    stop.set()
-    thread.join()
+    try:
+        run()
+    finally:
+        stop.set()
+        thread.join()
     return rounds
 
 
@@ -113,7 +115,7 @@ def test_advance_releases_the_gil() -> None:
     assert counted_while(lambda: engine.advance(600 * 20)) > 1000
 
 
-@pytest.mark.parametrize("seats", [[10], [-1], [0, 2**64]])
+@pytest.mark.parametrize("seats", [[10], [-1], [0, 2**64], [2**80], [-(2**80)]])
 def test_bad_bot_seat_raises(seats: list[int]) -> None:
     with pytest.raises(ValueError, match="bot_seats"):
         Engine(1, bot_seats=seats)
@@ -133,6 +135,7 @@ def test_duplicate_bot_seat_raises() -> None:
         ({"seed": 1, "max_game_secs": 2**32}, "max_game_secs"),
         ({"seed": 1, "bot_decide_every_ticks": 0}, "bot_decide_every_ticks"),
         ({"seed": 1, "bot_decide_every_ticks": -5}, "bot_decide_every_ticks"),
+        ({"seed": 1, "bot_decide_every_ticks": 2**32}, "bot_decide_every_ticks"),
     ],
 )
 def test_out_of_range_engine_argument_raises(kwargs: dict[str, Any], name: str) -> None:
@@ -154,6 +157,8 @@ def test_out_of_range_advance_raises(ticks: int) -> None:
         ({"seed": -1}, "seed"),
         ({"seed": 2**64}, "seed"),
         ({"seed": 1, "decide_every_ticks": 0}, "decide_every_ticks"),
+        ({"seed": 1, "decide_every_ticks": -1}, "decide_every_ticks"),
+        ({"seed": 1, "decide_every_ticks": 2**32}, "decide_every_ticks"),
     ],
 )
 def test_out_of_range_bot_match_hash_argument_raises(kwargs: dict[str, int], name: str) -> None:
