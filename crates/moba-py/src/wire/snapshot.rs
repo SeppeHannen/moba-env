@@ -3,6 +3,7 @@
 //! them.
 
 use super::{List, Named, StructureKindW, Wire, game_secs, mirror, num};
+use moba_core::economy::xp_to_next;
 use moba_core::events::Event;
 use moba_core::map::{MapData, Objective};
 use moba_core::observe::ObjectiveView;
@@ -115,7 +116,8 @@ fn tenth(x: f32) -> f64 {
     (f64::from(x) * 10.0).round() / 10.0
 }
 
-/// One team's totals: `TeamStats`, its champions' experience, and its Titan kills.
+/// One team's totals: `TeamStats`, the experience its champions have gained, and its
+/// Titan kills.
 #[derive(Serialize)]
 pub(crate) struct TeamStatsW {
     gold_earned: f64,
@@ -141,13 +143,24 @@ pub(crate) fn team_stats(game: &Game) -> List<TeamStatsW, 2> {
         };
         TeamStatsW {
             gold_earned: num(gold_earned),
-            xp: num(champions.map(|s| game.champion_state(s).xp).sum()),
+            xp: num(champions.map(|s| xp_gained(game, s)).sum()),
             kills,
             structures_destroyed,
             ember_stacks,
             titans: count(game, titan),
         }
     }))
+}
+
+/// The experience the champion in `seat` has gained: what each of its levels took,
+/// and its progress toward the next.
+fn xp_gained(game: &Game, seat: Seat) -> f32 {
+    let champion = game.champion_state(seat);
+    let economy = &game.balance().economy;
+    let levels: f32 = (1..champion.level)
+        .map(|level| xp_to_next(economy, level))
+        .sum();
+    levels + champion.xp
 }
 
 mirror!(ChampionLog => ChampionLogW {

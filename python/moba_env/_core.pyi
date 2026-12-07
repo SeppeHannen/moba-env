@@ -215,7 +215,7 @@ class Engine:
     def team_stats(self) -> list[dict[str, Any]]:
         """Blue's totals, then Red's.
 
-        Each has `gold_earned`, `xp` (summed over the team's champions), `kills`,
+        Each has `gold_earned`, `xp` (the experience its champions have gained), `kills`,
         `structures_destroyed`, `ember_stacks`, and `titans` (Titans killed).
         """
     def seat_stats(self) -> list[dict[str, Any]]:

@@ -888,6 +888,20 @@ def test_team_stats(finished: Engine) -> None:
     assert teams[0 if blue_won else 1]["structures_destroyed"] > 0
 
 
+@pytest.mark.parametrize("ticks", [3000, None], ids=["5 min", "game over"])
+def test_team_xp_is_every_level_gained_and_the_progress_to_the_next(
+    finished: Engine, ticks: int | None
+) -> None:
+    """Experience spent on a level up still counts: a team of level 18 champions, whose
+    progress to the next level is 0, has earned the most."""
+    engine = finished if ticks is None else played(ticks)
+    xp_to_next = engine.catalog()["rules"]["levels"]["xp_to_next"]
+    for t, team in enumerate(engine.team_stats()):
+        mes = [engine.observe(seat)["me"] for seat in range(5 * t, 5 * t + 5)]
+        earned = sum(sum(xp_to_next[: me["level"] - 1]) + me["xp"] for me in mes)
+        assert team["xp"] == pytest.approx(earned, rel=1e-6)
+
+
 def test_seat_stats(finished: Engine) -> None:
     seats = finished.seat_stats()
     assert len(seats) == 10 and all(set(s) == SEAT_STATS_KEYS for s in seats)
