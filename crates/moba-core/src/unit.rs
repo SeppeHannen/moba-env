@@ -72,7 +72,9 @@ pub struct ChampionState {
     pub attack_seen: Option<(Tick, Vec2)>,
     pub respawn_at: Option<Tick>,
     pub recall_done_at: Option<Tick>,
-    /// Indexed by seat: the last tick an enemy champion in that seat damaged this champion.
+    /// Indexed by seat: the last tick an enemy champion in that seat damaged this
+    /// champion. Like `damage_log`, it covers one life and is cleared on respawn, so
+    /// while dead it still shows the hits of the death tick.
     pub last_damaged_by: [Option<Tick>; 10],
     /// Recent hits taken from enemy champions: (tick, attacker seat, damage after
     /// mitigation). Decides who gets the kill when several land in the same tick.

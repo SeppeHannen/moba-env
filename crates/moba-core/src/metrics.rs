@@ -14,7 +14,6 @@ use crate::map::{MAP_SIZE, StructureKind, TowerTier};
 use crate::math::Vec2;
 use crate::orders::{Action, CastTarget, Command, StandingOrder};
 use crate::types::{Role, Seat, Slot, TICKS_PER_SEC, Team, Tick, secs};
-use crate::unit::Unit;
 use crate::vision;
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -52,8 +51,8 @@ pub struct MatchMetrics {
     /// Indexed by seat: when the champion first held an item costing at least 2,500.
     pub first_big_item_secs: [Option<f32>; 10],
     /// For each champion kill (a death credited to an enemy champion), seconds from
-    /// the start of the victim's engagement (the first enemy-champion damage after more
-    /// than 3 s without any) to its death.
+    /// the start of the victim's engagement (its first enemy-champion damage since it
+    /// last respawned or after more than 3 s without any) to its death.
     pub kill_ttk_secs: Vec<f32>,
     pub first_outer_tower_secs: Option<f32>,
     /// The team with more gold earned at 15 minutes; `None` on a tie or when the game
@@ -463,7 +462,8 @@ struct Tracker {
     gold_leader_at_15: Option<Team>,
     /// Indexed by seat: the last tick an enemy champion damaged it.
     last_hit: [Option<Tick>; 10],
-    /// Indexed by seat: the tick its latest engagement began.
+    /// Indexed by seat: the tick its engagement began, while one is under way. A
+    /// death ends it.
     engaged_since: [Option<Tick>; 10],
     kill_ttk_secs: Vec<f32>,
     first_outer_tower_secs: Option<f32>,
@@ -500,12 +500,9 @@ impl Tracker {
         self.note_hits(g);
         for &(tick, ref event) in &g.events[self.events_seen..] {
             match event {
-                Event::ChampionKilled {
-                    victim,
-                    killer: Some(_),
-                    ..
-                } => {
-                    if let Some(start) = self.engaged_since[victim.0 as usize] {
+                Event::ChampionKilled { victim, killer, .. } => {
+                    let engaged = self.engaged_since[victim.0 as usize].take();
+                    if let (Some(_), Some(start)) = (killer, engaged) {
                         let ttk = (tick - start) as f32 / TICKS_PER_SEC as f32;
                         self.kill_ttk_secs.push(ttk);
                     }
@@ -527,33 +524,22 @@ impl Tracker {
         self.events_seen = g.events.len();
     }
 
-    /// Notes the enemy-champion damage each champion took in the tick just played. A
-    /// champion's own record of its attackers is cleared on the tick it dies, so each
-    /// attacker's record of its last victim counts too.
+    /// Notes the enemy-champion damage each champion took in the tick just played,
+    /// from its own record of its attackers (which a death leaves until the respawn).
+    /// A hit begins an engagement unless one is under way and the last hit came at
+    /// most 3 s before.
     fn note_hits(&mut self, g: &Game) {
-        let played = g.tick - 1;
-        let mut hit = Seat::ALL.map(|s| {
-            let by = g.champion_state(s).last_damaged_by;
-            by.into_iter().max().flatten()
-        });
-        for s in Seat::ALL {
-            if let Some((tick, victim)) = g.champion_state(s).last_champion_damage
-                && tick == played
-                && let Some(v) = g.unit(victim).and_then(Unit::seat)
-            {
-                let h = &mut hit[v.0 as usize];
-                *h = (*h).max(Some(tick));
-            }
-        }
         let gap = secs(ENGAGEMENT_GAP_SECS);
-        for (i, h) in hit.into_iter().enumerate() {
-            let (Some(h), last) = (h, self.last_hit[i]) else {
+        for s in Seat::ALL {
+            let i = s.0 as usize;
+            let by = g.champion_state(s).last_damaged_by;
+            let (Some(h), last) = (by.into_iter().max().flatten(), self.last_hit[i]) else {
                 continue;
             };
             if last.is_some_and(|l| h <= l) {
                 continue;
             }
-            if last.is_none_or(|l| h - l > gap) {
+            if self.engaged_since[i].is_none() || last.is_some_and(|l| h - l > gap) {
                 self.engaged_since[i] = Some(h);
             }
             self.last_hit[i] = Some(h);
@@ -564,11 +550,13 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::combat::OnHit;
+    use crate::effects::{Area, Zone, ZoneEffect};
     use crate::game::Game;
     use crate::items::{ItemId, ItemSlot};
     use crate::map::{StructureKind, TowerTier};
     use crate::stats::DamageType;
-    use crate::testkit::sandbox;
+    use crate::testkit::{hp, open_point, place, sandbox};
     use crate::types::{Role, Seat, secs};
     use crate::unit::UnitKind;
 
@@ -869,11 +857,80 @@ mod tests {
         let mut t = Tracker::default();
         let (blue, red) = (g.champion_id(Seat(0)), g.champion_id(Seat(5)));
         step(&mut g, &mut t);
-        // The victim's own damage record is cleared on the tick it dies.
         g.apply_damage(red, 10_000.0, DamageType::True, Some(blue));
         step(&mut g, &mut t);
         assert!(!g.champion(Seat(5)).alive);
         assert_eq!(t.kill_ttk_secs, vec![0.0]);
+    }
+
+    /// One area hit that kills one champion and damages another is timed by the hits
+    /// its victim took, whichever of the two the hit reached last: a burst kill long
+    /// after a poke takes no time.
+    #[test]
+    fn an_area_kill_is_timed_by_its_victims_own_hits() {
+        for (victim, other) in [(Seat(5), Seat(6)), (Seat(6), Seat(5))] {
+            let mut g = sandbox();
+            let mut t = Tracker::default();
+            let (blue, v) = (g.champion_id(Seat(0)), g.champion_id(victim));
+            let spot = open_point(0);
+            place(&mut g, victim, spot);
+            place(&mut g, other, spot + Vec2::new(60.0, 0.0));
+            g.apply_damage(v, 10.0, DamageType::True, Some(blue));
+            for _ in 0..secs(20.0) {
+                step(&mut g, &mut t);
+            }
+            g.unit_mut(v).unwrap().hp = 1.0;
+            g.zones.push(Zone {
+                team: Team::Blue,
+                area: Area::Circle {
+                    center: spot,
+                    radius: 200.0,
+                },
+                starts_at: g.tick,
+                ends_at: g.tick + 1,
+                pulse_every: 1,
+                next_pulse: g.tick,
+                effect: ZoneEffect::Damage {
+                    amount: 50.0,
+                    dtype: DamageType::True,
+                    on_hit: OnHit::None,
+                },
+                source: blue,
+                follows_source: false,
+            });
+            step(&mut g, &mut t);
+            assert!(!g.champion(victim).alive && g.champion(other).alive);
+            assert!(hp(&g, g.champion_id(other)) < g.champion(other).stats.max_hp);
+            assert_eq!(t.kill_ttk_secs, vec![0.0], "{victim:?} killed");
+        }
+    }
+
+    /// A death ends the engagement: the first hit after the respawn begins a new one,
+    /// however soon after the death it lands.
+    #[test]
+    fn a_death_ends_the_engagement() {
+        let mut config = GameConfig::sandbox(0);
+        let economy = &mut Arc::make_mut(&mut config.balance).economy;
+        (economy.respawn_base_secs, economy.respawn_per_level_secs) = (1.0, 0.0);
+        let mut g = Game::new(config);
+        let mut t = Tracker::default();
+        let (blue, red) = (g.champion_id(Seat(0)), g.champion_id(Seat(5)));
+        let hit = |g: &mut Game, amount| g.apply_damage(red, amount, DamageType::True, Some(blue));
+        for _ in 0..2 {
+            hit(&mut g, 10.0);
+            for _ in 0..secs(1.0) {
+                step(&mut g, &mut t);
+            }
+            hit(&mut g, 10_000.0);
+            let died = g.tick;
+            step(&mut g, &mut t);
+            assert!(!g.champion(Seat(5)).alive);
+            while !g.champion(Seat(5)).alive {
+                step(&mut g, &mut t);
+            }
+            assert!(g.tick - died < secs(ENGAGEMENT_GAP_SECS));
+        }
+        assert_eq!(t.kill_ttk_secs, vec![1.0, 1.0]);
     }
 
     #[test]

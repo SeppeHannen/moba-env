@@ -215,8 +215,6 @@ pub(crate) fn champion_died(
     c.log.deaths += 1;
     c.respawn_at = Some(respawn_at);
     c.recall_done_at = None;
-    c.last_damaged_by = [None; 10];
-    c.damage_log.clear();
     (killer, assisters)
 }
 
@@ -370,6 +368,9 @@ fn respawn(game: &mut Game, seat: Seat) {
     let c = u.champion_mut().expect("champion state");
     c.respawn_at = None;
     c.order = crate::orders::StandingOrder::Hold;
+    // The record of the hits it took covers one life, kept readable until now.
+    c.last_damaged_by = [None; 10];
+    c.damage_log.clear();
 }
 
 #[cfg(test)]
