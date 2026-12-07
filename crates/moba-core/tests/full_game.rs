@@ -6,10 +6,7 @@
 //! the 400-game target test uses every core, so a timing taken beside it fails.
 
 use moba_core::bots::{run_bot_match, run_bot_match_with};
-use moba_core::champions::ChampionKind;
-use moba_core::metrics::{
-    MatchMetrics, TARGETS, collect_metrics, duel_ttk_secs, summarize, target_misses,
-};
+use moba_core::metrics::{MatchMetrics, TARGETS, collect_metrics, duels, summarize, target_misses};
 use moba_core::{Balance, Game, GameConfig, TICKS_PER_SEC, Tick};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -19,8 +16,6 @@ const DECIDE_EVERY: u32 = 10;
 /// The determinism tests play this long and hash the state every `HASH_EVERY` ticks.
 const SECS: u32 = 300;
 const HASH_EVERY: Tick = 100;
-/// The level of the mirror duels (spec section 6.13).
-const DUEL_LEVEL: u8 = 6;
 /// The final state hash of the default bot match for seed 1. It changes only with a
 /// deliberate rule or balance change, and the commit that changes it says why.
 pub const GOLDEN_SEED1_HASH: u64 = 0x0d99_c4af_daba_f9c4;
@@ -131,10 +126,7 @@ fn bot_games_hit_targets() {
     let runs = metrics_for_seeds(400);
     assert_eq!(runs.len(), 400);
     let mut s = summarize(&runs);
-    let b = Balance::default();
-    s.duel_ttk_secs = ChampionKind::ALL
-        .map(|c| (c, duel_ttk_secs(&b, c, DUEL_LEVEL)))
-        .to_vec();
+    s.duel_ttk_secs = duels(&Balance::default());
     let misses = target_misses(&s);
     assert!(misses.is_empty(), "{misses:#?}");
 }
@@ -146,9 +138,7 @@ fn duels_hit_target() {
         .iter()
         .find(|t| t.metric.starts_with("mirror duel"))
         .unwrap();
-    let b = Balance::default();
-    for c in ChampionKind::ALL {
-        let secs = duel_ttk_secs(&b, c, DUEL_LEVEL);
+    for (c, secs) in duels(&Balance::default()) {
         assert!(
             (target.min..=target.max).contains(&secs),
             "{c:?}: {secs} s, target {}",

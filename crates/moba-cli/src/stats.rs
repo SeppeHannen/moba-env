@@ -1,17 +1,13 @@
 //! `moba stats`: many bot games in parallel, summarized against the pacing targets.
 
-use moba_core::champions::ChampionKind;
+use moba_core::GameConfig;
 use moba_core::metrics::{
-    MatchMetrics, MetricsSummary, collect_metrics, duel_ttk_secs, measurements, summarize,
-    target_misses,
+    MatchMetrics, MetricsSummary, collect_metrics, duels, measurements, summarize, target_misses,
 };
-use moba_core::{Balance, GameConfig};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How often bots decide in `moba stats` and `moba tune` games by default, in ticks.
 pub const DECIDE_EVERY: u32 = 10;
-/// The level of the mirror duels (spec section 6.13).
-const DUEL_LEVEL: u8 = 6;
 
 /// Plays one bot game per seed (`base` with that seed), one per thread on
 /// `available_parallelism` threads, and returns their metrics in seed order, so the
@@ -44,14 +40,6 @@ pub fn run_games(base: &GameConfig, seeds: &[u64], decide_every: u32) -> Vec<Mat
     });
     runs.sort_by_key(|m| m.seed);
     runs
-}
-
-/// Each champion's level 6 mirror duel time-to-kill under `balance`.
-pub fn duels(balance: &Balance) -> Vec<(ChampionKind, f32)> {
-    ChampionKind::ALL
-        .into_iter()
-        .map(|c| (c, duel_ttk_secs(balance, c, DUEL_LEVEL)))
-        .collect()
 }
 
 /// Prints `s` as a table, every value against its target, then the target misses.

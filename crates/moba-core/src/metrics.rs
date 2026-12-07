@@ -27,6 +27,8 @@ const GOLD_LEAD_MINUTE: f32 = 15.0;
 const BIG_ITEM_COST: f32 = 2500.0;
 /// More than this long without enemy-champion damage ends an engagement.
 const ENGAGEMENT_GAP_SECS: f32 = 3.0;
+/// The level of the mirror duels (spec section 6.13).
+const DUEL_LEVEL: u8 = 6;
 /// How far apart the duellists start, centre to centre.
 const DUEL_DISTANCE: f32 = 400.0;
 /// A duel with no death by then reports this many seconds.
@@ -78,7 +80,7 @@ pub struct MetricsSummary {
     /// 2,500; a champion that never did counts as later than all that did.
     pub first_big_item_mins: Option<f32>,
     /// Each champion's level 6 mirror duel time-to-kill, in seconds. `summarize`
-    /// leaves it empty; callers that ran `duel_ttk_secs` fill it in.
+    /// leaves it empty; callers fill it in with `duels`.
     pub duel_ttk_secs: Vec<(ChampionKind, f32)>,
     /// Median time-to-kill over every champion kill, in seconds.
     pub kill_ttk_secs: Option<f32>,
@@ -308,6 +310,15 @@ fn median_time(mut times: Vec<Option<f32>>) -> Option<f32> {
     Some((times[(n - 1) / 2]? + times[n / 2]?) / 2.0)
 }
 
+/// Each champion's level 6 mirror duel time-to-kill under `balance` (see `run_duel`),
+/// in `ChampionKind::ALL` order.
+pub fn duels(balance: &Balance) -> Vec<(ChampionKind, f32)> {
+    ChampionKind::ALL
+        .into_iter()
+        .map(|c| (c, run_duel(balance, c, DUEL_LEVEL)))
+        .collect()
+}
+
 /// Seconds until the first death when two copies of `champ` at `level` (no items,
 /// skill points spent by `default_level_order`) start 400 apart on open ground (the
 /// mid lane at the map's centre, as mirror images) in a sandbox game, each with
@@ -315,12 +326,12 @@ fn median_time(mut times: Vec<Option<f32>>) -> Option<f32> {
 /// and casting each learned ability that may target the caster (Mend) on itself
 /// whenever it is hurt. Abilities that target another ally only (Bulwark) have no
 /// one to cast on. A duel with no death in 60 s reports 60.
-pub fn duel_ttk_secs(balance: &Balance, champ: ChampionKind, level: u8) -> f32 {
-    run_duel(balance, champ, level).0
+pub fn run_duel(balance: &Balance, champ: ChampionKind, level: u8) -> f32 {
+    duel(balance, champ, level).0
 }
 
-/// `duel_ttk_secs`, with the game as the duel left it.
-fn run_duel(balance: &Balance, champ: ChampionKind, level: u8) -> (f32, Game) {
+/// `run_duel`, with the game as the duel left it.
+fn duel(balance: &Balance, champ: ChampionKind, level: u8) -> (f32, Game) {
     let config = GameConfig {
         balance: Arc::new(balance.clone()),
         ..GameConfig::sandbox(0)
@@ -675,7 +686,7 @@ mod tests {
     #[test]
     fn duel_ttk_is_finite_and_capped() {
         let b = Balance::default();
-        let t = duel_ttk_secs(&b, ChampionKind::Gravel, 6);
+        let t = run_duel(&b, ChampionKind::Gravel, 6);
         assert!(t > 0.0 && t <= 60.0, "{t}");
     }
 
@@ -687,7 +698,7 @@ mod tests {
         let b = Balance::default();
         let mend = &b.champion(ChampionKind::Mender).abilities[Slot::W.index()];
         assert_eq!(mend.targeting, Targeting::AllyChampion);
-        let (secs, g) = run_duel(&b, ChampionKind::Mender, 6);
+        let (secs, g) = duel(&b, ChampionKind::Mender, 6);
         for seat in [Seat(4), Seat(9)] {
             let c = g.champion_state(seat);
             assert_eq!(c.champ, ChampionKind::Mender);

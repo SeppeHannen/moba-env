@@ -6,7 +6,7 @@
 //! `GameConfig::balance`; the tuner prints what it found and changes nothing else.
 
 use crate::stats::{self, DECIDE_EVERY};
-use moba_core::metrics::{MetricsSummary, TARGETS, measurements, summarize};
+use moba_core::metrics::{MetricsSummary, TARGETS, duels, measurements, summarize};
 use moba_core::{Balance, GameConfig};
 use std::sync::{Arc, LazyLock};
 
@@ -202,7 +202,7 @@ pub fn tune(games_per_eval: u32, iters: u32) {
             ..GameConfig::default()
         };
         let mut s = summarize(&stats::run_games(&base, &seeds, DECIDE_EVERY));
-        s.duel_ttk_secs = stats::duels(b);
+        s.duel_ttk_secs = duels(b);
         (objective(&s), s)
     };
     let mut best = Balance::default();
