@@ -9,6 +9,11 @@ use crate::math::Vec2;
 use crate::types::{Lane, Team};
 use std::sync::{Arc, OnceLock};
 
+/// The version of the standard map, for replay headers: bumped whenever its geometry
+/// (walls, bushes, lanes), landmarks, or camps change, so a replay names the map it
+/// was played on.
+pub const MAP_VERSION: u32 = 1;
+
 pub const MAP_SIZE: f32 = 12000.0;
 pub const CELL: f32 = 50.0;
 pub const GRID_W: usize = 240;
