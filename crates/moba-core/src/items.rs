@@ -593,6 +593,53 @@ mod tests {
         assert!(g.champion(S0).hp <= base.max_hp);
     }
 
+    /// Buying a max-HP item adds its HP to current health as well, hurt or not;
+    /// selling it lowers the maximum and caps health at it, but takes nothing from a
+    /// champion already below the new maximum.
+    #[test]
+    fn max_hp_items_add_health_on_buy_and_cap_it_on_sell() {
+        let gem = sandbox()
+            .balance()
+            .item(ItemId::VitalityGem)
+            .mods
+            .flat
+            .max_hp;
+        for start in [1.0, 0.5] {
+            let mut g = at_shop();
+            let id = g.champion_id(S0);
+            let base = g.champion(S0).stats.max_hp;
+            g.unit_mut(id).unwrap().hp = base * start;
+            buy(&mut g, ItemId::VitalityGem).unwrap();
+            let u = g.champion(S0);
+            assert_eq!(u.stats.max_hp, base + gem);
+            assert_eq!(u.hp, base * start + gem, "from {start} of max");
+            sell(&mut g, ItemId::VitalityGem).unwrap();
+            let u = g.champion(S0);
+            assert_eq!(u.stats.max_hp, base);
+            assert_eq!(u.hp, (base * start + gem).min(base), "from {start} of max");
+        }
+    }
+
+    /// Leveling up with items keeps their bonuses on top of the new level's base
+    /// stats, and keeps the champion's health fraction of the new maximum.
+    #[test]
+    fn level_up_keeps_item_stats_and_the_health_fraction() {
+        let mut g = at_shop();
+        set_gold(&mut g, 10_000.0);
+        buy(&mut g, ItemId::BastionPlate).unwrap();
+        let plate = g.balance().item(ItemId::BastionPlate).mods.flat;
+        let id = g.champion_id(S0);
+        let max = g.champion(S0).stats.max_hp;
+        g.unit_mut(id).unwrap().hp = max / 2.0;
+        reach_level(&mut g, S0, 2);
+        let level2 = g.balance().champion(ChampionKind::Gravel).stats_at(2);
+        let u = g.champion(S0);
+        assert_eq!(u.stats.max_hp, level2.max_hp + plate.max_hp);
+        assert_eq!(u.stats.armor, level2.armor + plate.armor);
+        assert!(u.stats.max_hp > max);
+        assert_close(u.hp, u.stats.max_hp / 2.0);
+    }
+
     #[test]
     fn buying_is_independent_of_issue_order() {
         let run = |first: u8, second: u8| {
