@@ -116,8 +116,9 @@ def parse_config(text: str) -> MatchConfig:
     """The config `text` describes, or `ConfigError` naming the key path of the first
     problem: an unknown or missing key, or a value of the wrong type or out of range.
 
-    A team's seat keys apply to its five seats and a role's to its own, over the team's;
-    each seat keeps only the keys its kind uses. Its label defaults to the model, or
+    A team's seat keys apply to its five seats and a role's to its own, over the team's.
+    A table may set only keys its own kind uses (its team's kind, for a role that sets
+    none); a seat drops the keys it inherits that its kind does not use. Its label defaults to the model, or
     `"bot"`, or `"stub"`. A role that gives its seat another kind, model, or base URL
     than the team's does not take the team's label, which names what the team's seats
     play, unless it sets its own.
@@ -137,6 +138,8 @@ def parse_config(text: str) -> MatchConfig:
         table = _read(_needed(teams, team, "teams"), {**_SEAT_KEYS, **_TEAM_KEYS}, path)
         chat[team] = table.pop("chat", True)
         roles = _read(table.pop("roles", {}), dict.fromkeys(ROLES, _table), f"{path}.roles")
+        if "kind" in table:
+            _used(table, table["kind"], path)
         for role in ROLES:
             role_path = f"{path}.roles.{role}"
             seats.append(
@@ -275,12 +278,20 @@ def _needed(table: dict[str, Any], key: str, path: str) -> Any:
     return table[key]
 
 
+def _used(table: dict[str, Any], kind: str, path: str) -> None:
+    """`ConfigError` for a key `table` sets that seats of `kind` do not use."""
+    for key in table:
+        if key not in _USES[kind]:
+            raise ConfigError(f"{path}.{key}: {kind} seats do not use it")
+
+
 def _seat(team: dict[str, Any], role: dict[str, Any], team_path: str, role_path: str) -> SeatConfig:
     """The seat a team's keys and its role's make."""
     merged = {**team, **role}
     if "label" not in role and any(role.get(k, team.get(k)) != team.get(k) for k in _PLAYER):
         merged.pop("label", None)
     kind = _needed(merged, "kind", team_path)
+    _used(role, kind, role_path)
     path = role_path if "kind" in role else team_path
     for key in _NEEDS[kind]:
         _needed(merged, key, path)

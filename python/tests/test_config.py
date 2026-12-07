@@ -190,7 +190,7 @@ def test_labels_default_by_kind() -> None:
 
 
 def test_keys_that_do_not_apply_to_a_kind_are_dropped() -> None:
-    """A bot role in an llm team keeps none of the team's model settings."""
+    """A bot role in an llm team keeps none of the model settings it inherits."""
     config = parse_config(EXAMPLE)
     assert config.seats[4] == SeatConfig(kind="bot", label="bot")
     assert config.seats[4].model is None and config.seats[4].max_tokens is None
@@ -289,6 +289,29 @@ def test_unknown_key_raises_with_path(text: str, path: str) -> None:
     ],
 )
 def test_bad_config_raises_with_path(text: str, error: str) -> None:
+    with pytest.raises(ConfigError) as raised:
+        parse_config(text)
+    assert str(raised.value).startswith(error), str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        (
+            EXAMPLE.replace(
+                'kind = "bot"\n\n[teams.red]', 'kind = "bot"\ntemperature = 0.3\n[teams.red]'
+            ),
+            "teams.blue.roles.support.temperature: bot seats do not use it",
+        ),
+        (EXAMPLE + 'model = "m"\n', "teams.red.model: bot seats do not use it"),
+        (STUBS.replace('response = "{}"', 'response = "{}"\nretries = 1', 1), "teams.blue.retries"),
+        (EXAMPLE.replace("max_tokens", 'response = "{}"\nmax_tokens'), "teams.blue.response: llm"),
+        (STUBS + "[teams.red.roles.bot]\nmax_tokens = 9\n", "teams.red.roles.bot.max_tokens: stub"),
+    ],
+)
+def test_a_key_its_own_kind_does_not_use_raises(text: str, error: str) -> None:
+    """A team or role table sets only keys its own kind uses; only inherited keys may go
+    unused."""
     with pytest.raises(ConfigError) as raised:
         parse_config(text)
     assert str(raised.value).startswith(error), str(raised.value)
