@@ -293,7 +293,7 @@ mod tests {
     use crate::orders::{Command, Reject, StandingOrder};
     use crate::stats::DamageType;
     use crate::testkit::*;
-    use crate::types::Seat;
+    use crate::types::{Seat, Tick};
 
     fn waves_only() -> Game {
         Game::new(GameConfig {
@@ -349,25 +349,36 @@ mod tests {
         }
     }
 
+    /// Minions spawn only on the ticks completing 45 s and every 30 s after, a full
+    /// wave in every lane of both teams each time. A spawned minion is told apart by
+    /// its new id, wherever it stands.
     #[test]
     fn waves_repeat_every_30s() {
+        let b = Balance::default().minions;
         let mut g = waves_only();
-        let fresh = |g: &Game| {
-            g.units
-                .iter()
-                .filter(|u| matches!(u.kind, UnitKind::Minion(_)))
-                .filter(|u| {
-                    let m = |t: Team| {
-                        (0..3).any(|l| g.map.lanes[t.index()][l][0].distance(u.pos) < 20.0)
-                    };
-                    m(Team::Blue) || m(Team::Red)
-                })
-                .count()
-        };
-        g.advance(secs(75.0) - 1);
-        assert_eq!(fresh(&g), 0);
-        g.advance(1);
-        assert_eq!(fresh(&g), 30);
+        let mut spawned: Vec<(Tick, Team, Lane)> = Vec::new();
+        while g.tick < secs(140.0) {
+            let before: Vec<UnitId> = g.units.iter().map(|u| u.id).collect();
+            g.tick();
+            for u in g.units.iter().filter(|u| !before.contains(&u.id)) {
+                if let (UnitKind::Minion(m), Some(team)) = (&u.kind, u.team) {
+                    spawned.push((g.tick, team, m.lane));
+                }
+            }
+        }
+        let mut ticks: Vec<Tick> = spawned.iter().map(|s| s.0).collect();
+        ticks.dedup();
+        assert_eq!(ticks, [45.0, 75.0, 105.0, 135.0].map(secs));
+        for (wave, &tick) in ticks.iter().enumerate() {
+            let comp = wave_composition(&b, wave as u32, tick as f32 / TICKS_PER_SEC as f32);
+            for team in Team::ALL {
+                for lane in Lane::ALL {
+                    let n = spawned.iter().filter(|&&s| s == (tick, team, lane)).count();
+                    let full = comp.melee + comp.casters + comp.siege;
+                    assert_eq!(n as u32, full, "{team:?} {lane:?} at tick {tick}");
+                }
+            }
+        }
     }
 
     #[test]
