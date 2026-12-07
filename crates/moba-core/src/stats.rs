@@ -91,6 +91,14 @@ pub enum DamageType {
     True,
 }
 
+/// The resist that halves damage: armor or magic resist `r` leaves
+/// `RESIST_SCALE / (RESIST_SCALE + r)` of it (a fixed rule of the game).
+pub const RESIST_SCALE: f32 = 100.0;
+
+/// The ability haste that halves cooldowns: haste `h` leaves
+/// `HASTE_SCALE / (HASTE_SCALE + h)` of a cooldown (a fixed rule of the game).
+pub const HASTE_SCALE: f32 = 100.0;
+
 /// Damage left after armor (physical) or magic resist (magic); true damage is unchanged.
 /// Negative resists count as zero.
 pub fn mitigate(amount: f32, kind: DamageType, armor: f32, mr: f32) -> f32 {
@@ -99,12 +107,12 @@ pub fn mitigate(amount: f32, kind: DamageType, armor: f32, mr: f32) -> f32 {
         DamageType::Magic => mr,
         DamageType::True => return amount,
     };
-    amount * 100.0 / (100.0 + resist.max(0.0))
+    amount * RESIST_SCALE / (RESIST_SCALE + resist.max(0.0))
 }
 
 /// Cooldown in seconds after ability haste; negative haste counts as zero.
 pub fn hasted_cooldown(base_secs: f32, haste: f32) -> f32 {
-    base_secs * 100.0 / (100.0 + haste.max(0.0))
+    base_secs * HASTE_SCALE / (HASTE_SCALE + haste.max(0.0))
 }
 
 /// Effective stats from base stats, summed modifiers, and the strongest slow

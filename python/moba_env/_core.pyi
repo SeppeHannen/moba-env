@@ -144,15 +144,57 @@ class Engine:
     def catalog(self) -> dict[str, Any]:
         """The match's fixed data, under the names commands use.
 
-        Keys: `balance_version`, `map_version`, `ticks_per_sec`, `map_size`; `seats`
-        (`seat`, `team`, `role`, `champion`); `landmarks` (`name`, `pos`);
-        `landmark_aliases` (each alias to the landmark name it stands for); `camps`
-        (`name`, `kind`, `side`, `pos`); `objectives` (`name`, `pos`); `fountains`
-        (`team`, `pos`); `champions` (`name`, `role`, `ranged`, `base` and `growth`
-        stats, `level_order` as 18 slots, `abilities` with `slot`, `name`, `targeting`,
-        `range`, `cooldown` and `mana` by rank, and `text`, and the `summoner` spell
-        beside Flash); `summoners` (`name`, `text`, `cooldown`) for flash, smite, and
-        heal; and `items` (`id`, `name`, `cost`, `max_stack`, `mods`).
+        Keys: `balance_version`, `map_version`, `ticks_per_sec`, `map_size`;
+        `max_game_secs` (this match's time cap); `seats` (`seat`, `team`, `role`,
+        `champion`); `landmarks` (`name`, `pos`); `landmark_aliases` (each alias to the
+        landmark name it stands for); `camps` (`name`, `kind`, `side`, `pos`);
+        `objectives` (`name`, `pos`); `fountains` (`team`, `pos`); `champions` (`name`,
+        `role`, `ranged`, `base` and `growth` stats, `level_order` as 18 slots,
+        `abilities` with `slot`, `name`, `targeting`, `range`, `cooldown` and `mana` by
+        rank, and `text`, and the `summoner` spell beside Flash); `summoners` (`name`,
+        `text`, `cooldown`) for flash, smite, and heal; `items` (`id`, `name`, `cost`,
+        `max_stack`, `mods`); and `rules`, the numbers the rules quote.
+
+        `rules` groups them as the engine's balance does, under its field names, with
+        times in seconds, fractions as fractions, and ranges edge to edge:
+        `combat` (`resist_scale`: damage after armor or mr `r` is multiplied by
+        `resist_scale / (resist_scale + r)`; `haste_scale`: cooldowns by
+        `haste_scale / (haste_scale + ability haste)`); `levels` (`max_level`;
+        `xp_to_next`, the experience from level `i + 1` to `i + 2` at index `i`;
+        `rank_levels`, for Q, W, E, and R the level each rank first needs);
+        `structures` (`tower_range`, `core_tower_range`, `tower_aggro_secs` (how recently
+        a champion must have hit a champion to draw tower fire), `tower_ramp_step` (the
+        fraction each further shot in a row at a champion adds), `tower_ramp_max` (steps
+        at most), `barracks_respawn_secs`, `fountain_radius`, `fountain_regen_frac` (of
+        max HP and mana per second), `fountain_dps` (true damage to enemies));
+        `minions` (`first_wave_secs`, `wave_interval_secs`, `melee_per_wave`,
+        `casters_per_wave`, `siege_early_every` and `siege_late_every` (a siege minion
+        every that many waves, before and from `siege_late_start_secs`),
+        `aggro_window_secs` (how recently a champion must have hit one of theirs to
+        draw their fire)); `economy` (`starting_gold`, `passive_gold_per_sec` from
+        `passive_gold_start_secs`, `minion_gold` by minion kind, `kill_gold`,
+        `assist_pool` (split among the assists), `tower_gold_each` and
+        `barracks_gold_each` (to every member), `xp_share_radius`, `xp_share_factor`
+        (each champion's share when two or more share), and the respawn time
+        `(respawn_base_secs + respawn_per_level_secs * level) * (1 +
+        respawn_late_per_min * minutes past respawn_late_start_mins)`); `shop`
+        (`item_slots`, `sell_refund_frac`, `potion_heal` over `potion_secs`); `vision`
+        (`champion_sight`, `minion_sight`, `tower_sight`, `stealth_ward_sight`,
+        `sentry_ward_sight`, `ward_hp` (champion basic attacks a ward takes),
+        `stealth_ward_secs`, `ward_charges`, `ward_recharge_secs`, `ward_place_range`,
+        `max_stealth_wards` and `max_sentry_wards` (per champion), `reveal_secs` (a
+        champion in a bush that hits one), `lose_target_secs` (an `attack_unit` target
+        out of sight)); `jungle` (`camp_first_spawn_secs`, `small_camp_respawn_secs`,
+        `buff_camp_respawn_secs`, `leash_range`, `camp_buff_secs`,
+        `haste_ability_haste`, `haste_mana_regen_pct`, `fury_burn_dps`,
+        `fury_effect_secs` (the burn's and the slow's), `fury_slow`,
+        `ember_first_spawn_secs`, `ember_respawn_secs`, `ember_max_stacks`,
+        `ember_damage_per_stack`, `ember_gold` and `titan_gold` (to every member of the
+        killing team), `titan_first_spawn_secs`, `titan_respawn_secs`,
+        `titan_blessing_secs`, `titan_ad`, `titan_ap`, `titan_recall_factor` (on recall
+        time), `titan_aura_range`, `titan_minion_damage_dealt_pct`,
+        `titan_minion_damage_taken_pct`); and `controller` (`attack_move_radius`,
+        `recall_secs`).
         """
     def snapshot(self) -> dict[str, Any]:
         """The whole state, for recording and replays: omniscient, unlike `observe`.

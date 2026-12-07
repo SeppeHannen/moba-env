@@ -592,6 +592,7 @@ CATALOG_KEYS = {
     "map_version",
     "ticks_per_sec",
     "map_size",
+    "max_game_secs",
     "seats",
     "landmarks",
     "landmark_aliases",
@@ -601,6 +602,7 @@ CATALOG_KEYS = {
     "champions",
     "summoners",
     "items",
+    "rules",
 }
 
 
@@ -714,6 +716,48 @@ def test_catalog_map_and_shop() -> None:
     potion = next(i for i in catalog["items"] if i["id"] == "health_potion")
     assert potion["name"] == "Health Potion" and potion["max_stack"] > 1
     assert all(significant_digits(x) <= 9 for x in floats(catalog))
+
+
+def test_catalog_rules() -> None:
+    """The numbers the rules quote, grouped as Balance groups them; the time cap is this
+    match's own."""
+    catalog = Engine(1, max_game_secs=1530).catalog()
+    assert catalog["max_game_secs"] == 1530
+    rules = catalog["rules"]
+    assert set(rules) == {
+        "combat",
+        "levels",
+        "structures",
+        "minions",
+        "economy",
+        "shop",
+        "vision",
+        "jungle",
+        "controller",
+    }
+    assert rules["combat"] == {"resist_scale": 100.0, "haste_scale": 100.0}
+    levels = rules["levels"]
+    assert levels["max_level"] == 18
+    assert levels["rank_levels"] == [[1, 3, 5, 7, 9]] * 3 + [[6, 11, 16]]
+    assert len(levels["xp_to_next"]) == 17
+    assert levels["xp_to_next"][:2] == [420.0, 460.0]
+    assert rules["economy"]["minion_gold"] == {
+        "caster": 16.0,
+        "melee": 26.0,
+        "siege": 75.0,
+        "super": 80.0,
+    }
+    assert (rules["structures"]["tower_range"], rules["structures"]["fountain_radius"]) == (
+        775.0,
+        600.0,
+    )
+    assert rules["shop"]["item_slots"] == 6
+    assert all(
+        isinstance(x, int | float)
+        for group in rules.values()
+        for x in group.values()
+        if not isinstance(x, list | dict)
+    )
 
 
 def test_catalog_names_are_command_names() -> None:
