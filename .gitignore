@@ -1,2 +1,7 @@
 .superpowers/
 /target/
+.venv/
+__pycache__/
+*.so
+*.pyd
+runs/
