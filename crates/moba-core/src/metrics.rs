@@ -47,9 +47,9 @@ pub struct MatchMetrics {
     pub duration_secs: f32,
     /// Gold earned (starting gold excluded) per game minute, indexed by seat.
     pub gpm: [f32; 10],
-    /// Indexed by seat: the level at 6, 16, and 35 minutes (the last level reached if
-    /// the game ended earlier).
-    pub level_at: [[u8; 3]; 10],
+    /// Indexed by seat: the level at 6, 16, and 35 minutes, `None` at a minute the
+    /// game did not reach.
+    pub level_at: [[Option<u8>; 3]; 10],
     /// Indexed by seat: when the champion first held an item costing at least 2,500.
     pub first_big_item_secs: [Option<f32>; 10],
     /// For each champion kill (a death credited to an enemy champion), seconds from
@@ -73,7 +73,8 @@ pub struct MetricsSummary {
     pub core_destroyed_pct: Option<f32>,
     /// Share of the games with a winner that Blue won, in percent.
     pub blue_win_pct: Option<f32>,
-    /// Median level of the laners (top, mid, and bot) at 6, 16, and 35 minutes.
+    /// Median level of the laners (top, mid, and bot) at 6, 16, and 35 minutes, over
+    /// the games that reached each.
     pub laner_level: [Option<f32>; 3],
     /// Median gold per minute of laners, junglers, and supports.
     pub gpm: [Option<f32>; 3],
@@ -273,16 +274,14 @@ pub fn collect_metrics(config: GameConfig, decide_every_ticks: u32) -> MatchMetr
     let game = run_bot_match_with(config, decide_every_ticks, &mut |g| tracker.observe(g));
     let outcome = game.outcome.expect("bot matches play to an outcome");
     let duration_secs = outcome.tick as f32 / TICKS_PER_SEC as f32;
-    let state = |s: Seat| game.champion_state(s);
     MatchMetrics {
         seed,
         balance_version,
         winner: outcome.winner,
         reason: outcome.reason,
         duration_secs,
-        gpm: Seat::ALL.map(|s| state(s).log.gold_earned / (duration_secs / 60.0)),
-        level_at: Seat::ALL
-            .map(|s| tracker.level_at[s.0 as usize].map(|level| level.unwrap_or(state(s).level))),
+        gpm: Seat::ALL.map(|s| game.champion_state(s).log.gold_earned / (duration_secs / 60.0)),
+        level_at: tracker.level_at,
         first_big_item_secs: tracker.first_big_item_secs,
         kill_ttk_secs: tracker.kill_ttk_secs,
         first_outer_tower_secs: tracker.first_outer_tower_secs,
@@ -300,9 +299,8 @@ pub fn summarize(runs: &[MatchMetrics]) -> MetricsSummary {
         (n > 0).then(|| 100.0 * hits as f32 / n as f32)
     };
     let level = |k: usize| {
-        median(seat_values(runs, &LANERS, |m, i| {
-            f32::from(m.level_at[i][k])
-        }))
+        let reached = seat_values(runs, &LANERS, |m, i| m.level_at[i][k]);
+        median(reached.into_iter().flatten().map(f32::from).collect())
     };
     let gpm = |roles: &[Role]| median(seat_values(runs, roles, |m, i| m.gpm[i]));
     let mins = |secs: Option<f32>| secs.map(|s| s / 60.0);
@@ -594,7 +592,8 @@ mod tests {
     }
 
     /// A hand-built match: laners, junglers, and supports earn 350, 320, and 240 gold
-    /// per minute, and every champion buys a big item at 11:00.
+    /// per minute, every champion is level 6, 11, and 18 at the minutes of
+    /// `LEVEL_MINUTES` the game reaches, and buys a big item at 11:00.
     fn run(
         seed: u64,
         winner: Option<Team>,
@@ -614,7 +613,9 @@ mod tests {
             reason,
             duration_secs: mins * 60.0,
             gpm,
-            level_at: [[6, 11, 18]; 10],
+            level_at: [std::array::from_fn(|k| {
+                (LEVEL_MINUTES[k] <= mins).then_some([6, 11, 18][k])
+            }); 10],
             first_big_item_secs: [Some(660.0); 10],
             kill_ttk_secs: vec![8.0, 10.0],
             first_outer_tower_secs: Some(780.0),
@@ -641,8 +642,8 @@ mod tests {
         // Laner levels at 6 minutes: 5 in one game, 6 and 7 in the others.
         for s in Seat::ALL {
             if !matches!(s.role(), Role::Jungle | Role::Support) {
-                a.level_at[s.0 as usize][0] = 5;
-                c.level_at[s.0 as usize][0] = 7;
+                a.level_at[s.0 as usize][0] = Some(5);
+                c.level_at[s.0 as usize][0] = Some(7);
             }
         }
         // The supports of game c never buy a big item; no outer tower falls in game c.
@@ -665,6 +666,7 @@ mod tests {
         assert!((s.core_destroyed_pct.unwrap() - two_thirds).abs() < 1e-3);
         // Game c had no gold leader; of the other two, the leader lost game b.
         assert_eq!(s.gold_leader_loses_pct, Some(50.0));
+        // Only game c reached 35 minutes.
         assert_eq!(s.laner_level, [Some(6.0), Some(11.0), Some(18.0)]);
         assert_eq!(s.gpm, [Some(350.0), Some(320.0), Some(240.0)]);
         assert_eq!(s.first_big_item_mins, Some(11.0));
@@ -837,14 +839,20 @@ mod tests {
         assert_eq!(m.reason, EndReason::TimeCap);
         assert_eq!(m.duration_secs, 600.0);
         assert!(m.gpm.iter().all(|&g| g > 0.0), "{:?}", m.gpm);
-        assert!(m.level_at.iter().all(|l| l[0] >= 1), "{:?}", m.level_at);
-        // The game ended before 16 minutes: both later samples are the final level.
+        // The game ended before 16 minutes: it has no level at 16 or 35.
         assert!(
-            m.level_at.iter().all(|l| l[0] <= l[1] && l[1] == l[2]),
+            (m.level_at.iter()).all(|l| l[0].is_some_and(|v| v >= 1) && l[1..] == [None, None]),
             "{:?}",
             m.level_at
         );
         assert_eq!(m.gold_leader_at_15, None);
+        let s = summarize(std::slice::from_ref(&m));
+        assert!(s.laner_level[0].is_some_and(|l| l >= 1.0));
+        assert_eq!(
+            s.laner_level[1..],
+            [None, None],
+            "no level from minutes never reached"
+        );
     }
 
     /// Plays one tick and shows the result to the tracker, as `collect_metrics` does.
