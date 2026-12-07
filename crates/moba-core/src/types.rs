@@ -125,4 +125,29 @@ mod tests {
         assert_eq!(Seat(7).role(), Role::Mid);
         assert_eq!(Seat::of(Team::Red, Role::Jungle), Seat(6));
     }
+
+    #[test]
+    fn seat_team_role_and_lane_indices_round_trip() {
+        for (i, team) in Team::ALL.into_iter().enumerate() {
+            assert_eq!(team.index(), i);
+            assert_eq!(team.other().other(), team);
+            assert_ne!(team.other(), team);
+        }
+        for (i, role) in Role::ALL.into_iter().enumerate() {
+            assert_eq!(role.index(), i);
+        }
+        for (i, lane) in Lane::ALL.into_iter().enumerate() {
+            assert_eq!(lane.index(), i);
+        }
+        for (i, seat) in Seat::ALL.into_iter().enumerate() {
+            assert_eq!(usize::from(seat.0), i);
+            assert_eq!(Seat::of(seat.team(), seat.role()), seat);
+        }
+        for team in Team::ALL {
+            for role in Role::ALL {
+                let seat = Seat::of(team, role);
+                assert_eq!((seat.team(), seat.role()), (team, role));
+            }
+        }
+    }
 }

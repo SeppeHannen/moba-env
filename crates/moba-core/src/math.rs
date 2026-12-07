@@ -164,6 +164,18 @@ mod tests {
         assert!(((c / 1.0e19).length() - 2.0).abs() < 1e-5, "{c:?}");
     }
 
+    /// Zero lengths make no NaN: the zero vector clamps to itself, a zero `max` gives
+    /// the zero vector, and a segment whose ends meet measures to that point.
+    #[test]
+    fn clamp_length_and_segments_handle_zero_lengths() {
+        assert_eq!(Vec2::ZERO.clamp_length(100.0), Vec2::ZERO);
+        assert_eq!(Vec2::ZERO.clamp_length(0.0), Vec2::ZERO);
+        assert_eq!(Vec2::new(3.0, 4.0).clamp_length(0.0), Vec2::ZERO);
+        let a = Vec2::new(1.0, 1.0);
+        assert_eq!(Vec2::new(4.0, 5.0).distance_to_segment(a, a), 5.0);
+        assert_eq!(a.distance_to_segment(a, a), 0.0);
+    }
+
     #[test]
     fn distance_to_segment_perpendicular() {
         assert_eq!(
