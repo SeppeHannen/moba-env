@@ -7,6 +7,7 @@ use crate::map::{StructureKind, TowerTier};
 use crate::math::Vec2;
 use crate::orders::Reject;
 use crate::types::{Lane, Role, TICKS_PER_SEC, Team, secs};
+use crate::unit::UnitKind;
 use std::sync::OnceLock;
 
 /// Bots decide every half second, the default `moba run` (Task 16) will use.
@@ -32,8 +33,9 @@ struct Sample {
 struct Recording {
     /// `samples[s][seat]`: the seat at `s` seconds.
     samples: Vec<[Sample; 10]>,
-    /// Per team: the second by which a camp in its jungle was first cleared.
-    first_clear_secs: [Option<usize>; 2],
+    /// Per team: the second by which its jungler first cleared the first spawn of a
+    /// camp in its jungle, credited with the kill of every monster in it.
+    jungler_first_clear_secs: [Option<usize>; 2],
     /// Per team: the tick of its first Objective ping at the Titan pit, and the
     /// first tick one of its champions held `TakeObjective(Titan)`.
     titan_called: [Option<Tick>; 2],
@@ -54,7 +56,10 @@ fn record(secs_to_play: u32) -> Recording {
     let mut seats = BotSeats::new(&game, EVERY);
     let first_spawn = secs(game.balance().jungle.camp_first_spawn_secs);
     let mut samples = Vec::new();
-    let mut first_clear_secs = [None; 2];
+    let mut jungler_first_clear_secs = [None; 2];
+    // Per camp: the seat credited with each monster of it killed so far, `None` when
+    // more than one seat was credited with a monster kill that tick.
+    let mut killed_by: Vec<Vec<Option<Seat>>> = vec![Vec::new(); game.map.camps.len()];
     let mut titan_taken = [None; 2];
     loop {
         for seat in Seat::ALL {
@@ -81,8 +86,12 @@ fn record(secs_to_play: u32) -> Recording {
             for (camp, spec) in game.map.camps.iter().enumerate() {
                 // A respawn is scheduled once the last monster of a spawned camp dies.
                 let cleared = game.jungle.camp_spawn_at[camp].is_some_and(|t| t > first_spawn);
-                let first = &mut first_clear_secs[spec.side.index()];
-                if cleared && first.is_none() {
+                let jungler = Some(Seat::of(spec.side, Role::Jungle));
+                let by = &killed_by[camp];
+                let by_jungler =
+                    by.len() == spec.monster_offsets.len() && by.iter().all(|&k| k == jungler);
+                let first = &mut jungler_first_clear_secs[spec.side.index()];
+                if cleared && by_jungler && first.is_none() {
                     *first = Some(s);
                 }
             }
@@ -93,8 +102,30 @@ fn record(secs_to_play: u32) -> Recording {
         if game.outcome.is_some() {
             break;
         }
+        let monsters: Vec<(UnitId, usize)> = (game.units.iter())
+            .filter(|u| u.alive)
+            .filter_map(|u| match &u.kind {
+                UnitKind::Monster(m) => m.camp.map(|c| (u.id, c.0 as usize)),
+                _ => None,
+            })
+            .collect();
+        let kills = |g: &Game| Seat::ALL.map(|s| g.champion_state(s).log.monster_kills);
+        let before = kills(&game);
         seats.decide(&mut game);
         game.tick();
+        let after = kills(&game);
+        let credited: Vec<Seat> = (Seat::ALL.into_iter())
+            .filter(|s| after[s.0 as usize] > before[s.0 as usize])
+            .collect();
+        let by = match credited[..] {
+            [seat] => Some(seat),
+            _ => None,
+        };
+        for (id, camp) in monsters {
+            if !game.unit(id).is_some_and(|u| u.alive) {
+                killed_by[camp].push(by);
+            }
+        }
     }
     let mut titan_called = [None; 2];
     let pit = game.map.pit(Objective::Titan);
@@ -107,7 +138,7 @@ fn record(secs_to_play: u32) -> Recording {
     }
     Recording {
         samples,
-        first_clear_secs,
+        jungler_first_clear_secs,
         titan_called,
         titan_taken,
         issued: seats.issued,
@@ -180,7 +211,7 @@ fn laners_reach_lane_by_90s() {
 fn jungler_clears_first_camp_by_150s() {
     let r = recording();
     for team in Team::ALL {
-        let cleared = r.first_clear_secs[team.index()];
+        let cleared = r.jungler_first_clear_secs[team.index()];
         assert!(cleared.is_some_and(|s| s <= 150), "{team:?}: {cleared:?}");
     }
 }
