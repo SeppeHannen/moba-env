@@ -883,6 +883,12 @@ mod tests {
                 ProjectileKind::Line { .. } => unreachable!(),
             }
         }
+        fn line_on_hit(g: &mut Game) -> &mut OnHit {
+            match &mut g.projectiles[1].kind {
+                ProjectileKind::Line { on_hit, .. } => on_hit,
+                ProjectileKind::Homing { .. } => unreachable!(),
+            }
+        }
         assert_sees(
             &g,
             &[
@@ -927,6 +933,17 @@ mod tests {
                         *damage += 1.0;
                     }
                 }),
+                ("line damage type", &|g| {
+                    if let ProjectileKind::Line { dtype, .. } = &mut g.projectiles[1].kind {
+                        *dtype = DamageType::True;
+                    }
+                }),
+                ("line on-hit", &|g| {
+                    *line_on_hit(g) = OnHit::Status {
+                        kind: StatusKind::Stun,
+                        secs: 1.0,
+                    }
+                }),
             ],
         );
         let on_hits = [
@@ -952,6 +969,7 @@ mod tests {
             OnHit::Statuses(vec![(StatusKind::Root, 1.0), (StatusKind::Stun, 1.0)]),
         ];
         assert_all_apart(&g, &on_hits, |g, on_hit| *homing(g).3 = on_hit.clone());
+        assert_all_apart(&g, &on_hits, |g, on_hit| *line_on_hit(g) = on_hit.clone());
     }
 
     #[test]
