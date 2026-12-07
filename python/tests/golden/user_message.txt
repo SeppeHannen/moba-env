@@ -1,9 +1,9 @@
 your notes: Red jungler started bot. Ward top river at 2:00.
 Buy boots on first recall.
-your recent decisions, oldest first:
-1:22 {"standing_order": {"type": "push", "lane": "top"}} -> standing_order: accepted
-1:26 invalid: reply cut off inside a JSON object
-results of your last decision: actions[0] level_up Q: accepted; actions[1] buy boots: rejected, not_in_shop; actions[2]: unknown item "sword"
+your recent decisions and results, oldest first:
+1:18 {"standing_order": {"type": "push", "lane": "top"}} -> push top: accepted
+1:22 invalid: reply cut off inside a JSON object
+1:26 {"actions": [{"type": "level_up", "ability": "Q"}, {"type": "buy", "item": "boots"}], "chat": "Their top has no flash and their jungler showed bot at 1:10, so come top through the river bush and we dive the outer tower together when the next wave lands; if their mid goes missing, ping and we ba"} -> level_up Q: accepted; buy boots: rejected, not_in_shop; actions[2]: unknown item "sword"; chat: cut to 200 characters
 team chat since your last decision:
 seat 1 blue jungle thorn: "Boars done, coming top for a gank at 1:50"
 seat 4 blue support mender: "bot is 2v2,\n\"even\""

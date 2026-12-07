@@ -349,7 +349,9 @@ def system_prompt(
 @dataclass
 class HistoryEntry:
     """One of a seat's past decisions: when it was made, what was read of it (the parsed
-    decision as compact JSON, or the failure), and what came of it."""
+    decision as compact JSON, or why nothing was: an invalid reply or no reply), and what
+    came of it (each order and action accepted or rejected with its reason, and each part
+    that could not be read)."""
 
     game_secs: float
     decision: str
@@ -359,30 +361,27 @@ class HistoryEntry:
 @dataclass
 class TurnInput:
     """What one decision's user message is made of: the seat's observation, its notes,
-    its recent decisions, what happened to its previous decision (each element accepted
-    or rejected with its reason, parse errors, or a timeout), and the team chat, as
-    (seat, message), received since then."""
+    its last few decisions oldest first, the newest being the previous decision, each
+    with what came of it, and the team chat, as (seat, message), received since then."""
 
     obs: dict[str, Any]
     notes: str | None
     history: list[HistoryEntry]
-    results: list[str]
     chat: list[tuple[int, str]]
 
 
 def user_message(turn: TurnInput, catalog: Catalog) -> str:
-    """The seat's notes, its history oldest first, the previous decision's results, the
-    chat received, then the observation; a part with nothing in it leaves no line."""
+    """The seat's notes, its history oldest first, each decision on one line with its
+    results, the chat received, then the observation; a part with nothing in it leaves
+    no line."""
     lines = []
     if turn.notes:
         lines.append(f"your notes: {turn.notes}")
     if turn.history:
-        lines.append("your recent decisions, oldest first:")
+        lines.append("your recent decisions and results, oldest first:")
         for entry in turn.history:
             results = f" -> {'; '.join(entry.results)}" if entry.results else ""
             lines.append(f"{clock(entry.game_secs)} {entry.decision}{results}")
-    if turn.results:
-        lines.append("results of your last decision: " + "; ".join(turn.results))
     if turn.chat:
         lines.append("team chat since your last decision:")
         lines += [

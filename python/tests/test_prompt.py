@@ -20,7 +20,7 @@ import pytest
 from moba_env import Engine
 from moba_env.catalog import Catalog
 from moba_env.llm import prompt, render
-from moba_env.llm.actions import ACTION_FORMAT
+from moba_env.llm.actions import ACTION_FORMAT, MAX_CHAT_CHARS
 from moba_env.llm.prompt import HistoryEntry, TurnInput, system_prompt, user_message
 from moba_env.llm.render import NEAR_STRUCTURE, clock, num, render_observation
 
@@ -421,26 +421,42 @@ def test_you_line_shows_the_xp_to_the_next_level(
     assert " xp" not in you
 
 
+# A chat past the limit, which the parser cuts.
+LONG_CHAT = (
+    "Their top has no flash and their jungler showed bot at 1:10, so come top through the"
+    " river bush and we dive the outer tower together when the next wave lands; if their mid"
+    " goes missing, ping and we back off to farm."
+)
+
+
 def full_turn(obs: dict[str, Any]) -> TurnInput:
     return TurnInput(
         obs=obs,
         notes="Red jungler started bot. Ward top river at 2:00.\nBuy boots on first recall.",
         history=[
             HistoryEntry(
-                game_secs=82.0,
+                game_secs=78.0,
                 decision='{"standing_order": {"type": "push", "lane": "top"}}',
-                results=["standing_order: accepted"],
+                results=["push top: accepted"],
             ),
             HistoryEntry(
-                game_secs=86.0,
+                game_secs=82.0,
                 decision="invalid: reply cut off inside a JSON object",
                 results=[],
             ),
-        ],
-        results=[
-            "actions[0] level_up Q: accepted",
-            "actions[1] buy boots: rejected, not_in_shop",
-            'actions[2]: unknown item "sword"',
+            HistoryEntry(
+                game_secs=86.0,
+                decision=(
+                    '{"actions": [{"type": "level_up", "ability": "Q"},'
+                    f' {{"type": "buy", "item": "boots"}}], "chat": "{LONG_CHAT[:MAX_CHAT_CHARS]}"}}'
+                ),
+                results=[
+                    "level_up Q: accepted",
+                    "buy boots: rejected, not_in_shop",
+                    'actions[2]: unknown item "sword"',
+                    f"chat: cut to {MAX_CHAT_CHARS} characters",
+                ],
+            ),
         ],
         chat=[(1, "Boars done, coming top for a gank at 1:50"), (4, 'bot is 2v2,\n"even"')],
     )
@@ -455,15 +471,15 @@ def test_user_message_matches_golden(
 def test_user_message_parts_in_order(
     catalog: Catalog, observations: dict[str, dict[str, Any]]
 ) -> None:
-    """Notes, history oldest first, the last decision's results, chat, then the
-    observation; an empty part leaves no line."""
+    """Notes, history oldest first, chat, then the observation; an empty part leaves no
+    line."""
     obs = observations["seat0_1m30s"]
     text = user_message(full_turn(obs), catalog)
     marks = [
         "Red jungler started bot",
-        "1:22 ",
-        "1:26 invalid",
-        "not_in_shop",
+        "1:18 ",
+        "1:22 invalid",
+        "1:26 ",
         "seat 1 blue jungle thorn",
         "seat 4 blue support mender",
         render_observation(obs, catalog),
@@ -472,9 +488,30 @@ def test_user_message_parts_in_order(
     assert text.endswith(render_observation(obs, catalog))
     # A chat message stays on its own line, quoted.
     assert 'seat 4 blue support mender: "bot is 2v2,\\n\\"even\\""' in text.splitlines()
-    empty = TurnInput(obs=obs, notes=None, history=[], results=[], chat=[])
+    empty = TurnInput(obs=obs, notes=None, history=[], chat=[])
     assert user_message(empty, catalog) == render_observation(obs, catalog)
-    assert user_message(TurnInput(obs, "", [], [], []), catalog) == render_observation(obs, catalog)
+    assert user_message(TurnInput(obs, "", [], []), catalog) == render_observation(obs, catalog)
+
+
+def test_each_decision_shows_once_with_what_came_of_it(
+    catalog: Catalog, observations: dict[str, dict[str, Any]]
+) -> None:
+    """The previous decision is the newest history entry, its results beside it on its
+    own line; no other line reports results."""
+    text = user_message(full_turn(observations["seat0_1m30s"]), catalog)
+    lines = text.splitlines()
+    header = lines.index("your recent decisions and results, oldest first:")
+    entries = lines[header + 1 : header + 4]
+    assert [line.split(" ", 1)[0] for line in entries] == ["1:18", "1:22", "1:26"]
+    assert entries[0].endswith(" -> push top: accepted")
+    assert entries[1] == "1:22 invalid: reply cut off inside a JSON object"
+    assert entries[2].endswith(
+        " -> level_up Q: accepted; buy boots: rejected, not_in_shop; actions[2]: unknown item"
+        f' "sword"; chat: cut to {MAX_CHAT_CHARS} characters'
+    )
+    assert sum("not_in_shop" in line for line in lines) == 1
+    assert not any("results of" in line for line in lines)
+    assert len(lines[header]) < 60
 
 
 def test_epic_lines_name_the_gold_and_xp_each_member_gets(catalog: Catalog) -> None:
