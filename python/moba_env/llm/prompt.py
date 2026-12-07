@@ -11,7 +11,15 @@ from typing import Any
 
 from moba_env.catalog import Catalog
 from moba_env.llm.actions import ACTION_FORMAT, MAX_CHAT_CHARS
-from moba_env.llm.render import TEAMS, champion_tag, clock, mods_text, num, render_observation
+from moba_env.llm.render import (
+    NEAR_STRUCTURE,
+    TEAMS,
+    champion_tag,
+    clock,
+    mods_text,
+    num,
+    render_observation,
+)
 
 # The rules below quote numbers the catalog does not carry (tower range, gold, recall,
 # wards, respawn, camps...), as balance and map these versions define them.
@@ -135,8 +143,8 @@ _RULES = [
     ),
     (
         "The observation: positions are (x, y) with the nearest landmark, d is the distance"
-        " from you, units are #id, times are game time. Minions and monsters come in groups"
-        " by place, each with one position and distance."
+        " from you (for structures, shown within {near}), units are #id, times are game time."
+        " Minions and monsters come in groups by place, each with one position and distance."
     ),
 ]
 
@@ -213,7 +221,7 @@ def system_prompt(
         ),
         _seats(catalog),
         "Rules:",
-        *(rule.format(size=size) for rule in _RULES),
+        *(rule.format(size=size, near=num(NEAR_STRUCTURE)) for rule in _RULES),
         f"Your champion: {_champion_header(mine)}. Numbers by rank:",
         *(ability["text"] for ability in mine["abilities"]),
         summoners["flash"],

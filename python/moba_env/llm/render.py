@@ -16,7 +16,7 @@ _LANES = ("top", "mid", "bot")
 # Units of one group this close to the group's first unit share its position and distance.
 _CLUSTER_RADIUS = 250.0
 # Structures this close show their distance: about one decision's walk, beyond tower range.
-_NEAR_STRUCTURE = 2500.0
+NEAR_STRUCTURE = 2500.0
 
 
 def clock(secs: float) -> str:
@@ -372,7 +372,7 @@ def render_observation(obs: dict[str, Any], catalog: Catalog) -> str:
             if s["alive"]:
                 ident = "" if side == team else f"#{s['id']} "
                 vulnerable = " vulnerable" if s["vulnerable"] else ""
-                near = math.dist(t.origin, s["pos"]) <= _NEAR_STRUCTURE
+                near = math.dist(t.origin, s["pos"]) <= NEAR_STRUCTURE
                 d = f" {t.d(s['pos'])}" if near else ""
                 listed.append(f"{ident}{name} {_hp(s['hp'], s['max_hp'])}{vulnerable}{d}")
             elif s["respawn_secs"] is not None:
