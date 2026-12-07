@@ -144,7 +144,8 @@ async def run_match(
     `"aborted"`), `duration_secs` (game time), `seed`, `balance_version`, `map_version`,
     `config` (the TOML text), `teams` (each team's final `team_stats`), and `seats`, each
     with its seat, team, role, champion, label, and kind, its `seat_stats`, and
-    `decisions`, `invalid_decisions`, `invalid_decision_rate` (of all decisions),
+    `decisions`, `invalid_decisions`, `invalid_decision_rate` (of the replies received,
+    which are the decisions less the timeouts and failed calls; `None` without one),
     `timeouts`, `adapter_errors`, `rejects` (of the model's own commands),
     `chat_messages` (sent to teammates), the summed `prompt_tokens`,
     `completion_tokens`, and `reasoning_tokens` (`None` when no call reported them),
@@ -202,12 +203,11 @@ class _Counts:
             prompt, completion = (t or 0 for t in tokens)
             cost = (prompt * prompt_price + completion * completion_price) / 1e6
         latencies = sorted(self.latencies)
+        replies = self.decisions - self.timeouts - self.adapter_errors
         return {
             "decisions": self.decisions,
             "invalid_decisions": self.invalid_decisions,
-            "invalid_decision_rate": (
-                self.invalid_decisions / self.decisions if self.decisions else None
-            ),
+            "invalid_decision_rate": self.invalid_decisions / replies if replies else None,
             "timeouts": self.timeouts,
             "adapter_errors": self.adapter_errors,
             "rejects": self.rejects,

@@ -328,6 +328,22 @@ def test_timeouts_counted() -> None:
     assert records[1].completion is not None and records[1].completion.timed_out
 
 
+def test_invalid_rate_counts_only_replies() -> None:
+    """Timeouts and failed calls bring no reply to read, so they do not dilute the rate
+    of replies that could not be read."""
+    timeout = completion(None, error="timed out after 120 s", timed_out=True)
+    failed = completion(None, error="HTTP 500")
+    models = scripted(
+        s0=Scripted("nonsense", timeout, failed, timeout),
+        s1=Scripted(timeout, "{}", "nonsense", "{}"),
+        s2=Scripted(timeout, failed),
+    )
+    result, _ = play(stubs(max_game_secs=16), adapters=models)
+    rates = [seat["invalid_decision_rate"] for seat in result["seats"][:3]]
+    assert rates == [1.0, 1 / 3, None]
+    assert [seat["decisions"] for seat in result["seats"][:3]] == [4, 4, 4]
+
+
 def test_adapter_errors_counted_and_not_shown() -> None:
     failed = completion(None, error="HTTP 500: upstream exploded", attempts=5)
     models = scripted(s4=Scripted(failed))
