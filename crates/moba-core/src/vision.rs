@@ -188,8 +188,9 @@ pub(crate) fn vision_phase(game: &mut Game) {
     game.vision_sources = sources;
 }
 
-/// Whether a team with `sources` sees `u`, a unit of another team or none that
-/// outlasts this tick.
+/// Whether a team with `sources` sees `u`, a unit of another team or none, where it
+/// stands. It does not ask whether `u` outlasts this tick: the vision phase applies
+/// it both to units that do and, for `Game::seen_going`, to units that go with it.
 fn seen_by(grid: &NavGrid, sources: &[Source], u: &Unit) -> bool {
     if u.statuses.iter().any(|s| s.kind == StatusKind::Revealed) {
         return true;
