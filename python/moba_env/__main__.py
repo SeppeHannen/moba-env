@@ -16,8 +16,8 @@ for a config that cannot be played, a failed preflight, an out path that is a fi
 directory that is not empty, or a replay that does not verify. Ctrl-C, SIGTERM, or
 SIGHUP aborts a match, which leaves DIR holding it so far (`result.json` says
 `aborted`, and the replay verifies), and exits with 128 plus the signal's number: 130,
-143, or 129. A signal the process was started ignoring, as `nohup` ignores SIGHUP,
-stays ignored.
+143, or 129. One that comes once the match has ended leaves it ended, and says so. A
+signal the process was started ignoring, as `nohup` ignores SIGHUP, stays ignored.
 """
 
 import argparse
@@ -52,12 +52,26 @@ class _Failure(Exception):
     """What stops the command: the message to exit with `FAILED` on."""
 
 
-class _Signalled(Exception):
-    """A match one of `STOP_SIGNALS` aborted."""
+class _Stopper:
+    """A handler for `STOP_SIGNALS` that does what `asyncio.run` does on Ctrl-C: the first
+    signal cancels the match's task, `task`, which aborts the match. Installed around
+    the whole of `asyncio.run`, it also keeps a signal that comes before the task starts
+    or after it is done in `received`."""
 
-    def __init__(self, signum: signal.Signals) -> None:
-        super().__init__(signum.name)
-        self.signum = signum
+    def __init__(self) -> None:
+        self.received: signal.Signals | None = None
+        self.task: asyncio.Task[Any] | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
+
+    def __call__(self, signum: int, _frame: object) -> None:
+        if self.received is None:
+            self.received = signal.Signals(signum)
+        task, loop = self.task, self.loop
+        if task is not None and loop is not None and not task.done():
+            # A signal handler runs even while a bot match plays on without waiting; the
+            # loop is woken should it be waiting.
+            task.cancel()
+            loop.call_soon_threadsafe(lambda: None)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -128,55 +142,53 @@ def _run(config_path: Path, out: Path, *, preflight: bool) -> int:
         checked = len(endpoints(llm_seats))
         print(f"preflight: checking {checked} endpoint{'' if checked == 1 else 's'}", flush=True)
     progress = _Progress(recorder)
+    # A signal the process ignores, as `nohup` ignores SIGHUP, stays ignored.
+    stopper = _Stopper()
+    previous = {s: signal.getsignal(s) for s in STOP_SIGNALS}
+    caught = [s for s, handler in previous.items() if handler is not signal.SIG_IGN]
+    for s in caught:
+        signal.signal(s, stopper)
     try:
-        result = asyncio.run(_play(config, progress, preflight=preflight))
+        result = asyncio.run(_play(config, progress, stopper, preflight=preflight))
     except (ConfigError, PreflightError) as e:
         raise _Failure(e) from None
     except KeyboardInterrupt:
         return _stopped(signal.SIGINT, progress, out)
-    except _Signalled as e:
-        return _stopped(e.signum, progress, out)
+    except asyncio.CancelledError:
+        if stopper.received is None:
+            raise
+        return _stopped(stopper.received, progress, out)
+    finally:
+        for s in caught:
+            signal.signal(s, previous[s])
+    if stopper.received is not None:
+        # It came as `asyncio.run` ended, once the match's task was done.
+        return _stopped(stopper.received, progress, out)
     _summary(result, progress)
     print(f"\nwrote {out}")
     return 0
 
 
-async def _play(config: MatchConfig, recorder: Recorder, *, preflight: bool) -> dict[str, Any]:
-    """`run_match`, which each of `STOP_SIGNALS` aborts as `asyncio.run` aborts it on
-    Ctrl-C, by cancelling this task; the match then raises `_Signalled`. A signal the
-    process ignores stays ignored."""
-    task = asyncio.current_task()
-    assert task is not None
-    loop = asyncio.get_running_loop()
-    received: list[signal.Signals] = []
-
-    def stop(signum: int, _frame: object) -> None:
-        # As `asyncio.run` does for Ctrl-C: a signal handler runs even while a bot match
-        # plays on without waiting, and the loop is woken should it be waiting.
-        received.append(signal.Signals(signum))
-        task.cancel()
-        loop.call_soon_threadsafe(lambda: None)
-
-    previous = {s: signal.getsignal(s) for s in STOP_SIGNALS}
-    caught = [s for s, handler in previous.items() if handler is not signal.SIG_IGN]
-    for s in caught:
-        signal.signal(s, stop)
-    try:
-        return await run_match(config, recorder=recorder, preflight=preflight)
-    except asyncio.CancelledError:
-        if received:
-            raise _Signalled(received[0]) from None
-        raise
-    finally:
-        for s in caught:
-            signal.signal(s, previous[s])
+async def _play(
+    config: MatchConfig, recorder: Recorder, stopper: _Stopper, *, preflight: bool
+) -> dict[str, Any]:
+    """`run_match`, its task handed to `stopper` first."""
+    stopper.task, stopper.loop = asyncio.current_task(), asyncio.get_running_loop()
+    if stopper.received is not None:
+        raise asyncio.CancelledError
+    return await run_match(config, recorder=recorder, preflight=preflight)
 
 
 def _stopped(signum: signal.Signals, progress: "_Progress", out: Path) -> int:
-    """Says that `signum` stopped the run, and where the match got to; returns the exit
-    code for it."""
+    """Says that `signum` stopped the run, and whether the match had ended, was aborted,
+    or had not started; returns the exit code for it."""
     interrupted = "interrupted" if signum == signal.SIGINT else f"interrupted by {signum.name}"
-    if progress.snap is None:
+    if progress.result is not None:
+        print(
+            f"{interrupted} after the match ended: {_outcome(progress.result)}; {out} holds it",
+            file=sys.stderr,
+        )
+    elif progress.snap is None:
         print(f"{interrupted} before the match started", file=sys.stderr)
     else:
         print(
@@ -214,8 +226,10 @@ class _Progress:
         self.decisions = 0
         self.failed = 0
         self.invalid = 0
-        # The last snapshot, and the tick of the last row printed.
+        # The last snapshot, the tick of the last row printed, and the result once the
+        # recorder has it.
         self.snap: dict[str, Any] | None = None
+        self.result: dict[str, Any] | None = None
         self.printed: int | None = None
         self.wall_start = 0.0
         self.levels: dict[int, int] = {}
@@ -260,6 +274,7 @@ class _Progress:
 
     def finish(self, result: dict[str, Any]) -> None:
         self.recorder.finish(result)
+        self.result = result
         assert self.snap is not None
         if self.printed != self.snap["tick"]:
             self._progress()
@@ -306,11 +321,9 @@ def _stop_if_cancelled() -> None:
 def _summary(result: dict[str, Any], progress: _Progress) -> None:
     """Prints the result, a row per seat, and, if a model plays any seat, a row of
     decisions, tokens, cost, and latency per such seat."""
-    reason = {"core_destroyed": "core destroyed", "time_cap": "time cap"}[result["end_reason"]]
-    winner = "draw" if result["winner"] is None else f"{result['winner'].title()} wins"
     wall = time.monotonic() - progress.wall_start
     print(
-        f"\nseed {result['seed']}: {winner} ({reason}) at {_clock(result['duration_secs'])},"
+        f"\nseed {result['seed']}: {_outcome(result)},"
         f" balance version {result['balance_version']}, played in {_wall(wall)}\n"
     )
     seats = result["seats"]
@@ -359,6 +372,13 @@ def _summary(result: dict[str, Any], progress: _Progress) -> None:
         ],
         right=1,
     )
+
+
+def _outcome(result: dict[str, Any]) -> str:
+    """How the match ended: `Red wins (core destroyed) at 33:09`."""
+    reason = {"core_destroyed": "core destroyed", "time_cap": "time cap"}[result["end_reason"]]
+    winner = "draw" if result["winner"] is None else f"{result['winner'].title()} wins"
+    return f"{winner} ({reason}) at {_clock(result['duration_secs'])}"
 
 
 def _table(headers: list[str], rows: list[list[str]], *, right: int) -> None:

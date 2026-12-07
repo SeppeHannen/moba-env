@@ -367,3 +367,60 @@ def test_cli_leaves_an_ignored_sighup_ignored(tmp_path: Path) -> None:
     assert run.returncode == 0, stderr
     assert "seed 1: " in rest
     assert json.loads((out / "result.json").read_text())["end_reason"] == "time_cap"
+
+
+# `moba-env` with a SIGTERM sent to itself at a point where the match is over: after
+# `FileRecorder.finish` has written it, or as `asyncio.run` closes its loop.
+TERM_AT = """
+import asyncio, os, signal, sys
+from moba_env.llm.record import FileRecorder
+
+def then_term(original):
+    def patched(self, *args):
+        original(self, *args)
+        os.kill(os.getpid(), signal.SIGTERM)
+    return patched
+
+if sys.argv[1] == "finish":
+    FileRecorder.finish = then_term(FileRecorder.finish)
+else:
+    asyncio.Runner.close = then_term(asyncio.Runner.close)
+from moba_env.__main__ import main
+sys.exit(main(sys.argv[2:]))
+"""
+
+
+@pytest.mark.parametrize("at", ["finish", "close"])
+@pytest.mark.parametrize("kind", ["bots", "stubs", "llm"])
+def test_cli_signal_after_the_match_ended_says_so(
+    tmp_path: Path, endpoint: str, kind: str, at: str
+) -> None:
+    """A SIGTERM that comes once the match is over, even before its adapters close, leaves
+    it finished: no traceback, files that say it ended and verify, and a message that
+    says so."""
+    config = tmp_path / "match.toml"
+    blue = {
+        "bots": 'kind = "bot"',
+        "stubs": "kind = \"stub\"\nresponse = '{}'",
+        "llm": f'kind = "llm"\nbase_url = "{endpoint}"\nmodel = "m"',
+    }[kind]
+    config.write_text(
+        f'seed = 1\nmax_game_secs = 8\n[teams.blue]\n{blue}\n[teams.red]\nkind = "bot"\n'
+    )
+    script = tmp_path / "term_at.py"
+    script.write_text(TERM_AT)
+    out = tmp_path / "out"
+    run = subprocess.run(
+        [sys.executable, script, at, "run", config, "--out", out, "--no-preflight"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert run.returncode == 143, run.stderr
+    assert one_line(run.stderr) == (
+        f"interrupted by SIGTERM after the match ended: draw (time cap) at 0:08; {out} holds it"
+    )
+    assert json.loads((out / "result.json").read_text())["end_reason"] == "time_cap"
+    report = verify_replay(out / "replay.jsonl")
+    assert report.ok, report.mismatches
