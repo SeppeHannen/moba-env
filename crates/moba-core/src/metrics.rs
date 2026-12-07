@@ -717,12 +717,40 @@ mod tests {
         assert!(misses[2].contains("first outer tower"), "{misses:?}");
     }
 
-    /// Row `i` of `TARGETS` is keyed by the `i`-th `Metric`, so each metric has
-    /// exactly one row.
+    /// Row `i` of `TARGETS` is keyed by the `i`-th `Metric`, and there are as many
+    /// rows as metrics, so each metric has exactly one row.
     #[test]
     fn targets_are_keyed_by_metric_in_row_order() {
-        for (i, t) in TARGETS.iter().enumerate() {
-            assert_eq!(t.key as usize, i, "{}", t.metric);
+        use Metric::*;
+        // Every metric, in declaration order. The match makes a new metric fail to
+        // compile here until it is listed, and the length check then wants its row.
+        let all = [
+            GameLength,
+            CoreDestroyed,
+            BlueWinRate,
+            LanerLevelAt6,
+            LanerLevelAt16,
+            LanerLevelAt35,
+            LanerGpm,
+            JungleGpm,
+            SupportGpm,
+            FirstBigItem,
+            MirrorDuel,
+            KillTtk,
+            FirstOuterTower,
+            GoldLeaderLoses,
+        ];
+        for m in all {
+            match m {
+                GameLength | CoreDestroyed | BlueWinRate | LanerLevelAt6 | LanerLevelAt16
+                | LanerLevelAt35 | LanerGpm | JungleGpm | SupportGpm | FirstBigItem
+                | MirrorDuel | KillTtk | FirstOuterTower | GoldLeaderLoses => {}
+            }
+        }
+        assert_eq!(TARGETS.len(), all.len(), "one row per metric");
+        for (i, (t, m)) in TARGETS.iter().zip(all).enumerate() {
+            assert_eq!(m as usize, i, "{m:?} is listed in declaration order");
+            assert_eq!(t.key, m, "{}", t.metric);
         }
     }
 
