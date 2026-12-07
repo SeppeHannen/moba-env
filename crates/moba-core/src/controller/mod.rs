@@ -73,11 +73,12 @@ pub(crate) fn stop(game: &mut Game, i: usize) {
     u.path_goal = None;
 }
 
-/// Stops `u`, drops its attack (see `AttackState::cancel`), and for a champion makes
-/// the order `Hold`.
-fn stop_and_hold(u: &mut Unit, now: Tick) {
-    u.path.clear();
-    u.path_goal = None;
+/// Stops the unit at `units[i]` (see `stop`), drops its attack (see
+/// `AttackState::cancel`), and for a champion makes the order `Hold`.
+fn stop_and_hold(game: &mut Game, i: usize) {
+    stop(game, i);
+    let now = game.tick;
+    let u = &mut game.units[i];
     u.attack.cancel(now);
     if let Some(c) = u.champion_mut() {
         c.order = StandingOrder::Hold;
@@ -87,8 +88,7 @@ fn stop_and_hold(u: &mut Unit, now: Tick) {
 
 /// Ends the current order: the champion stops and holds.
 fn finish(game: &mut Game, i: usize) {
-    let now = game.tick;
-    stop_and_hold(&mut game.units[i], now);
+    stop_and_hold(game, i);
 }
 
 /// Starts `seat`'s recall: the champion drops its attack and path, holds, and
@@ -107,10 +107,9 @@ pub(crate) fn start_recall(game: &mut Game, seat: Seat) -> Result<(), Reject> {
         return Err(Reject::Disabled);
     }
     let channel = secs(b.controller.recall_secs * jungle::recall_time_factor(&b.jungle, u));
-    let id = u.id;
-    let u = game.unit_mut(id).expect("champions are never removed");
-    stop_and_hold(u, now);
-    let c = u.champion_mut().expect("champion state");
+    let i = game.index_of(u.id).expect("champions are never removed");
+    stop_and_hold(game, i);
+    let c = game.units[i].champion_mut().expect("champion state");
     c.recall_done_at = Some(now + channel);
     Ok(())
 }
@@ -124,10 +123,10 @@ pub(crate) fn recall_phase(game: &mut Game) {
     let now = game.tick;
     for seat in Seat::ALL {
         let home = spawn_point(&game.map, seat);
-        let id = game.champion_id(seat);
-        let Some(u) = game.unit_mut(id) else {
+        let Some(i) = game.index_of(game.champion_id(seat)) else {
             continue;
         };
+        let u = &mut game.units[i];
         let alive = u.can_act();
         let Some(c) = u.champion_mut() else {
             continue;
@@ -142,7 +141,7 @@ pub(crate) fn recall_phase(game: &mut Game) {
         }
         c.recall_done_at = None;
         u.pos = home;
-        stop_and_hold(u, now);
+        stop_and_hold(game, i);
     }
 }
 
