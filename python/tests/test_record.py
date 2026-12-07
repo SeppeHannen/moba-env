@@ -419,6 +419,15 @@ NOT_OWNED = {
 }
 
 
+def sourced(replay: list[Any], source: str, other: str) -> list[Any]:
+    """The replay with every command from `source` coming from `other` instead."""
+    for line in replay:
+        for entry in line.get("entries", []):
+            if entry["source"] == source:
+                entry["source"] = other
+    return replay
+
+
 def drop_a_rejected_command(replay: list[Any]) -> list[Any]:
     """The replay without the first command it records as rejected."""
     entries = (line["entries"] for line in replay if line["type"] == "commands")
@@ -478,6 +487,44 @@ DAMAGES: dict[str, tuple[Any, str]] = {
     "outcome changed": (
         changed("end", None, lambda line: line["outcome"].update(winner="blue")),
         "the outcome is",
+    ),
+    # The header's seats and config say who played: they must agree.
+    "seats reversed": (
+        changed("header", None, lambda line: line["seats"].reverse()),
+        "the header's seat 0 is",
+    ),
+    "a label changed": (
+        changed("header", None, lambda line: line["seats"][9].update(label="gpt")),
+        "the header's seat 9 is",
+    ),
+    "config seed changed": (
+        changed(
+            "header",
+            None,
+            lambda line: line.update(config=line["config"].replace("seed = 1", "seed = 99")),
+        ),
+        "the header's seed is 1, its config's 99",
+    ),
+    "config cap changed": (
+        changed(
+            "header",
+            None,
+            lambda line: line.update(config=line["config"].replace("secs = 8", "secs = 9")),
+        ),
+        "the header's max_game_secs is 8, its config's 9",
+    ),
+    "config not a match": (
+        changed("header", None, lambda line: line.update(config="seed = 99\n")),
+        "the header's config does not parse: teams: missing",
+    ),
+    # Only a bot seat's commands come from its bot.
+    "agent sources made bot": (
+        lambda replay: sourced(replay, "agent", "bot"),
+        'seat 0\'s command {"type":"push","lane":"top"} has source "bot", and the header says',
+    ),
+    "bot sources made agent": (
+        lambda replay: sourced(replay, "bot", "agent"),
+        'has source "agent", and the header says seat 5 is "bot"',
     ),
     "other map": (
         changed("header", None, lambda line: line.update(map_version=line["map_version"] + 1)),

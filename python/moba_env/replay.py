@@ -2,7 +2,9 @@
 
 A replay (`replay.jsonl`, see `moba_env.llm.record`) is replayed on a fresh `Engine`
 with no bot seats and the header's seed and time cap, which issues every recorded
-command at its tick, in the order recorded and under its recorded source. That
+command at its tick, in the order recorded and under its recorded source. The header
+must agree with the config it carries (seed, time cap, and each seat's kind and label),
+and a command must come from source `"bot"` if and only if a bot plays its seat. That
 reproduces the match because of how the engine logs commands, each with the tick it
 was issued on: a command issued between two `advance` calls with the tick about to be
 played, and a bot's, which `advance` issues at the start of each tick before playing
@@ -32,6 +34,8 @@ from pathlib import Path
 from typing import Any
 
 from moba_env._core import Engine
+from moba_env.llm.config import parse_config
+from moba_env.llm.errors import ConfigError
 
 __all__ = ["VerifyReport", "verify_replay"]
 
@@ -106,6 +110,8 @@ class _Replay:
 
     def __init__(self) -> None:
         self.engine: Engine | None = None
+        # Each seat's kind, as the header gives it.
+        self.kinds: list[str] = []
         # The tick of the last snapshot reproduced, and how many were.
         self.last: int | None = None
         self.snapshots = 0
@@ -147,6 +153,21 @@ class _Replay:
     def _header(self, line: dict[str, Any]) -> Engine:
         if line["format"] != FORMAT:
             raise _Mismatch(f"replay format {_json(line['format'])}, not {FORMAT}")
+        try:
+            config = parse_config(line["config"])
+        except ConfigError as e:
+            raise _Mismatch(f"the header's config does not parse: {e}") from None
+        for key, value in (("seed", config.seed), ("max_game_secs", config.max_game_secs)):
+            if line[key] != value:
+                raise _Mismatch(f"the header's {key} is {_json(line[key])}, its config's {value}")
+        seats = [{"kind": seat.kind, "label": seat.label} for seat in config.seats]
+        pairs = itertools.zip_longest(line["seats"], seats)
+        for n, (seat, configured) in enumerate(pairs):
+            if seat != configured:
+                raise _Mismatch(
+                    f"the header's seat {n} is {_json(seat)}, its config's {_json(configured)}"
+                )
+        self.kinds = [seat["kind"] for seat in seats]
         engine = Engine(line["seed"], max_game_secs=line["max_game_secs"])
         catalog = engine.catalog()
         for key in ("map_version", "balance_version"):
@@ -173,6 +194,12 @@ class _Replay:
             [again] = engine.drain_command_log()
             if again != entry:
                 raise _Mismatch(f"{what} logs as {_json(again)}, recorded as {_json(entry)}")
+            kind = self.kinds[again["seat"]]
+            if (again["source"] == "bot") != (kind == "bot"):
+                raise _Mismatch(
+                    f"{what} has source {_json(again['source'])}, and the header says seat"
+                    f" {again['seat']} is {_json(kind)}"
+                )
 
     def _snapshot(self, engine: Engine, snap: dict[str, Any]) -> None:
         tick = snap["tick"]
