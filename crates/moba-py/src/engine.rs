@@ -176,6 +176,12 @@ impl Engine {
         Ok(entries)
     }
 
+    /// The match's fixed data under the names commands use: seats, map, champions
+    /// with their kits, summoner spells, and items (see `_core.pyi`).
+    fn catalog<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        wire::to_python(py, &wire::catalog::catalog(&self.game))
+    }
+
     /// Plays up to `ticks` ticks and returns how many it played, fewer when the game
     /// ends first. Each tick the bots due decide, then the game ticks, as in
     /// `run_bot_match`. Other threads run meanwhile, but this engine stays borrowed: a

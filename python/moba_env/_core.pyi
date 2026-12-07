@@ -139,6 +139,19 @@ class Engine:
         `issue`, the command in the shape `issue` takes (so a replay can issue it
         again), and `None` or the reject. A command that raised is not in it.
         """
+    def catalog(self) -> dict[str, Any]:
+        """The match's fixed data, under the names commands use.
+
+        Keys: `balance_version`, `map_version`, `ticks_per_sec`, `map_size`; `seats`
+        (`seat`, `team`, `role`, `champion`); `landmarks` (`name`, `pos`);
+        `landmark_aliases` (each alias to the landmark name it stands for); `camps`
+        (`name`, `kind`, `side`, `pos`); `objectives` (`name`, `pos`); `fountains`
+        (`team`, `pos`); `champions` (`name`, `role`, `ranged`, `base` and `growth`
+        stats, `level_order` as 18 slots, `abilities` with `slot`, `name`, `targeting`,
+        `range`, `cooldown` and `mana` by rank, and `text`, and the `summoner` spell
+        beside Flash); `summoners` (`name`, `text`, `cooldown`) for flash, smite, and
+        heal; and `items` (`id`, `name`, `cost`, `max_stack`, `mods`).
+        """
     def advance(self, ticks: int) -> int:
         """Plays up to `ticks` ticks and returns how many it played.
 

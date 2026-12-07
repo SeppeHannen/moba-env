@@ -580,3 +580,129 @@ def test_command_log_replays() -> None:
         replay.advance(1)
     assert replay.state_hash() == original.state_hash()
     assert replay.drain_command_log() == log
+
+
+CATALOG_KEYS = {
+    "balance_version",
+    "map_version",
+    "ticks_per_sec",
+    "map_size",
+    "seats",
+    "landmarks",
+    "landmark_aliases",
+    "camps",
+    "objectives",
+    "fountains",
+    "champions",
+    "summoners",
+    "items",
+}
+
+
+def test_catalog_lists_everything() -> None:
+    catalog = Engine(1).catalog()
+    assert set(catalog) == CATALOG_KEYS
+    assert (catalog["ticks_per_sec"], catalog["map_size"], catalog["map_version"]) == (
+        20,
+        12000.0,
+        1,
+    )
+    assert isinstance(catalog["balance_version"], int)
+    assert catalog["seats"][0] == {"seat": 0, "team": "blue", "role": "top", "champion": "gravel"}
+    assert catalog["seats"][9] == {
+        "seat": 9,
+        "team": "red",
+        "role": "support",
+        "champion": "mender",
+    }
+    abilities = [a for c in catalog["champions"] for a in c["abilities"]]
+    assert len(abilities) == 20
+    assert all(a["text"] for a in abilities)
+    assert len(catalog["items"]) == 17
+    assert len({i["id"] for i in catalog["items"]}) == 17
+    assert len(catalog["camps"]) == 12
+    landmarks = {lm["name"]: lm["pos"] for lm in catalog["landmarks"]}
+    assert all(camp["name"] in landmarks for camp in catalog["camps"])
+    assert catalog["landmark_aliases"] == {"mid lane": "map center"}
+    assert "map center" in landmarks
+
+
+def test_catalog_champions() -> None:
+    champions = Engine(1).catalog()["champions"]
+    assert [(c["name"], c["role"], c["summoner"]) for c in champions] == [
+        ("gravel", "top", "heal"),
+        ("thorn", "jungle", "smite"),
+        ("vesper", "mid", "heal"),
+        ("quill", "bot", "heal"),
+        ("mender", "support", "heal"),
+    ]
+    for champion in champions:
+        assert set(champion) == {
+            "name",
+            "role",
+            "ranged",
+            "base",
+            "growth",
+            "level_order",
+            "abilities",
+            "summoner",
+        }
+        assert set(champion["base"]) == set(champion["growth"]) == STATS_KEYS
+        assert len(champion["level_order"]) == 18
+        assert set(champion["level_order"]) == {"Q", "W", "E", "R"}
+        assert [a["slot"] for a in champion["abilities"]] == ["Q", "W", "E", "R"]
+        for ability in champion["abilities"]:
+            assert set(ability) == {
+                "slot",
+                "name",
+                "targeting",
+                "range",
+                "cooldown",
+                "mana",
+                "text",
+            }
+            ranks = 3 if ability["slot"] == "R" else 5
+            assert len(ability["cooldown"]) == len(ability["mana"]) == ranks
+            assert ability["targeting"] in {
+                "self_cast",
+                "enemy_unit",
+                "enemy_champion",
+                "ally_champion",
+                "other_ally_champion",
+                "point",
+            }
+            assert ability["text"].startswith(f"{ability['name']} ({ability['slot']})")
+
+
+def test_catalog_map_and_shop() -> None:
+    catalog = Engine(1).catalog()
+    landmarks = {lm["name"]: lm["pos"] for lm in catalog["landmarks"]}
+    assert [(f["team"], f["pos"]) for f in catalog["fountains"]] == [
+        ("blue", landmarks["blue fountain"]),
+        ("red", landmarks["red fountain"]),
+    ]
+    assert [o["name"] for o in catalog["objectives"]] == ["ember", "titan"]
+    for camp in catalog["camps"]:
+        assert set(camp) == {"name", "kind", "side", "pos"}
+        assert camp["pos"] == landmarks[camp["name"]]
+        assert camp["name"] == f"{camp['side']} {camp['kind']} camp"
+    assert [s["name"] for s in catalog["summoners"]] == ["flash", "smite", "heal"]
+    assert all(s["text"] and s["cooldown"] > 0 for s in catalog["summoners"])
+    for item in catalog["items"]:
+        assert set(item) == {"id", "name", "cost", "max_stack", "mods"}
+        assert set(item["mods"]["flat"]) == STATS_KEYS
+    potion = next(i for i in catalog["items"] if i["id"] == "health_potion")
+    assert potion["name"] == "Health Potion" and potion["max_stack"] > 1
+    assert all(significant_digits(x) <= 9 for x in floats(catalog))
+
+
+def test_catalog_names_are_command_names() -> None:
+    """Every camp, item, and seat the catalog names is one a command accepts."""
+    engine = Engine(1)
+    catalog = engine.catalog()
+    for camp in catalog["camps"]:
+        assert engine.issue(0, {"type": "clear_camp", "camp": camp["name"]}) is None
+    for item in catalog["items"]:
+        assert engine.issue(0, {"type": "buy", "item": item["id"]}) in (None, *REJECTS)
+    for seat in catalog["seats"][1:5]:
+        assert engine.issue(0, {"type": "follow", "ally": seat["seat"]}) is None

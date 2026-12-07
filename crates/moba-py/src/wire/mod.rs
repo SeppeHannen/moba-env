@@ -8,13 +8,15 @@
 //! snake_case variant name, tuple-variant payloads named for their meaning. Every
 //! `f32` goes out through `num`.
 
+pub(crate) mod catalog;
 pub(crate) mod command;
 pub(crate) mod observation;
 
+use moba_core::abilities::{Summoner, Targeting};
 use moba_core::champions::ChampionKind;
 use moba_core::events::Event;
 use moba_core::items::{ItemId, ItemSlot};
-use moba_core::map::{MapData, Objective, StructureKind, TowerTier};
+use moba_core::map::{CampKind, MapData, Objective, StructureKind, TowerTier};
 use moba_core::orders::{PingKind, WardKind};
 use moba_core::stats::{StatMods, Stats};
 use moba_core::unit::{MinionKind, MonsterKind};
@@ -233,6 +235,23 @@ named! {
     }
     Objective { Ember => "ember", Titan => "titan" }
     TowerTier { Outer => "outer", Inner => "inner", Base => "base" }
+    CampKind {
+        Haste => "haste",
+        Fury => "fury",
+        Bats => "bats",
+        Golem => "golem",
+        Boars => "boars",
+        Lizards => "lizards",
+    }
+    Targeting {
+        SelfCast => "self_cast",
+        EnemyUnit => "enemy_unit",
+        EnemyChampion => "enemy_champion",
+        AllyChampion => "ally_champion",
+        OtherAllyChampion => "other_ally_champion",
+        Point => "point",
+    }
+    Summoner { Flash => "flash", Smite => "smite", Heal => "heal" }
     EndReason { CoreDestroyed => "core_destroyed", TimeCap => "time_cap" }
     ItemId {
         IronBlade => "iron_blade",
