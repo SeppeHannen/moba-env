@@ -1,16 +1,22 @@
 """The engine binding: bot seats inside `advance`, game over, the GIL, and argument checks."""
 
+import ast
+import inspect
 import itertools
 import threading
 import time
 from collections.abc import Callable, Iterator
 from importlib.metadata import version
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 import moba_env
 from moba_env import Engine, bot_match_hash
+from moba_env._core import DEFAULT_MAX_GAME_SECS
+
+STUB = Path(__file__).parents[1] / "moba_env" / "_core.pyi"
 
 
 def test_version_is_crate_version() -> None:
@@ -22,6 +28,23 @@ def test_new_engine_at_tick_zero() -> None:
     assert engine.tick == 0
     assert engine.game_secs == 0.0
     assert engine.outcome is None
+
+
+def stub_engine_default(name: str) -> object:
+    """The default the stub's `Engine.__init__` gives keyword argument `name`."""
+    tree = ast.parse(STUB.read_text())
+    engine = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Engine")
+    init = next(n for n in engine.body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+    names = [a.arg for a in init.args.kwonlyargs]
+    default = init.args.kw_defaults[names.index(name)]
+    assert default is not None
+    return ast.literal_eval(default)
+
+
+def test_max_game_secs_default_is_the_core_default() -> None:
+    """The signature and the stub spell the default as a literal; it must be GameConfig's."""
+    signature = inspect.signature(Engine).parameters["max_game_secs"].default
+    assert signature == stub_engine_default("max_game_secs") == DEFAULT_MAX_GAME_SECS
 
 
 def test_game_secs_is_exact() -> None:

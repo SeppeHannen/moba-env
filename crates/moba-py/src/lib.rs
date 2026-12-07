@@ -14,6 +14,11 @@ mod _core {
 
     #[pymodule_init]
     fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        m.add("__version__", env!("CARGO_PKG_VERSION"))
+        m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+        // `Engine`'s signature can only spell this as a literal; a test pins the two.
+        m.add(
+            "DEFAULT_MAX_GAME_SECS",
+            moba_core::GameConfig::default().max_game_secs,
+        )
     }
 }
