@@ -587,6 +587,18 @@ def test_command_log_replays() -> None:
     assert replay.drain_command_log() == log
 
 
+@pytest.mark.parametrize("command", EVERY_COMMAND, ids=lambda c: c["type"])
+def test_every_command_type_replays_from_its_log(command: dict[str, Any]) -> None:
+    """A command's log entry, through JSON as a replay file holds it, issued again on a
+    fresh engine under its source logs the same command with the same result."""
+    engine = Engine(1)
+    engine.issue(0, command, source="replay-test")
+    [entry] = json.loads(json.dumps(engine.drain_command_log()))
+    replay = Engine(1)
+    replay.issue(entry["seat"], entry["command"], source=entry["source"])
+    assert replay.drain_command_log() == [entry]
+
+
 CATALOG_KEYS = {
     "balance_version",
     "map_version",

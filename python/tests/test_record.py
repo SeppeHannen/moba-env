@@ -1,8 +1,10 @@
-"""Match outputs: the files `FileRecorder` writes as a match is played."""
+"""Match outputs: the files `FileRecorder` writes as a match is played, and
+`verify_replay` playing a replay again."""
 
 import asyncio
 import json
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +15,7 @@ from moba_env.llm.adapter import Completion, Messages
 from moba_env.llm.config import parse_config
 from moba_env.llm.record import FileRecorder
 from moba_env.llm.runner import run_match
+from moba_env.replay import VerifyReport, verify_replay
 
 # What each Blue stub seat replies, by role; Red is bots.
 REPLIES: dict[str, dict[str, Any]] = {
@@ -275,3 +278,214 @@ def test_aborted_match_leaves_valid_files(tmp_path: Path) -> None:
         "result.json",
         "transcripts",
     ]
+    assert verify_replay(tmp_path / "replay.jsonl") == VerifyReport(
+        ok=True, ticks=160, snapshots_checked=17, mismatches=[]
+    )
+
+
+def bots(seed: int, max_game_secs: int | None = None) -> str:
+    """A config with ten bot seats."""
+    cap = "" if max_game_secs is None else f"max_game_secs = {max_game_secs}\n"
+    return f'seed = {seed}\n{cap}[teams.blue]\nkind = "bot"\n[teams.red]\nkind = "bot"\n'
+
+
+def test_bot_match_replay_verifies(tmp_path: Path) -> None:
+    """The bots' commands, issued inside `advance`, replay from the log on an engine
+    without bots."""
+    record(bots(2, max_game_secs=300), tmp_path)
+    replay = lines(tmp_path / "replay.jsonl")
+    sources = {
+        e["source"] for line in replay if line["type"] == "commands" for e in line["entries"]
+    }
+    assert sources == {"bot"}
+    report = verify_replay(tmp_path / "replay.jsonl")
+    assert report == VerifyReport(ok=True, ticks=6000, snapshots_checked=601, mismatches=[])
+
+
+def test_core_destroyed_replay_verifies(tmp_path: Path) -> None:
+    """A whole bot match (seed 10, the shortest of seeds 1 to 40) ends by a core
+    destroyed off the 10-tick grid: its last snapshot, at the end, verifies too."""
+    record(bots(10), tmp_path)
+    report = verify_replay(tmp_path / "replay.jsonl")
+    assert report == VerifyReport(ok=True, ticks=28376, snapshots_checked=2839, mismatches=[])
+    end = json.loads((tmp_path / "replay.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert end["outcome"]["reason"] == "core_destroyed"
+
+
+@pytest.mark.parametrize("interval", [4.0, 2.25])
+def test_stub_match_replay_verifies(tmp_path: Path, interval: float) -> None:
+    """Stub and bot seats in one match, rounds on the 10-tick grid or off it (every 45
+    ticks)."""
+    record(f"decision_interval = {interval}\n" + mixed(), tmp_path)
+    replay = lines(tmp_path / "replay.jsonl")
+    sources = {
+        e["source"] for line in replay if line["type"] == "commands" for e in line["entries"]
+    }
+    assert sources == {"agent", "auto_level", "bot"}
+    report = verify_replay(tmp_path / "replay.jsonl")
+    assert report == VerifyReport(ok=True, ticks=1200, snapshots_checked=121, mismatches=[])
+
+
+def write(path: Path, replay: list[Any]) -> Path:
+    path.write_text("".join(json.dumps(line) + "\n" for line in replay), encoding="utf-8")
+    return path
+
+
+def test_tampered_replay_fails(tmp_path: Path) -> None:
+    record(mixed(), tmp_path)
+    replay = lines(tmp_path / "replay.jsonl")
+    [line] = [line for line in replay if line["type"] == "commands" and line["tick"] == 0]
+    [entry] = [e for e in line["entries"] if e["command"]["type"] == "move_to"]
+    entry["command"]["point"] = [5000.5, 6000.25]
+    report = verify_replay(write(tmp_path / "tampered.jsonl", replay))
+    assert (report.ok, report.ticks, report.snapshots_checked) == (False, 0, 1)
+    assert len(report.mismatches) == 1
+    assert "tick 10: the state hash is" in report.mismatches[0]
+
+
+@pytest.fixture(scope="module")
+def short_replay(tmp_path_factory: pytest.TempPathFactory) -> list[Any]:
+    """The replay of an 8-second `mixed` match, read."""
+    out = tmp_path_factory.mktemp("short")
+    record(mixed(8), out)
+    return lines(out / "replay.jsonl")
+
+
+def where(replay: list[Any], kind: str, tick: int | None = None) -> int:
+    """The index of the first line of `kind`, at `tick` if given."""
+    return next(
+        i
+        for i, line in enumerate(replay)
+        if line["type"] == kind and (tick is None or line["tick"] == tick)
+    )
+
+
+def changed(kind: str, tick: int | None, change: Callable[[dict[str, Any]], Any]) -> Any:
+    """A damage that applies `change` to the first line of `kind` (at `tick`)."""
+
+    def damage(replay: list[Any]) -> list[Any]:
+        change(replay[where(replay, kind, tick)])
+        return replay
+
+    return damage
+
+
+def dropped(kind: str, tick: int | None = None) -> Any:
+    def damage(replay: list[Any]) -> list[Any]:
+        del replay[where(replay, kind, tick)]
+        return replay
+
+    return damage
+
+
+def swapped(kind: str, tick: int, other: int) -> Any:
+    def damage(replay: list[Any]) -> list[Any]:
+        i, j = where(replay, kind, tick), where(replay, kind, other)
+        replay[i], replay[j] = replay[j], replay[i]
+        return replay
+
+    return damage
+
+
+def text(damage: Callable[[str], str]) -> Any:
+    """A damage to the replay's text."""
+    return lambda replay: damage("".join(json.dumps(line) + "\n" for line in replay))
+
+
+def first_entry(line: dict[str, Any]) -> dict[str, Any]:
+    return line["entries"][0]
+
+
+DAMAGES: dict[str, tuple[Any, str]] = {
+    "result changed": (
+        changed("commands", 0, lambda line: first_entry(line).update(result="not_enough_gold")),
+        "line 3: tick 0: seat 0's command",
+    ),
+    "command raises": (
+        changed("commands", 0, lambda line: first_entry(line).update(command={"type": "x"})),
+        "raised ValueError",
+    ),
+    "source not text": (
+        changed("commands", 0, lambda line: first_entry(line).update(source=3)),
+        "raised TypeError",
+    ),
+    "entry tick changed": (
+        changed("commands", 0, lambda line: first_entry(line).update(tick=1)),
+        "tick 0: seat 0's command",
+    ),
+    "commands dropped": (dropped("commands", 0), "tick 10: the state hash is"),
+    "hash changed": (
+        changed("snapshot", 50, lambda line: line.update(hash=line["hash"] ^ 1)),
+        "tick 50: the state hash is",
+    ),
+    "unit changed": (
+        changed("snapshot", 50, lambda line: line["units"][0].update(hp=1.5)),
+        "tick 50: the snapshot differs",
+    ),
+    "snapshot dropped": (dropped("snapshot", 50), "no snapshot at tick 50"),
+    "first snapshot dropped": (dropped("snapshot", 0), "no snapshot at tick 0"),
+    "last snapshot dropped": (dropped("snapshot", 160), "the game has not ended"),
+    "event dropped": (dropped("event"), "tick 160: event 0 replays as"),
+    "event changed": (
+        changed("event", None, lambda line: line["event"].update(type="titan")),
+        "tick 160: event 0 replays as",
+    ),
+    "outcome changed": (
+        changed("end", None, lambda line: line["outcome"].update(winner="blue")),
+        "the outcome is",
+    ),
+    "other map": (
+        changed("header", None, lambda line: line.update(map_version=line["map_version"] + 1)),
+        "map_version",
+    ),
+    "other format": (changed("header", None, lambda line: line.update(format=2)), "format 2"),
+    "seed missing": (changed("header", None, lambda line: line.pop("seed")), "KeyError"),
+    "hash missing": (changed("snapshot", 50, lambda line: line.pop("hash")), "KeyError"),
+    "entries not a list": (
+        changed("commands", 0, lambda line: line.update(entries="x")),
+        "malformed commands line",
+    ),
+    "header not first": (lambda replay: replay[1:2] + replay[:1] + replay[2:], "header"),
+    "second header": (lambda replay: replay[:1] + replay, "a second header"),
+    "unknown type": (
+        lambda replay: replay[:2] + [{"type": "x"}] + replay[2:],
+        'unknown line type "x"',
+    ),
+    "not an object": (lambda replay: replay[:2] + [[1]] + replay[2:], "not a JSON object"),
+    "commands out of order": (
+        swapped("commands", 0, 2),
+        "the commands line at tick 0 comes after tick 2",
+    ),
+    "line after the end": (lambda replay: replay + replay[-2:-1], "after the end"),
+    "end missing": (lambda replay: replay[:-1], "without an end or aborted line"),
+    "cut mid-line": (text(lambda t: t[:-10]), "not valid JSON"),
+    "not JSON": (text(lambda t: "garbage\n" + t), "line 1: not valid JSON"),
+    "nested too deep": (
+        text(lambda t: "[" * 1_000_000 + "]" * 1_000_000 + "\n" + t),
+        "line 1: not valid JSON",
+    ),
+    "empty": (text(lambda t: ""), "the replay is empty"),
+}
+
+
+@pytest.mark.parametrize("damage", DAMAGES)
+def test_damaged_replay_fails(tmp_path: Path, short_replay: list[Any], damage: str) -> None:
+    """A replay changed, cut, or out of order does not verify, and says where."""
+    harm, said = DAMAGES[damage]
+    damaged = harm(json.loads(json.dumps(short_replay)))
+    path = tmp_path / "replay.jsonl"
+    if isinstance(damaged, str):
+        path.write_text(damaged, encoding="utf-8")
+    else:
+        write(path, damaged)
+    report = verify_replay(path)
+    assert not report.ok
+    assert len(report.mismatches) == 1
+    assert said in report.mismatches[0], report.mismatches
+
+
+def test_invalid_utf8_fails(tmp_path: Path, short_replay: list[Any]) -> None:
+    path = write(tmp_path / "replay.jsonl", short_replay)
+    path.write_bytes(path.read_bytes().replace(b'"stub"', b'"\xff"', 1))
+    report = verify_replay(path)
+    assert (report.ok, report.mismatches) == (False, ["line 1: not valid JSON"])

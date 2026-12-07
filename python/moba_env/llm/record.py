@@ -8,7 +8,7 @@
   `entries` issued on it, in issue order), `event` (`tick`, `event`), and `snapshot`
   (`Engine.snapshot()`, at tick 0, every 10 ticks, and at the game's end); and last
   `end` (`outcome`) or, when the match did not finish, `aborted` (`reason` and the
-  `tick`).
+  `tick`). `moba_env.replay.verify_replay` plays it again.
 - `transcripts/seat-<n>.system.txt`, the system prompt of each seat a model plays,
   and `transcripts/seat-<n>.jsonl`, one line per call of it: `tick`, `game_secs`,
   `user_message`, the reply's `text` and `reasoning`, `usage` (`prompt_tokens`,

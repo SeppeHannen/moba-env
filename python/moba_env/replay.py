@@ -1,0 +1,224 @@
+"""`verify_replay`: plays a recorded match again and checks that it comes out the same.
+
+A replay (`replay.jsonl`, see `moba_env.llm.record`) is replayed on a fresh `Engine`
+with no bot seats and the header's seed and time cap, which issues every recorded
+command at its tick, in the order recorded and under its recorded source. That
+reproduces the match because of how the engine logs commands, each with the tick it
+was issued on: a command issued between two `advance` calls with the tick about to be
+played, and a bot's, which `advance` issues at the start of each tick before playing
+it, with that tick. So a tick's commands in log order are those issued before
+`advance`, then the bots', just as the game got them before playing the tick, and
+issuing them in that order before playing the tick gives it the same commands.
+
+The checks: each command must log again exactly as recorded, its result included; at
+each snapshot the engine's own snapshot, state hash and all, and the events since the
+last one must be those recorded; and the end's outcome must be the engine's. The
+snapshots must come at tick 0, every 10 ticks, and at the game's end, and each tick's
+commands after the snapshot before them. Verification stops at the first difference,
+since everything after it differs too. A replay whose match was aborted verifies up to
+its last snapshot; one that just stops (a crash, a cut file) does not verify.
+"""
+
+import itertools
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from moba_env._core import Engine
+
+__all__ = ["VerifyReport", "verify_replay"]
+
+# The replay format this reads (`moba_env.llm.record.REPLAY_FORMAT`).
+FORMAT = 1
+# The ticks between two snapshots.
+SNAPSHOT_TICKS = 10
+
+
+@dataclass
+class VerifyReport:
+    """What `verify_replay` found: whether the replay verifies, how far it was
+    reproduced (`ticks`, the tick of the last snapshot reproduced, and
+    `snapshots_checked`, how many were), and the difference found, if any."""
+
+    ok: bool
+    ticks: int
+    snapshots_checked: int
+    mismatches: list[str]
+
+
+def verify_replay(path: Path) -> VerifyReport:
+    """Plays the replay at `path` again and reports whether it reproduces the match (see
+    the module docstring). A file that cannot be read raises `OSError`; anything wrong
+    in it is a mismatch, never an exception."""
+    replay = _Replay()
+    mismatch = None
+    n = 0
+    with path.open("rb") as f:
+        for n, raw in enumerate(f, 1):
+            mismatch = _check(replay, raw)
+            if mismatch is not None:
+                mismatch = f"line {n}: {mismatch}"
+                break
+    if mismatch is None and replay.ending is None:
+        mismatch = (
+            f"the replay stops after line {n} without an end or aborted line"
+            if n
+            else "the replay is empty"
+        )
+    return VerifyReport(
+        ok=mismatch is None,
+        ticks=replay.ticks,
+        snapshots_checked=replay.snapshots,
+        mismatches=[] if mismatch is None else [mismatch],
+    )
+
+
+class _Mismatch(Exception):
+    """The replay differs from what the engine plays, as the message says."""
+
+
+def _check(replay: "_Replay", raw: bytes) -> str | None:
+    """Checks the line `raw`: `None` when it matches, else the difference."""
+    try:
+        line = json.loads(raw)
+    except (ValueError, RecursionError):
+        return "not valid JSON"
+    if not isinstance(line, dict):
+        return "not a JSON object"
+    try:
+        replay.check(line)
+    except _Mismatch as e:
+        return str(e)
+    except (KeyError, TypeError, ValueError, RecursionError) as e:
+        return f"malformed {line['type']} line: {type(e).__name__}: {e}"
+    return None
+
+
+class _Replay:
+    """The engine replaying a replay, and what it has checked so far."""
+
+    def __init__(self) -> None:
+        self.engine: Engine | None = None
+        # The tick of the last snapshot reproduced, and how many were.
+        self.last: int | None = None
+        self.snapshots = 0
+        # The events checked so far, and those recorded since.
+        self.events_checked = 0
+        self.events: list[dict[str, Any]] = []
+        # `"end"` or `"aborted"` once that line is read.
+        self.ending: str | None = None
+
+    @property
+    def ticks(self) -> int:
+        return 0 if self.last is None else self.last
+
+    def check(self, line: dict[str, Any]) -> None:
+        if "type" not in line:
+            raise _Mismatch("a line without a type")
+        kind = line["type"]
+        if self.engine is None:
+            if kind != "header":
+                raise _Mismatch(f"the replay starts with a {_json(kind)} line, not its header")
+            self.engine = self._header(line)
+        elif self.ending is not None:
+            raise _Mismatch(f"a {_json(kind)} line after the {self.ending} line")
+        elif kind == "header":
+            raise _Mismatch("a second header")
+        elif kind == "commands":
+            self._commands(self.engine, line["tick"], line["entries"])
+        elif kind == "event":
+            self.events.append({"tick": line["tick"], "event": line["event"]})
+        elif kind == "snapshot":
+            self._snapshot(self.engine, {k: v for k, v in line.items() if k != "type"})
+        elif kind == "end":
+            self._end(self.engine, line["outcome"])
+        elif kind == "aborted":
+            self.ending = "aborted"
+        else:
+            raise _Mismatch(f"unknown line type {_json(kind)}")
+
+    def _header(self, line: dict[str, Any]) -> Engine:
+        if line["format"] != FORMAT:
+            raise _Mismatch(f"replay format {_json(line['format'])}, not {FORMAT}")
+        engine = Engine(line["seed"], max_game_secs=line["max_game_secs"])
+        catalog = engine.catalog()
+        for key in ("map_version", "balance_version"):
+            if line[key] != catalog[key]:
+                raise _Mismatch(
+                    f"recorded with {key} {_json(line[key])}, and this engine's is {catalog[key]}"
+                )
+        return engine
+
+    def _commands(self, engine: Engine, tick: int, entries: list[dict[str, Any]]) -> None:
+        self._play_to(engine, tick, f"the commands line at tick {tick}")
+        if engine.outcome is not None:
+            raise _Mismatch(f"commands at tick {tick}, after the game's end")
+        due = tick // SNAPSHOT_TICKS * SNAPSHOT_TICKS
+        if self.last != due:
+            raise _Mismatch(f"no snapshot at tick {due}, before the commands at tick {tick}")
+        for entry in entries:
+            seat, command = entry["seat"], entry["command"]
+            what = f"tick {tick}: seat {seat}'s command {_json(command)}"
+            try:
+                engine.issue(seat, command, source=entry["source"])
+            except (TypeError, ValueError) as e:
+                raise _Mismatch(f"{what} raised {type(e).__name__}: {e}") from None
+            [again] = engine.drain_command_log()
+            if again != entry:
+                raise _Mismatch(f"{what} logs as {_json(again)}, recorded as {_json(entry)}")
+
+    def _snapshot(self, engine: Engine, snap: dict[str, Any]) -> None:
+        tick = snap["tick"]
+        due = 0 if self.last is None else self.last + SNAPSHOT_TICKS
+        # Only the game's end comes between two ticks of the grid.
+        if not (tick == due or self.last is not None and self.last < tick < due):
+            raise _Mismatch(f"no snapshot at tick {due}, before the one at tick {tick}")
+        self._play_to(engine, tick, f"the snapshot at tick {tick}")
+        if tick != due and engine.outcome is None:
+            raise _Mismatch(f"a snapshot at tick {tick}, off the grid, before the game's end")
+        mine = engine.snapshot()
+        if mine["hash"] != snap["hash"]:
+            raise _Mismatch(
+                f"tick {tick}: the state hash is {mine['hash']:#018x},"
+                f" recorded as {_hex(snap['hash'])}"
+            )
+        if mine != snap:
+            raise _Mismatch(
+                f"tick {tick}: the snapshot differs from the recorded one, its hash the same"
+            )
+        events = engine.events(self.events_checked)
+        pairs = itertools.zip_longest(events, self.events)
+        for i, (event, recorded) in enumerate(pairs, self.events_checked):
+            if event != recorded:
+                raise _Mismatch(
+                    f"tick {tick}: event {i} replays as {_json(event)},"
+                    f" recorded as {_json(recorded)}"
+                )
+        self.events_checked += len(events)
+        self.events = []
+        self.last = tick
+        self.snapshots += 1
+
+    def _end(self, engine: Engine, outcome: dict[str, Any]) -> None:
+        if engine.outcome is None:
+            raise _Mismatch(f"an end line at tick {engine.tick}, where the game has not ended")
+        if engine.outcome != outcome:
+            raise _Mismatch(f"the outcome is {_json(engine.outcome)}, recorded as {_json(outcome)}")
+        self.ending = "end"
+
+    @staticmethod
+    def _play_to(engine: Engine, tick: int, what: str) -> None:
+        if tick < engine.tick:
+            raise _Mismatch(f"{what} comes after tick {engine.tick}")
+        engine.advance(tick - engine.tick)
+        if engine.tick != tick:
+            raise _Mismatch(f"the game ends at tick {engine.tick}, before {what}")
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"))
+
+
+def _hex(value: Any) -> str:
+    return f"{value:#018x}" if isinstance(value, int) else _json(value)
