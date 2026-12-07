@@ -667,17 +667,60 @@ def test_recorder_gets_every_step_in_order() -> None:
     assert names[-1] == "finish" and "abort" not in names
     assert [snap["tick"] for snap in rec.snaps] == list(range(0, 1201, 10))
     # Each step's commands were issued since the snapshot before them.
-    last = 0
-    for name, detail in rec.log:
-        if name == "snapshot":
-            last = detail
-        elif name in ("commands", "events"):
-            assert all(last <= tick < last + 10 for tick in detail)
+    assert handed_over_in_order(rec)
     assert len(rec.entries) == sum(stats["issued"] for stats in rec.game.seat_stats())
     assert rec.game.drain_command_log() == []
     assert rec.event_list == rec.game.events(0)
     assert rec.event_list[-1]["event"]["type"] == "game_over"
     assert rec.snaps[-1]["hash"] == rec.game.state_hash()
+
+
+def handed_over_in_order(rec: Recording) -> bool:
+    """Whether each command and event came after the snapshot before it, within 10 ticks."""
+    last = 0
+    for name, detail in rec.log:
+        if name == "snapshot":
+            last = detail
+        elif name in ("commands", "events") and not all(last <= t < last + 10 for t in detail):
+            return False
+    return True
+
+
+class EndsAt:
+    """An engine whose game ends, Blue winning, at tick `end`."""
+
+    end = 105
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.engine = Engine(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.engine, name)
+
+    @property
+    def outcome(self) -> dict[str, Any] | None:
+        if self.engine.tick < self.end:
+            return None
+        return {"winner": "blue", "reason": "core_destroyed", "tick": self.end}
+
+    def advance(self, ticks: int) -> int:
+        return self.engine.advance(min(ticks, self.end - self.engine.tick))
+
+
+def test_snapshots_stay_on_the_ten_tick_grid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rounds 45 ticks apart still snapshot every 10 ticks, and once more at a game end
+    off that grid."""
+    config = parse_config("decision_interval = 2.25\n" + pushers(max_game_secs=6))
+    _, rec = play(config)
+    assert sorted({record.tick for _, record in rec.calls}) == [0, 45, 90]
+    assert [snap["tick"] for snap in rec.snaps] == list(range(0, 121, 10))
+    assert {entry["tick"] for entry in rec.entries if entry["source"] == "agent"} == {0, 45, 90}
+    assert handed_over_in_order(rec)
+    monkeypatch.setattr("moba_env.llm.runner.Engine", EndsAt)
+    result, rec = play(config)
+    assert [snap["tick"] for snap in rec.snaps] == [*range(0, 101, 10), 105]
+    assert (result["end_reason"], result["winner"]) == ("core_destroyed", "blue")
+    assert handed_over_in_order(rec)
 
 
 def two_adapters(provider: "Provider") -> MatchConfig:

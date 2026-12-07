@@ -3,9 +3,9 @@
 Rounds start at tick 0 and come every `decision_interval` game seconds until the game
 ends. In a round each seat a model plays observes, gets its user message, and all the
 model calls run at once; then, in seat order, each seat's decision is issued, and the
-engine plays on to the next round in steps of at most 10 ticks, handing each step's
-commands, events, and snapshot to the recorder. Nothing here depends on which model
-plays a seat, and the order the calls finish in changes nothing.
+engine plays on to the next round. The recorder gets the commands and events as they
+come and a snapshot at each multiple of 10 ticks and at the game's end. Nothing here
+depends on which model plays a seat, and the order the calls finish in changes nothing.
 """
 
 import asyncio
@@ -36,7 +36,8 @@ from moba_env.llm.render import num
 
 __all__ = ["CallRecord", "NullRecorder", "Recorder", "run_match"]
 
-# The most ticks the engine plays between two hand-offs to the recorder.
+# The ticks between two snapshots; the engine stops at each multiple of them, and at
+# each round, to hand what it played to the recorder.
 STEP_TICKS = 10
 # The command source of what the runner issues for a model, and of the skill points it
 # spends for one.
@@ -67,11 +68,13 @@ class Recorder(Protocol):
     """Where a match goes as it is played.
 
     Once the engine exists the runner calls `start`, then `snapshot` for tick 0. Each
-    round it calls `call` for every model call, in seat order; after each step of play,
-    `commands` with the command log it drained and `events` with the new events (each
-    only when there are some), then `snapshot`. Last comes `finish` with the result, or,
-    when anything raises after `start` (`finish` included), `abort` with why and the
-    result so far (its `end_reason` `"aborted"`), before the exception goes on.
+    round it calls `call` for every model call, in seat order. Play then stops at each
+    multiple of 10 ticks up to the next round, and at the round: after each stop come
+    `commands` with the command log drained and `events` with the new events (each only
+    when there are some), then `snapshot` at a multiple of 10 ticks or the game's end.
+    Last comes `finish` with the result, or, when anything raises after `start`
+    (`finish` included), `abort` with why and the result so far (its `end_reason`
+    `"aborted"`), before the exception goes on.
     """
 
     def start(self, config: MatchConfig, catalog: Catalog, engine: Engine) -> None: ...
@@ -410,15 +413,18 @@ class _Match:
                 return
 
     def _play_to(self, target: int) -> None:
+        """Plays on to tick `target` or the game's end in steps that stop at each multiple
+        of `STEP_TICKS`, snapshotting at those and at the end."""
         engine, recorder = self.engine, self.recorder
         while engine.outcome is None and engine.tick < target:
-            engine.advance(min(STEP_TICKS, target - engine.tick))
+            engine.advance(min(target, (engine.tick // STEP_TICKS + 1) * STEP_TICKS) - engine.tick)
             if commands := engine.drain_command_log():
                 recorder.commands(commands)
             if events := engine.events(self.events_read):
                 self.events_read += len(events)
                 recorder.events(events)
-            recorder.snapshot(engine.snapshot())
+            if engine.tick % STEP_TICKS == 0 or engine.outcome is not None:
+                recorder.snapshot(engine.snapshot())
 
     def _result(self, *, aborted: bool) -> dict[str, Any]:
         """The result as the game stands, its outcome left out when `aborted`."""
