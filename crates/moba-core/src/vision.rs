@@ -354,6 +354,8 @@ pub(crate) fn cleanup_phase(game: &mut Game) {
 mod tests {
     use super::*;
     use crate::balance::Balance;
+    use crate::combat::{OnHit, Projectile, ProjectileKind};
+    use crate::effects::{Area, LineHits, Zone, ZoneEffect};
     use crate::game::GameConfig;
     use crate::items::ItemSlot;
     use crate::map::{TowerTier, mirror};
@@ -494,9 +496,12 @@ mod tests {
         assert!(!sees(&g, RED, BLUE));
         let far = g.map.fountains[1];
         g.unit_mut(m).unwrap().pos = far;
-        for kind in [WardKind::Stealth, WardKind::Sentry] {
+        for (kind, sight) in [
+            (WardKind::Stealth, b.stealth_ward_sight),
+            (WardKind::Sentry, b.sentry_ward_sight),
+        ] {
             let w = spawn_ward(&mut g, RED, kind, lane(0.0));
-            let reach = 900.0 + ward_r + champ;
+            let reach = sight + ward_r + champ;
             place(&mut g, BLUE, lane(reach - 10.0));
             assert!(sees(&g, RED, BLUE), "{kind:?}");
             place(&mut g, BLUE, lane(reach + 10.0));
@@ -1183,6 +1188,165 @@ mod tests {
         place(&mut g, RED, in_bush);
         g.tick();
         assert_eq!(targets(&g), (None, None));
+    }
+
+    /// Just south of `OUTSIDE_BUSH`, in a clear line with it and with `IN_BUSH`.
+    const BELOW_BUSH: Vec2 = Vec2 {
+        x: 2200.0,
+        y: 5800.0,
+    };
+
+    /// Moves unit `id` into the bush, out of Blue's sight.
+    fn hide_in_bush(g: &mut Game, id: UnitId) {
+        g.unit_mut(id).unwrap().pos = IN_BUSH;
+        vision_phase(g);
+        assert!(!is_visible(g, Team::Blue, id));
+    }
+
+    /// Fog never stops what is already on its way: an attack projectile and a dash
+    /// after a unit both reach a Red dummy that steps into a bush, out of Blue's
+    /// sight, after they set off.
+    #[test]
+    fn projectiles_and_dashes_follow_a_target_out_of_sight() {
+        let (quill, thorn) = (Seat(3), Seat(1));
+        let mut g = sandbox();
+        place(&mut g, quill, BELOW_BUSH);
+        let d = spawn_dummy(&mut g, Some(Team::Red), OUTSIDE_BUSH, 1000.0);
+        attack(&mut g, quill, d).unwrap();
+        while g.projectiles.is_empty() {
+            assert!(g.tick < secs(2.0), "no attack launched");
+            g.tick();
+        }
+        hide_in_bush(&mut g, d);
+        run_secs(&mut g, 1.0);
+        assert!(g.projectiles.is_empty());
+        assert_eq!(hp(&g, d), 1000.0 - g.champion(quill).stats.ad);
+
+        let mut g = sandbox();
+        place(&mut g, thorn, BELOW_BUSH);
+        learn_all(&mut g, thorn);
+        let d = spawn_dummy(&mut g, Some(Team::Red), OUTSIDE_BUSH, 1000.0);
+        issue_cast(&mut g, thorn, Slot::Q, CastTarget::Unit(d)).unwrap();
+        g.tick();
+        assert!(g.champion(thorn).dash.is_some());
+        hide_in_bush(&mut g, d);
+        let me = g.champion_id(thorn);
+        finish_dash(&mut g, me);
+        g.tick();
+        assert!(hp(&g, d) < 1000.0, "struck");
+        let touching = g.champion(thorn).radius + g.unit(d).unwrap().radius;
+        assert!(g.champion(thorn).pos.distance(IN_BUSH) <= touching + 1.0);
+    }
+
+    /// Skillshots and zones hit whatever they touch, seen or not: a line projectile
+    /// and a damage zone of Blue's both hit a Red dummy hidden in a bush.
+    #[test]
+    fn skillshots_and_zones_hit_units_out_of_sight() {
+        let mut g = sandbox();
+        place(&mut g, Seat(2), BELOW_BUSH);
+        let vesper = g.champion_id(Seat(2));
+        let d = spawn_dummy(&mut g, Some(Team::Red), IN_BUSH, 1000.0);
+        assert!(!is_visible(&g, Team::Blue, d));
+        g.projectiles.push(Projectile {
+            owner: vesper,
+            team: Team::Blue,
+            pos: BELOW_BUSH,
+            speed: 1500.0,
+            kind: ProjectileKind::Line {
+                dir: (IN_BUSH - BELOW_BUSH).normalized(),
+                remaining: 1000.0,
+                width: 60.0,
+                hits: LineHits::FirstEnemy,
+                damage: 100.0,
+                dtype: DamageType::True,
+                on_hit: OnHit::None,
+            },
+        });
+        run_secs(&mut g, 1.0);
+        assert!(g.projectiles.is_empty());
+        assert_eq!(hp(&g, d), 900.0);
+        g.zones.push(damage_zone(&g, vesper, IN_BUSH, 1));
+        g.tick();
+        assert_eq!(hp(&g, d), 850.0);
+        assert!(!is_visible(&g, Team::Blue, d));
+    }
+
+    /// A Blue zone around `center` dealing 50 true damage every tick for `ticks`.
+    fn damage_zone(g: &Game, source: UnitId, center: Vec2, ticks: Tick) -> Zone {
+        Zone {
+            team: Team::Blue,
+            area: Area::Circle {
+                center,
+                radius: 100.0,
+            },
+            starts_at: g.tick,
+            ends_at: g.tick + ticks,
+            pulse_every: 1,
+            next_pulse: g.tick,
+            effect: ZoneEffect::Damage {
+                amount: 50.0,
+                dtype: DamageType::True,
+                on_hit: OnHit::None,
+            },
+            source,
+            follows_source: false,
+        }
+    }
+
+    /// Only champions' basic attacks harm a ward: a damage zone on a Red sentry ward
+    /// leaves it be, a line projectile passes over it to the dummy behind, and Blue's
+    /// minion and tower beside it, which see it, never target it.
+    #[test]
+    fn wards_are_immune_to_zones_lines_minions_and_towers() {
+        let mut g = sandbox();
+        // Beside Blue's top outer tower, in its range, as in
+        // `minions_and_towers_target_only_what_their_team_sees`.
+        let kind = StructureKind::Tower {
+            lane: Lane::Top,
+            tier: TowerTier::Outer,
+        };
+        let tower = crate::structures::structure_id(&g, Team::Blue, kind).unwrap();
+        let at = Vec2::new(900.0, 7700.0);
+        let minion = spawn_lane_minion(&mut g, Team::Blue, Lane::Top, MinionKind::Melee, at);
+        g.unit_mut(minion).unwrap().base.move_speed = 0.0;
+        let spot = at + east(100.0);
+        let w = spawn_ward(&mut g, RED, WardKind::Sentry, spot);
+        assert!(is_visible(&g, Team::Blue, w));
+        let behind = spawn_dummy(&mut g, Some(Team::Red), spot + east(300.0), 1000.0);
+        let blue = g.champion_id(BLUE);
+        let zone = damage_zone(&g, blue, spot, secs(3.0));
+        g.zones.push(zone);
+        g.projectiles.push(Projectile {
+            owner: blue,
+            team: Team::Blue,
+            pos: at,
+            speed: 1500.0,
+            kind: ProjectileKind::Line {
+                dir: Vec2::new(1.0, 0.0),
+                remaining: 1000.0,
+                width: 60.0,
+                hits: LineHits::FirstEnemy,
+                damage: 100.0,
+                dtype: DamageType::True,
+                on_hit: OnHit::None,
+            },
+        });
+        for _ in 0..secs(3.0) {
+            g.tick();
+            let m = match &g.unit(minion).unwrap().kind {
+                UnitKind::Minion(m) => m.aggro_target,
+                _ => unreachable!(),
+            };
+            let t = match &g.unit(tower).unwrap().kind {
+                UnitKind::Structure(s) => s.last_target,
+                _ => unreachable!(),
+            };
+            assert_ne!(m, Some(w), "minion");
+            assert_ne!(g.unit(minion).unwrap().attack.target, Some(w), "minion");
+            assert_ne!(t, Some(w), "tower");
+        }
+        assert_eq!(hp(&g, w), g.balance().vision.ward_hp);
+        assert_eq!(hp(&g, behind), 900.0);
     }
 
     #[test]
