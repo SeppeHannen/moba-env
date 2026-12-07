@@ -331,7 +331,8 @@ At about 4 characters a token, a 35-minute match at the default 4-second `decisi
 Each round waits for its slowest call, up to `timeout_s`, and a progress row comes every 15 rounds, so at 10 seconds a round a row takes 2.5 minutes and the match about an hour and a half.
 From the first round on, `tail -f DIR/transcripts/seat-0.jsonl` prints each of seat 0's calls as it is written.
 Run it under `tmux` or `screen`, or with `nohup`, where a closed terminal or a dropped ssh connection does not stop it.
-Keep the machine awake too: sleep pauses the match, and a call in flight when it sleeps can then time out and count as a timeout.
+A match survives the machine sleeping, as when a laptop's lid is closed: the game does not advance while it sleeps, and a call in flight across a sleep is made again, so it counts as neither a timeout nor a failed call.
+The monotonic clock stops while the machine sleeps and the wall clock does not, so a call over which the wall clock ran more than 10 seconds ahead spanned a sleep; it is made again up to 3 times, and its transcript line counts the redos in `sleep_redos`.
 
 ### Both sides of the map
 
@@ -396,7 +397,7 @@ A match directory holds:
 - `replay.jsonl`: one JSON object per line, each with a `type`.
   First the `header` (`format`, `seed`, `max_game_secs`, `map_version`, `balance_version`, `engine_version`, `config`, and `seats`, each seat's `kind` and `label`); then, in the order they come, `commands` (a `tick` and `entries`, the commands issued on it, each with its `tick`, `seat`, `source`, `command`, and `result`), `event` (a `tick` and the `event`), and `snapshot` (the whole state at tick 0, every 10 ticks, and at the end); and last `end` (the `outcome`) or `aborted` (the `reason` and the `tick`), each with `seat_stats`, every seat's stats.
 - `transcripts/seat-<n>.system.txt`: the system prompt of each seat a model plays.
-- `transcripts/seat-<n>.jsonl`: one line per call of that seat: `tick`, `game_secs`, `user_message`, the reply's `text` and `reasoning`, `usage` (`prompt_tokens`, `completion_tokens`, `reasoning_tokens`), `latency_s`, `attempts`, `error`, `timed_out`, the `decision` as read (`null` without a reply), and `issued`, each command issued from it with its result (`null` when accepted, else why it was refused).
+- `transcripts/seat-<n>.jsonl`: one line per call of that seat: `tick`, `game_secs`, `user_message`, the reply's `text` and `reasoning`, `usage` (`prompt_tokens`, `completion_tokens`, `reasoning_tokens`), `latency_s`, `attempts`, `sleep_redos` (how many times the call was made again because the machine slept during it; the rest of the line is the last attempt's), `error`, `timed_out`, the `decision` as read (`null` without a reply), and `issued`, each command issued from it with its result (`null` when accepted, else why it was refused).
 
 Every line is written and flushed as it comes, so a match stopped midway leaves files that parse line by line.
 A replay is large: its snapshots, every 10 ticks, come to about 1.7 MB a game minute, so about 60 MB for a 35-minute match.
