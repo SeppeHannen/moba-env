@@ -49,7 +49,8 @@ pub(crate) enum Effect {
         amount: f32,
     },
     /// Heals one of `among` (not empty), which are tied for the heal: the one
-    /// `ties::pick` chooses as the effect applies.
+    /// `ties::pick` chooses as the effect applies. `healer`, the champion casting the
+    /// heal, is the unit the tie is broken for (`ties::pick`'s `context`).
     HealOneOf {
         healer: UnitId,
         among: Vec<UnitId>,
