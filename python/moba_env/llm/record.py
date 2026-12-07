@@ -1,0 +1,163 @@
+"""`FileRecorder`: a match written to disk as it is played, one directory per match.
+
+- `config.toml`: the config as it was read.
+- `replay.jsonl`: one JSON object per line, each with a `type`. First the `header`
+  (`format`, `seed`, `max_game_secs`, `map_version`, `balance_version`,
+  `engine_version`, `config` as the TOML text, and `seats`, each seat's `kind` and
+  `label`); then, in the order they come, `commands` (a `tick` and the command log
+  `entries` issued on it, in issue order), `event` (`tick`, `event`), and `snapshot`
+  (`Engine.snapshot()`, at tick 0, every 10 ticks, and at the game's end); and last
+  `end` (`outcome`) or, when the match did not finish, `aborted` (`reason` and the
+  `tick`).
+- `transcripts/seat-<n>.system.txt`, the system prompt of each seat a model plays,
+  and `transcripts/seat-<n>.jsonl`, one line per call of it: `tick`, `game_secs`,
+  `user_message`, the reply's `text` and `reasoning`, `usage` (`prompt_tokens`,
+  `completion_tokens`, `reasoning_tokens`), `latency_s`, `attempts`, `error`,
+  `timed_out`, the parsed `decision` (`None` without a reply), and `issued`, each
+  command issued from it with its result.
+- `result.json`: the match's result (`run_match`), once it finishes or aborts.
+
+Every line is flushed as it is written and `result.json` is replaced whole, so a match
+stopped midway leaves files that parse line by line. JSON escapes every character
+beyond ASCII, so a model's text, whatever it holds (unpaired surrogates included),
+is written as valid JSON and never fails to encode.
+"""
+
+import dataclasses
+import itertools
+import json
+from pathlib import Path
+from typing import Any, TextIO
+
+from moba_env._core import Engine, __version__
+from moba_env.catalog import Catalog
+from moba_env.llm.config import MatchConfig
+from moba_env.llm.runner import CallRecord
+
+__all__ = ["REPLAY_FORMAT", "FileRecorder"]
+
+# The `format` of the replay header: bumped whenever a line's layout changes.
+REPLAY_FORMAT = 1
+
+
+class FileRecorder:
+    """A `Recorder` that writes the match into `out_dir`, creating it. A directory
+    that is not empty raises `FileExistsError`, so no match overwrites another."""
+
+    def __init__(self, out_dir: Path) -> None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if any(out_dir.iterdir()):
+            raise FileExistsError(f"{out_dir} is not empty")
+        self.out_dir = out_dir
+        self._engine: Engine | None = None
+        self._replay: TextIO | None = None
+        self._transcripts: dict[int, TextIO] = {}
+
+    def start(self, config: MatchConfig, catalog: Catalog, engine: Engine) -> None:
+        self._engine = engine
+        (self.out_dir / "config.toml").write_text(config.source_text, encoding="utf-8")
+        (self.out_dir / "transcripts").mkdir()
+        self._replay = _open(self.out_dir / "replay.jsonl")
+        self._write(
+            {
+                "type": "header",
+                "format": REPLAY_FORMAT,
+                "seed": config.seed,
+                "max_game_secs": config.max_game_secs,
+                "map_version": catalog.raw["map_version"],
+                "balance_version": catalog.raw["balance_version"],
+                "engine_version": __version__,
+                "config": config.source_text,
+                "seats": [{"kind": seat.kind, "label": seat.label} for seat in config.seats],
+            }
+        )
+
+    def commands(self, entries: list[dict[str, Any]]) -> None:
+        for tick, issued in itertools.groupby(entries, key=lambda entry: entry["tick"]):
+            self._write({"type": "commands", "tick": tick, "entries": list(issued)})
+
+    def events(self, entries: list[dict[str, Any]]) -> None:
+        for entry in entries:
+            self._write({"type": "event", "tick": entry["tick"], "event": entry["event"]})
+
+    def snapshot(self, snap: dict[str, Any]) -> None:
+        self._write({"type": "snapshot", **snap})
+
+    def call(self, seat: int, record: CallRecord) -> None:
+        transcript = self._transcripts.get(seat)
+        if transcript is None:
+            path = self.out_dir / "transcripts" / f"seat-{seat}"
+            # Like the JSON lines, the prompt cannot fail to encode.
+            path.with_suffix(".system.txt").write_text(
+                record.system_prompt, encoding="utf-8", errors="backslashreplace"
+            )
+            transcript = self._transcripts[seat] = _open(path.with_suffix(".jsonl"))
+        completion = record.completion
+        decision = record.decision
+        _write_line(
+            transcript,
+            {
+                "tick": record.tick,
+                "game_secs": record.game_secs,
+                "user_message": record.user_message,
+                "text": completion.text,
+                "reasoning": completion.reasoning,
+                "usage": {
+                    "prompt_tokens": completion.prompt_tokens,
+                    "completion_tokens": completion.completion_tokens,
+                    "reasoning_tokens": completion.reasoning_tokens,
+                },
+                "latency_s": completion.latency_s,
+                "attempts": completion.attempts,
+                "error": completion.error,
+                "timed_out": completion.timed_out,
+                "decision": None if decision is None else dataclasses.asdict(decision),
+                "issued": record.issued,
+            },
+        )
+
+    def finish(self, result: dict[str, Any]) -> None:
+        # `result.json` first: should the end line fail, `abort` rewrites it, so the
+        # result and the replay never disagree on how the match ended.
+        self._write_result(result)
+        assert self._engine is not None
+        self._write({"type": "end", "outcome": self._engine.outcome})
+        self._close()
+
+    def abort(self, reason: str, result: dict[str, Any]) -> None:
+        try:
+            self._write_result(result)
+            # `start` may have failed before the replay was opened.
+            if self._replay is not None and self._engine is not None:
+                self._write({"type": "aborted", "reason": reason, "tick": self._engine.tick})
+        finally:
+            self._close()
+
+    def _write(self, line: dict[str, Any]) -> None:
+        """Writes `line` to `replay.jsonl`."""
+        assert self._replay is not None, "FileRecorder.start was not called"
+        _write_line(self._replay, line)
+
+    def _write_result(self, result: dict[str, Any]) -> None:
+        path = self.out_dir / "result.json"
+        part = path.with_name("result.json.part")
+        part.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        part.replace(path)
+
+    def _close(self) -> None:
+        files = [self._replay, *self._transcripts.values()]
+        self._replay, self._transcripts = None, {}
+        for f in files:
+            if f is not None:
+                f.close()
+
+
+def _open(path: Path) -> TextIO:
+    return path.open("x", encoding="utf-8")
+
+
+def _write_line(f: TextIO, line: dict[str, Any]) -> None:
+    """Writes `line` to `f` as one line of JSON, every character beyond ASCII escaped,
+    and flushes it. The line is whole before any of it is written."""
+    f.write(json.dumps(line, separators=(",", ":")) + "\n")
+    f.flush()
