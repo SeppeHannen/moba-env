@@ -66,40 +66,41 @@ Plays one match with a scripted bot in every seat and prints the result and a li
 
 ```
 $ moba run --seed 1
-seed 1: Blue wins (core destroyed) at 37:27, balance version 5
+seed 1: Red wins (core destroyed) at 33:09, balance version 5
 
 seat  team  role     champion     K/D/A  minions    gold  level
-0     Blue  Top      Gravel       0/0/0      104   11755     18
-1     Blue  Jungle   Thorn        0/0/1       25   12463     14
-2     Blue  Mid      Vesper       0/0/0      140   12096     18
-3     Blue  Bot      Quill        0/2/1      109   11624     17
-4     Blue  Support  Mender       1/2/0       48   10487     13
-5     Red   Top      Gravel       1/0/1      144   12907     18
-6     Red   Jungle   Thorn        1/0/3       26   13252     15
-7     Red   Mid      Vesper       0/0/3      155   12567     18
-8     Red   Bot      Quill        1/1/2      130   12605     18
-9     Red   Support  Mender       1/0/3       79   11740     17
+0     Blue  Top      Gravel       0/0/1      109   10673     18
+1     Blue  Jungle   Thorn        2/0/1       16   11913     14
+2     Blue  Mid      Vesper       0/1/0      132   10865     18
+3     Blue  Bot      Quill        1/0/2      113   11716     18
+4     Blue  Support  Mender       0/0/2       79    9806     15
+5     Red   Top      Gravel       0/0/1      122   11247     18
+6     Red   Jungle   Thorn        1/0/0       43   11963     15
+7     Red   Mid      Vesper       0/1/1      155   12016     18
+8     Red   Bot      Quill        0/1/1       98   10167     16
+9     Red   Support  Mender       0/1/1       71    9528     14
 ```
 
 ### `stats`: many matches against the pacing targets
 
 Plays one match per seed in parallel, prints every metric against its spec section 6.13 target, and exits with 1 if any target is missed.
 The duel rows come from a sandbox mirror duel at level 6 with no items.
+The levels at 6, 16, and 35 minutes come from the games that lasted that long, and the Blue win rate needs 40 or more games: with fewer, it reads n/a and misses.
 
 ```
 $ moba stats --games 400
 400 bot games (seeds 1 to 400), bots deciding every 10 ticks, balance version 5
 
 metric                                           value  target        status
-game length (median)                          29.5 min  25 to 35 min  ok
-games ending by core destruction                 96.0%  80 to 100%    ok
-Blue win rate                                    52.5%  40 to 60%     ok
+game length (median)                          29.1 min  25 to 35 min  ok
+games ending by core destruction                 97.5%  80 to 100%    ok
+Blue win rate                                    52.8%  40 to 60%     ok
 laner level at 6 min (median)                      6.0  5 to 7        ok
 laner level at 16 min (median)                    12.0  10 to 12      ok
-laner level at 35 min (median)                    17.0  17 to 19      ok
-laner gold per minute (median)                   319.2  300 to 400    ok
-jungle gold per minute (median)                  327.0  280 to 360    ok
-support gold per minute (median)                 267.5  200 to 280    ok
+laner level at 35 min (median)                    18.0  17 to 19      ok
+laner gold per minute (median)                   322.6  300 to 400    ok
+jungle gold per minute (median)                  325.1  280 to 360    ok
+support gold per minute (median)                 267.0  200 to 280    ok
 first item costing 2,500 or more (median)     11.9 min  9 to 13 min   ok
 mirror duel time-to-kill at level 6 (Gravel)     9.9 s  6 to 12 s     ok
 mirror duel time-to-kill at level 6 (Thorn)     11.1 s  6 to 12 s     ok
@@ -108,7 +109,7 @@ mirror duel time-to-kill at level 6 (Quill)     11.2 s  6 to 12 s     ok
 mirror duel time-to-kill at level 6 (Mender)    10.9 s  6 to 12 s     ok
 time-to-kill of champion kills (median)          7.4 s  6 to 15 s     ok
 first outer tower destroyed (median)          15.0 min  10 to 16 min  ok
-gold leader at 15 min loses                      32.0%  15 to 35%     ok
+gold leader at 15 min loses                      30.8%  15 to 35%     ok
 
 every target met
 ```
@@ -122,16 +123,17 @@ A small run, with only 4 games per evaluation, trimmed:
 
 ```
 $ moba tune --games-per-eval 4 --iters 1
-defaults: objective 0.000
-iteration 1: no knob moved, halving the steps
-best objective 0.000 after 1 iterations, 4 games per evaluation (seeds 1 to 4)
+defaults: objective 5.299
+iteration 1: minion gold (melee) 26.000 -> 28.000, objective 5.000
+best objective 5.000 after 1 iterations, 4 games per evaluation (seeds 1 to 4)
 knob                              default        best
-minion gold (melee)                26.000      26.000
+minion gold (melee)                26.000      28.000
 minion gold (caster)               16.000      16.000
 ...
 ```
 
 Use at least 40 games per evaluation for real tuning, and check the result on 400; 4 games are too few to trust.
+Under 40 games per evaluation the Blue win rate has no value, so every evaluation counts it as missing, which adds 5 to each objective (as above) and steers no knob.
 
 ### `bench`: simulation speed
 
@@ -139,10 +141,10 @@ Plays default matches one after another on one thread.
 
 ```
 $ moba bench --games 3
-seed 1: 37:27 of game in 1.48 s
-seed 2: 29:56 of game in 1.14 s
-seed 3: 26:01 of game in 0.97 s
-3 games: 31256 ticks per second, 1.20 s per game
+seed 1: 33:09 of game in 1.46 s
+seed 2: 31:11 of game in 1.25 s
+seed 3: 40:00 of game in 1.69 s
+3 games: 28440 ticks per second, 1.47 s per game
 ```
 
 ### `render-map` and `render-state`: SVG images
