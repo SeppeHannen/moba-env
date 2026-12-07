@@ -639,6 +639,40 @@ mod tests {
         assert_eq!(credited_at(false), credited_at(true));
     }
 
+    /// A champion a minion kills, with no enemy champion damage in the assist window
+    /// (none, or only older), is no one's kill: the event names no killer or
+    /// assisters, and no one is paid.
+    #[test]
+    fn minion_kill_without_recent_champion_damage_has_no_killer() {
+        for poked_first in [false, true] {
+            let mut g = sandbox();
+            let p = open_point(0);
+            place(&mut g, Seat(5), p);
+            let victim = g.champion_id(Seat(5));
+            if poked_first {
+                let blue = g.champion_id(Seat(0));
+                g.apply_damage(victim, 10.0, DamageType::True, Some(blue));
+                run_secs(&mut g, 10.5);
+            }
+            let minion = spawn_dummy(&mut g, Some(Team::Blue), p + Vec2::new(100.0, 0.0), 100.0);
+            g.apply_damage(victim, 100_000.0, DamageType::True, Some(minion));
+            g.tick();
+            let killed = g.events.iter().find_map(|(_, e)| match e {
+                Event::ChampionKilled {
+                    victim: Seat(5),
+                    killer,
+                    assists,
+                } => Some((*killer, assists.clone())),
+                _ => None,
+            });
+            assert_eq!(killed, Some((None, vec![])), "poked first: {poked_first}");
+            for s in 0..5 {
+                assert_eq!(g.champion_state(Seat(s)).log.gold_earned, 0.0);
+                assert_eq!(g.champion_state(Seat(s)).xp, 0.0);
+            }
+        }
+    }
+
     #[test]
     fn unattributed_death_pays_nothing() {
         let mut g = sandbox();

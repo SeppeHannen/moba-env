@@ -645,6 +645,61 @@ mod tests {
         assert_eq!(g.champion_state(Seat(0)).log.damage_to_champions, 100.0);
     }
 
+    /// Damage beyond several shields drains them all and the rest reaches HP, and the
+    /// source's log counts what the shields absorbed as dealt; a hit smaller than a
+    /// shield leaves the rest of it and HP untouched.
+    #[test]
+    fn damage_drains_several_shields_then_hp() {
+        let mut g = sandbox();
+        let (a, v) = (g.champion_id(Seat(0)), g.champion_id(Seat(5)));
+        let full = hp(&g, v);
+        add_status(&mut g, v, StatusKind::Shield(30.0));
+        add_status(&mut g, v, StatusKind::Shield(20.0));
+        assert_eq!(g.apply_damage(v, 80.0, DamageType::True, Some(a)), 30.0);
+        assert_eq!(hp(&g, v), full - 30.0);
+        let shields = |g: &Game| -> Vec<StatusKind> {
+            let u = g.unit(v).unwrap();
+            u.statuses.iter().map(|s| s.kind).collect()
+        };
+        assert!(shields(&g).is_empty());
+        assert_eq!(g.champion_state(Seat(0)).log.damage_to_champions, 80.0);
+        add_status(&mut g, v, StatusKind::Shield(50.0));
+        assert_eq!(g.apply_damage(v, 20.0, DamageType::True, Some(a)), 0.0);
+        assert_eq!(hp(&g, v), full - 30.0);
+        assert_eq!(shields(&g), vec![StatusKind::Shield(30.0)]);
+        assert_eq!(g.champion_state(Seat(0)).log.damage_to_champions, 100.0);
+    }
+
+    /// Damage from an allied champion lands but is not tracked: no assist or kill
+    /// credit, aggro, or damage log entry for either side.
+    #[test]
+    fn ally_damage_is_not_tracked() {
+        let mut g = sandbox();
+        let (ally, v) = (g.champion_id(Seat(1)), g.champion_id(Seat(0)));
+        let full = hp(&g, v);
+        g.advance(3);
+        assert_eq!(
+            g.apply_damage(v, 100.0, DamageType::True, Some(ally)),
+            100.0
+        );
+        assert_eq!(hp(&g, v), full - 100.0);
+        let victim = g.champion_state(Seat(0));
+        assert_eq!(victim.last_damaged_by, [None; 10]);
+        assert!(victim.damage_log.is_empty());
+        let hitter = g.champion_state(Seat(1));
+        assert_eq!(hitter.last_champion_damage, None);
+        assert_eq!(hitter.log.damage_to_champions, 0.0);
+        // Killed by it, the champion is no one's kill.
+        g.apply_damage(v, 1.0e6, DamageType::True, Some(ally));
+        g.tick();
+        let killed = g.events.iter().find_map(|(_, e)| match e {
+            Event::ChampionKilled { killer, .. } => Some(*killer),
+            _ => None,
+        });
+        assert_eq!(killed, Some(None));
+        assert_eq!(g.champion_state(Seat(1)).log.kills, 0);
+    }
+
     #[test]
     fn melee_attack_lands_after_windup_only() {
         let (mut g, d) = gravel_vs_dummy(1000.0);

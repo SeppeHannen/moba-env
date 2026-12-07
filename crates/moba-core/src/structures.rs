@@ -700,6 +700,45 @@ mod tests {
         )));
     }
 
+    /// A structure that falls emits one `StructureDestroyed` on its death tick, naming
+    /// its team, its kind, and the enemy champion credited (none without one); one that
+    /// cannot be damaged yet emits nothing.
+    #[test]
+    fn structure_destroyed_is_emitted_once_on_the_death_tick() {
+        let mut g = sandbox();
+        let red = g.champion_id(Seat(5));
+        let mid_inner = StructureKind::Tower {
+            lane: Lane::Mid,
+            tier: Inner,
+        };
+        let inner = sid(&g, Team::Blue, mid_inner);
+        g.apply_damage(inner, 1.0e6, DamageType::True, Some(red));
+        let outer = sid(&g, Team::Blue, MID_OUTER);
+        g.apply_damage(outer, 1.0e6, DamageType::True, Some(red));
+        let outer_at = g.tick;
+        g.advance(20);
+        assert!(alive(&g, inner) && !alive(&g, outer));
+        g.apply_damage(inner, 1.0e6, DamageType::True, None);
+        let inner_at = g.tick;
+        g.advance(20);
+        let destroyed: Vec<_> = (g.events.iter())
+            .filter(|(_, e)| matches!(e, Event::StructureDestroyed { .. }))
+            .cloned()
+            .collect();
+        let event = |kind, by| Event::StructureDestroyed {
+            team: Team::Blue,
+            kind,
+            by,
+        };
+        assert_eq!(
+            destroyed,
+            vec![
+                (outer_at, event(MID_OUTER, Some(Seat(5)))),
+                (inner_at, event(mid_inner, None)),
+            ]
+        );
+    }
+
     /// The `by` of the first `StructureDestroyed` after the given sources land lethal
     /// hits on Blue's mid outer tower in one tick, in the given order.
     fn destroyed_by(g: &mut Game, sources: &[UnitId]) -> Option<Seat> {
