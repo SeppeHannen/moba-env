@@ -89,7 +89,7 @@ pub(super) fn remember(bot: &mut ScriptedBot, cx: &Ctx) {
 /// Calls an objective when ready for it, then pushes mid lane with the grouped team,
 /// or clears camps: the targeted camp once it is up, otherwise waiting at it.
 pub(super) fn routine(bot: &mut ScriptedBot, cx: &Ctx, plan: &mut Plan) {
-    call(bot, cx, plan);
+    call_objective(bot, cx, plan);
     if cx.grouped() {
         plan.order = Some(StandingOrder::Push(Lane::Mid));
         return;
@@ -230,7 +230,7 @@ fn clear_casts(bot: &mut ScriptedBot, cx: &Ctx, camp: CampId, plan: &mut Plan) {
 /// Pings an epic objective that is up once the jungler is ready for it, after a short
 /// drawn delay, calling the team there (see `ScriptedBot::objective_order`). A call
 /// whose objective dies before the ping is dropped.
-fn call(bot: &mut ScriptedBot, cx: &Ctx, plan: &mut Plan) {
+fn call_objective(bot: &mut ScriptedBot, cx: &Ctx, plan: &mut Plan) {
     let ScriptedBot {
         jungle, rng, call, ..
     } = bot;
