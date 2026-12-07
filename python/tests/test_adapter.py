@@ -167,6 +167,12 @@ def test_gives_up_after_retries() -> None:
     assert sleeps.delays == [1, 2, 4, 8]
 
 
+@pytest.mark.parametrize(("retries", "attempts"), [(0, "1 attempt"), (1, "2 attempts")])
+def test_giving_up_counts_one_attempt_in_the_singular(retries: int, attempts: str) -> None:
+    c = run(adapter(lambda r: httpx.Response(503), retries=retries))
+    assert c.error == f"gave up after {attempts}; last error: HTTP 503"
+
+
 def test_other_4xx_is_not_retried_and_quotes_capped_body() -> None:
     sleeps = Sleeps()
     c = run(adapter(lambda r: httpx.Response(400, text="x" * 2000), sleeps))

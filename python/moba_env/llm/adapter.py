@@ -208,7 +208,8 @@ class OpenAICompatibleAdapter:
                 break
             delay = retry_after if retry_after is not None else float(2**attempt)
             await self._sleep(max(0.0, min(delay, deadline - time.monotonic())))
-        return _failed(f"gave up after {state.attempts} attempts; last error: {state.last_error}")
+        attempts = f"{state.attempts} attempt{'' if state.attempts == 1 else 's'}"
+        return _failed(f"gave up after {attempts}; last error: {state.last_error}")
 
 
 @dataclass
