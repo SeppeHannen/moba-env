@@ -36,6 +36,8 @@ cache-keys = [
 [tool.ruff]
 target-version = "py311"
 line-length = 100
+# First-party code lives under python/.
+src = ["python"]
 
 [tool.mypy]
 strict = true
