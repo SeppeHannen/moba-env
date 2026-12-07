@@ -241,7 +241,8 @@ fn structure_name(s: &StructureSpec) -> String {
     }
 }
 
-fn camp_name(c: &CampSpec) -> String {
+/// Camp `c`'s name, which is also its landmark's: `"blue haste camp"`.
+pub fn camp_name(c: &CampSpec) -> String {
     let kind = match c.kind {
         CampKind::Haste => "haste",
         CampKind::Fury => "fury",

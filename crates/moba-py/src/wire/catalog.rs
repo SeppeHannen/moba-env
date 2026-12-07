@@ -2,13 +2,14 @@
 //! items) under the names commands use, with each ability's and summoner spell's text
 //! from `kit_text`.
 
-use super::command::camp_name;
 use super::{List, Named, StatModsW, StatsW, Wire, mirror};
 use moba_core::abilities::{MAX_BASIC_RANK, Summoner, ULT_LEVELS};
 use moba_core::champions::{ChampionKind, default_level_order};
 use moba_core::items::SHOP;
 use moba_core::kit_text::{ability_text, summoner_text};
-use moba_core::map::{LANDMARK_ALIASES, Landmark, MAP_SIZE, MAP_VERSION, MapData, Objective};
+use moba_core::map::{
+    LANDMARK_ALIASES, Landmark, MAP_SIZE, MAP_VERSION, MapData, Objective, camp_name,
+};
 use moba_core::{Game, Role, Seat, Slot, TICKS_PER_SEC, Team, Vec2};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -138,7 +139,7 @@ pub(crate) fn catalog(game: &Game) -> Catalog {
         landmark_aliases: LANDMARK_ALIASES.into_iter().collect(),
         camps: (map.camps.iter())
             .map(|c| CampEntry {
-                name: camp_name(map, c.id).to_owned(),
+                name: camp_name(c),
                 kind: c.kind.name(),
                 side: c.side.name(),
                 pos: c.pos.wire(map),

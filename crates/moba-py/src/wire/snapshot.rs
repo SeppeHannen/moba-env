@@ -7,7 +7,7 @@ use moba_core::events::Event;
 use moba_core::map::{MapData, Objective};
 use moba_core::observe::ObjectiveView;
 use moba_core::unit::{ChampionLog, Unit, UnitKind};
-use moba_core::{Game, Seat, TICKS_PER_SEC, Team, TeamStats, Tick, jungle};
+use moba_core::{Game, Seat, Team, TeamStats, Tick};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -71,7 +71,7 @@ pub(crate) fn snapshot(game: &Game) -> Snapshot {
         units: game.units.iter().map(|u| unit(u, map)).collect(),
         teams: team_stats(game),
         objectives: [Objective::Ember, Objective::Titan]
-            .map(|o| objective(game, o).wire(map))
+            .map(|o| game.objective_view(o).wire(map))
             .into(),
     }
 }
@@ -113,17 +113,6 @@ fn unit(u: &Unit, map: &MapData) -> UnitSnapshot {
 /// `12.300000190734863`).
 fn tenth(x: f32) -> f64 {
     (f64::from(x) * 10.0).round() / 10.0
-}
-
-/// Objective `o` as `Game::observe` shows it: whether it is up, and while it is down
-/// the seconds until it spawns, when it will.
-fn objective(game: &Game, o: Objective) -> ObjectiveView {
-    let spawn_at = game.jungle.objective_spawn_at[o as usize];
-    ObjectiveView {
-        objective: o,
-        alive: jungle::objective_unit(game, o).is_some(),
-        respawn_secs: spawn_at.map(|t| t.saturating_sub(game.tick) as f32 / TICKS_PER_SEC as f32),
-    }
 }
 
 /// One team's totals: `TeamStats`, its champions' experience, and its Titan kills.

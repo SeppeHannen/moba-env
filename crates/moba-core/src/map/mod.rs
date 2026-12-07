@@ -4,6 +4,7 @@ mod standard;
 
 pub use grid::{BushId, NavGrid};
 pub use path::find_path;
+pub use standard::camp_name;
 
 use crate::math::Vec2;
 use crate::types::{Lane, Team};

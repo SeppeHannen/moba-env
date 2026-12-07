@@ -227,7 +227,7 @@ impl Game {
                 .filter_map(|u| structure_view(self, u, &ids))
                 .collect(),
             objectives: [Objective::Ember, Objective::Titan]
-                .map(|o| objective_view(self, o))
+                .map(|o| self.objective_view(o))
                 .to_vec(),
             score: score_view(self, team),
             announcements: self
@@ -242,6 +242,17 @@ impl Game {
                 .filter(|p| p.tick >= since && p.seat.team() == team)
                 .copied()
                 .collect(),
+        }
+    }
+
+    /// Epic objective `o` as every seat sees it: whether it is up, and while it is
+    /// down the seconds until it spawns, when it will.
+    pub fn objective_view(&self, o: Objective) -> ObjectiveView {
+        let spawn_at = self.jungle.objective_spawn_at[o as usize];
+        ObjectiveView {
+            objective: o,
+            alive: jungle::objective_unit(self, o).is_some(),
+            respawn_secs: spawn_at.map(|t| secs_left(self.tick, t)),
         }
     }
 }
@@ -381,15 +392,6 @@ fn structure_view(game: &Game, u: &Unit, ids: &TeamIds) -> Option<StructureView>
         // A barracks respawns during tick `respawn_at`, like a champion.
         respawn_secs: s.respawn_at.map(|t| secs_left(game.tick, t + 1)),
     })
-}
-
-fn objective_view(game: &Game, o: Objective) -> ObjectiveView {
-    let spawn_at = game.jungle.objective_spawn_at[o as usize];
-    ObjectiveView {
-        objective: o,
-        alive: jungle::objective_unit(game, o).is_some(),
-        respawn_secs: spawn_at.map(|t| secs_left(game.tick, t)),
-    }
 }
 
 /// Both teams' tallies, and the Titan blessing of `team` only.

@@ -6,7 +6,7 @@
 
 use super::{List, Named, Wire};
 use crate::engine::IntArg;
-use moba_core::map::{CampId, MapData};
+use moba_core::map::{CampId, MapData, camp_name};
 use moba_core::orders::{Action, CastTarget, Command, StandingOrder};
 use moba_core::{Reject, Seat, Slot, Tick, UnitId, Vec2};
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -260,15 +260,10 @@ impl<'py> Fields<'py> {
     fn camp(&mut self, map: &MapData, key: &str) -> PyResult<CampId> {
         let value = self.required(key)?;
         let name = value.cast::<PyString>().ok().map(|s| s.to_string_lossy());
-        let named = |name: &str| {
-            map.camps
-                .iter()
-                .map(|c| c.id)
-                .find(|&id| camp_name(map, id) == name)
-        };
-        let camp = name.and_then(|name| named(&name));
+        let named = |name: &str| map.camps.iter().find(|c| camp_name(c) == name);
+        let camp = name.and_then(|name| named(&name)).map(|c| c.id);
         camp.ok_or_else(|| {
-            let example = quoted(camp_name(map, CampId(0)));
+            let example = quoted(&map.camps.first().map(camp_name).unwrap_or_default());
             self.error(format!(
                 "{key} must be a camp name such as {example}, got {}",
                 given(&value)
@@ -328,15 +323,6 @@ fn type_name(value: &Bound<'_, PyAny>) -> String {
     name.map_or_else(|_| "object".to_owned(), |n| n.to_string())
 }
 
-/// Camp `id`'s name, as commands and the catalog give it: the landmark at the camp's
-/// position (`"blue haste camp"`). The standard map has one at every camp; a camp
-/// without one would be named `""`.
-pub(crate) fn camp_name(map: &MapData, id: CampId) -> &str {
-    let pos = map.camps.get(usize::from(id.0)).map(|c| c.pos);
-    let landmark = map.landmarks.iter().find(|l| Some(l.pos) == pos);
-    landmark.map_or("", |l| &l.name)
-}
-
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum OrderW {
@@ -387,7 +373,9 @@ impl Wire for StandingOrder {
             StandingOrder::Farm(lane) => OrderW::Farm { lane: lane.name() },
             StandingOrder::Push(lane) => OrderW::Push { lane: lane.name() },
             StandingOrder::ClearCamp(camp) => OrderW::ClearCamp {
-                camp: camp_name(map, *camp).to_owned(),
+                camp: (map.camps.get(usize::from(camp.0)))
+                    .map(camp_name)
+                    .unwrap_or_default(),
             },
             StandingOrder::TakeObjective(objective) => OrderW::TakeObjective {
                 objective: objective.name(),

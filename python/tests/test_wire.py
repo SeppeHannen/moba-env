@@ -787,7 +787,6 @@ def test_snapshot_has_every_unit_rounded() -> None:
     ward = next(u for u in snapshot["units"] if u["kind"] == "ward")
     assert ward["ward"] in ("stealth", "sentry") and ward["owner"] in range(10)
     assert [o["objective"] for o in snapshot["objectives"]] == ["ember", "titan"]
-    assert snapshot["objectives"] == played(9000).observe(0)["objectives"]
 
 
 def test_snapshot_teams_are_team_stats(finished: Engine) -> None:
