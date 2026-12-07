@@ -150,7 +150,99 @@ impl MapData {
 
 #[cfg(test)]
 mod tests {
+    use super::grid::cell_center;
     use super::*;
+    use crate::hash::StateHasher;
+    use crate::state_hash::Fingerprint;
+
+    /// `MAP_VERSION` and the hash of the standard map's content at that version.
+    const MAP_PIN: (u32, u64) = (1, 0x327f_f9b5_5a99_067c);
+
+    /// A change to the standard map changes its content hash, which fails here until
+    /// `MAP_VERSION` is bumped and `MAP_PIN` updated with it, so a replay's map version
+    /// always names the map it was played on.
+    #[test]
+    fn map_version_pins_the_map_content() {
+        let hash = content_hash(&MapData::standard());
+        assert_eq!(
+            (MAP_VERSION, hash),
+            MAP_PIN,
+            "the standard map's content hashes to {hash:#018x}: if the map changed, bump \
+             MAP_VERSION and set MAP_PIN to (MAP_VERSION, {hash:#018x})"
+        );
+    }
+
+    /// The state hash's hasher over the map's constants, every field of `map` (the grid
+    /// cell by cell, its wall and then its bush), and the landmark aliases. `map` is
+    /// unpacked field by field, so a field added later fails to compile here until it
+    /// is hashed.
+    fn content_hash(map: &MapData) -> u64 {
+        let MapData {
+            grid,
+            walls,
+            bushes,
+            lanes,
+            fountains,
+            fountain_radius,
+            structures,
+            camps,
+            pits,
+            landmarks,
+        } = map;
+        let h = &mut StateHasher::new();
+        MAP_SIZE.fingerprint(h);
+        CELL.fingerprint(h);
+        GRID_W.fingerprint(h);
+        for iy in 0..GRID_W {
+            for ix in 0..GRID_W {
+                h.bool(grid.cell_open(ix, iy));
+                grid.bush_at(cell_center(ix, iy)).fingerprint(h);
+            }
+        }
+        walls.fingerprint(h);
+        bushes.len().fingerprint(h);
+        for BushSpec { id, polygon } in bushes {
+            id.fingerprint(h);
+            polygon.fingerprint(h);
+        }
+        lanes.fingerprint(h);
+        fountains.fingerprint(h);
+        fountain_radius.fingerprint(h);
+        structures.len().fingerprint(h);
+        for StructureSpec { team, kind, pos } in structures {
+            team.fingerprint(h);
+            kind.fingerprint(h);
+            pos.fingerprint(h);
+        }
+        camps.len().fingerprint(h);
+        for CampSpec {
+            id,
+            side,
+            kind,
+            pos,
+            monster_offsets,
+        } in camps
+        {
+            id.fingerprint(h);
+            side.fingerprint(h);
+            h.u32(*kind as u32);
+            pos.fingerprint(h);
+            monster_offsets.fingerprint(h);
+        }
+        pits.fingerprint(h);
+        landmarks.len().fingerprint(h);
+        for Landmark { name, pos } in landmarks {
+            name.as_str().fingerprint(h);
+            pos.fingerprint(h);
+        }
+        LANDMARK_ALIASES.len().fingerprint(h);
+        for (alias, landmark) in LANDMARK_ALIASES {
+            alias.fingerprint(h);
+            landmark.fingerprint(h);
+        }
+        h.finish()
+    }
+
     #[test]
     fn mirror_is_involution() {
         let p = Vec2::new(1234.0, 567.0);
