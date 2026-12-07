@@ -12,7 +12,9 @@ issuing them in that order before playing the tick gives it the same commands.
 
 The checks: each command must log again exactly as recorded, its result included; at
 each snapshot the engine's own snapshot, state hash and all, and the events since the
-last one must be those recorded; and the end's outcome must be the engine's. The
+last one must be those recorded; and at the end the outcome and each seat's stats
+must be the engine's. The stats count the commands issued and rejected for each seat,
+so they also catch a rejected command added or dropped, which changes no state. The
 snapshots must come at tick 0, every 10 ticks, and at the game's end, and each tick's
 commands after the snapshot before them. Verification stops at the first difference,
 since everything after it differs too. A replay whose match was aborted verifies up to
@@ -132,7 +134,7 @@ class _Replay:
         elif kind == "snapshot":
             self._snapshot(self.engine, {k: v for k, v in line.items() if k != "type"})
         elif kind == "end":
-            self._end(self.engine, line["outcome"])
+            self._end(self.engine, line["outcome"], line["seat_stats"])
         elif kind == "aborted":
             self.ending = "aborted"
         else:
@@ -200,11 +202,12 @@ class _Replay:
         self.last = tick
         self.snapshots += 1
 
-    def _end(self, engine: Engine, outcome: dict[str, Any]) -> None:
+    def _end(self, engine: Engine, outcome: dict[str, Any], stats: list[dict[str, Any]]) -> None:
         if engine.outcome is None:
             raise _Mismatch(f"an end line at tick {engine.tick}, where the game has not ended")
         if engine.outcome != outcome:
             raise _Mismatch(f"the outcome is {_json(engine.outcome)}, recorded as {_json(outcome)}")
+        _check_stats(engine, stats, "the end")
         self.ending = "end"
 
     @staticmethod
@@ -214,6 +217,15 @@ class _Replay:
         engine.advance(tick - engine.tick)
         if engine.tick != tick:
             raise _Mismatch(f"the game ends at tick {engine.tick}, before {what}")
+
+
+def _check_stats(engine: Engine, stats: list[dict[str, Any]], where: str) -> None:
+    """Checks each seat's recorded `stats` against the engine's."""
+    for seat, (mine, recorded) in enumerate(itertools.zip_longest(engine.seat_stats(), stats)):
+        if mine != recorded:
+            raise _Mismatch(
+                f"{where}: seat {seat}'s stats replay as {_json(mine)}, recorded as {_json(recorded)}"
+            )
 
 
 def _json(value: Any) -> str:

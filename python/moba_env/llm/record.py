@@ -8,7 +8,8 @@
   `entries` issued on it, in issue order), `event` (`tick`, `event`), and `snapshot`
   (`Engine.snapshot()`, at tick 0, every 10 ticks, and at the game's end); and last
   `end` (`outcome`) or, when the match did not finish, `aborted` (`reason` and the
-  `tick`). `moba_env.replay.verify_replay` plays it again.
+  `tick`), each with `seat_stats` (`Engine.seat_stats()`, which count the commands
+  issued and rejected). `moba_env.replay.verify_replay` plays it again.
 - `transcripts/seat-<n>.system.txt`, the system prompt of each seat a model plays,
   and `transcripts/seat-<n>.jsonl`, one line per call of it: `tick`, `game_secs`,
   `user_message`, the reply's `text` and `reasoning`, `usage` (`prompt_tokens`,
@@ -121,16 +122,21 @@ class FileRecorder:
         # `result.json` first: should the end line fail, `abort` rewrites it, so the
         # result and the replay never disagree on how the match ended.
         self._write_result(result)
-        assert self._engine is not None
-        self._write({"type": "end", "outcome": self._engine.outcome})
+        engine = self._engine
+        assert engine is not None
+        self._write({"type": "end", "outcome": engine.outcome, "seat_stats": engine.seat_stats()})
         self._close()
 
     def abort(self, reason: str, result: dict[str, Any]) -> None:
         try:
             self._write_result(result)
             # `start` may have failed before the replay was opened.
-            if self._replay is not None and self._engine is not None:
-                self._write({"type": "aborted", "reason": reason, "tick": self._engine.tick})
+            engine = self._engine
+            if self._replay is not None and engine is not None:
+                stats = engine.seat_stats()
+                self._write(
+                    {"type": "aborted", "reason": reason, "tick": engine.tick, "seat_stats": stats}
+                )
         finally:
             self._close()
 

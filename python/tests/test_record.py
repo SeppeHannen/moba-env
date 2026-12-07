@@ -134,7 +134,7 @@ def test_result_json_has_spec_fields(tmp_path: Path) -> None:
 
 
 def test_replay_has_header_snapshots_commands_events_and_end(tmp_path: Path) -> None:
-    record(mixed(), tmp_path)
+    result = record(mixed(), tmp_path)
     replay = lines(tmp_path / "replay.jsonl")
     catalog = Engine(1).catalog()
     assert replay[0] == {
@@ -180,6 +180,11 @@ def test_replay_has_header_snapshots_commands_events_and_end(tmp_path: Path) -> 
     assert events[-1]["event"]["type"] == "game_over"
     assert (replay[-1]["type"], replay[-1]["outcome"]["reason"]) == ("end", "time_cap")
     assert replay[-1]["outcome"] == events[-1]["event"]["outcome"]
+    # The end carries each seat's stats, so the commands' count and rejects are checked.
+    assert set(replay[-1]) == {"type", "outcome", "seat_stats"}
+    assert [(s["issued"], s["rejected"]) for s in replay[-1]["seat_stats"]] == [
+        (s["issued"], s["rejected"]) for s in result["seats"]
+    ]
 
 
 def test_transcripts_have_every_call(tmp_path: Path) -> None:
@@ -268,7 +273,15 @@ def test_aborted_match_leaves_valid_files(tmp_path: Path) -> None:
     for n in range(10):
         assert len(lines(tmp_path / "transcripts" / f"seat-{n}.jsonl")) == 2
     replay = lines(tmp_path / "replay.jsonl")
-    assert replay[-1] == {"type": "aborted", "reason": "RuntimeError: boom", "tick": 160}
+    aborted = replay[-1]
+    assert (aborted["type"], aborted["reason"], aborted["tick"]) == (
+        "aborted",
+        "RuntimeError: boom",
+        160,
+    )
+    assert [(s["issued"], s["rejected"]) for s in aborted["seat_stats"]] == [
+        (s["issued"], s["rejected"]) for s in result["seats"]
+    ]
     assert [line["tick"] for line in replay if line["type"] == "snapshot"] == list(
         range(0, 161, 10)
     )
@@ -396,6 +409,24 @@ def first_entry(line: dict[str, Any]) -> dict[str, Any]:
     return line["entries"][0]
 
 
+# A command seat 0 has rejected at tick 0, as the command log gives it.
+NOT_OWNED = {
+    "tick": 0,
+    "seat": 0,
+    "source": "agent",
+    "command": {"type": "use_potion"},
+    "result": "not_owned",
+}
+
+
+def drop_a_rejected_command(replay: list[Any]) -> list[Any]:
+    """The replay without the first command it records as rejected."""
+    entries = (line["entries"] for line in replay if line["type"] == "commands")
+    issued = next(e for e in entries if any(entry["result"] is not None for entry in e))
+    issued.remove(next(entry for entry in issued if entry["result"] is not None))
+    return replay
+
+
 DAMAGES: dict[str, tuple[Any, str]] = {
     "result changed": (
         changed("commands", 0, lambda line: first_entry(line).update(result="not_enough_gold")),
@@ -429,6 +460,16 @@ DAMAGES: dict[str, tuple[Any, str]] = {
     "event changed": (
         changed("event", None, lambda line: line["event"].update(type="titan")),
         "tick 160: event 0 replays as",
+    ),
+    # A rejected command changes no state, so only the seats' stats at the end show it.
+    "rejected command added": (
+        changed("commands", 0, lambda line: line["entries"].append(NOT_OWNED)),
+        "the end: seat 0's stats replay as",
+    ),
+    "rejected command dropped": (drop_a_rejected_command, "the end: seat"),
+    "seat stats changed": (
+        changed("end", None, lambda line: line["seat_stats"][9].update(issued=0)),
+        "the end: seat 9's stats replay as",
     ),
     "outcome changed": (
         changed("end", None, lambda line: line["outcome"].update(winner="blue")),
