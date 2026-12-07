@@ -165,17 +165,11 @@ mod tests {
     const RED_VESPER: Seat = Seat(7);
 
     fn cast_as(g: &mut Game, seat: Seat, slot: Slot, at: Vec2) -> Result<(), Reject> {
-        let target = CastTarget::Point(at);
-        g.issue(seat, Command::Act(Action::Cast { slot, target }))
+        issue_cast(g, seat, slot, CastTarget::Point(at))
     }
 
     fn cast(g: &mut Game, slot: Slot, at: Vec2) -> Result<(), Reject> {
         cast_as(g, VESPER, slot, at)
-    }
-
-    fn learn_all(g: &mut Game, seat: Seat) {
-        let id = g.champion_id(seat);
-        g.unit_mut(id).unwrap().champion_mut().unwrap().ranks = [1; 4];
     }
 
     /// Vesper at rank 1 everywhere, standing at `open_point(0)`; ground east of it is

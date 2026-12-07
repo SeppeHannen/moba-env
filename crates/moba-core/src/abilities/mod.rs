@@ -1,20 +1,22 @@
 //! Ability definitions, cast validation, and level-up rules.
 
-use crate::balance::SummonerBalance;
+mod summoners;
+
+pub(crate) use summoners::{PendingSummoner, Summoner, cast_summoner, plan_summoner};
+pub use summoners::{heal_amount, smite_damage};
+
 use crate::champions::gravel::{Charge, Landslide, ShatterStrike, StoneSkin};
 use crate::champions::mender::{Bind, Bulwark, Mend, Sanctuary};
 use crate::champions::quill::{Focus, Longshot, Tumble, Volley};
 use crate::champions::thorn::{Bramble, Hamstring, Hunt, Lunge};
 use crate::champions::vesper::{ArcBolt, GravityWell, Starfall};
-use crate::combat::{Hit, OnHit};
-use crate::effects::Effect;
 use crate::game::Game;
 use crate::map::MAP_SIZE;
 use crate::math::Vec2;
 use crate::orders::{CastTarget, Reject};
-use crate::stats::{DamageType, hasted_cooldown};
-use crate::types::{Role, Seat, Slot, Tick, UnitId, secs};
-use crate::unit::{StatusKind, Unit, UnitKind};
+use crate::stats::hasted_cooldown;
+use crate::types::{Seat, Slot, Tick, UnitId, secs};
+use crate::unit::{StatusKind, Unit};
 use crate::vision;
 use std::sync::Arc;
 
@@ -153,183 +155,6 @@ impl PendingCast {
     pub fn rank_index(&self) -> usize {
         usize::from(self.rank.saturating_sub(1))
     }
-}
-
-/// A summoner spell (spec section 6.7): Flash for every seat, Smite for the jungle
-/// seat, Heal for the others.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Summoner {
-    Flash,
-    Smite,
-    Heal,
-}
-
-/// A validated, paid-for summoner spell waiting to resolve with the next tick's casts.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PendingSummoner {
-    pub caster: UnitId,
-    pub spell: Summoner,
-    /// A point already pulled into range and into the map for Flash, the unit for
-    /// Smite, nothing for Heal.
-    pub target: CastTarget,
-}
-
-/// Smite's true damage at `level`.
-pub fn smite_damage(b: &SummonerBalance, level: u8) -> f32 {
-    b.smite_damage + b.smite_damage_per_level * f32::from(level.saturating_sub(1))
-}
-
-/// HP Heal restores to each champion it heals at `level`.
-pub fn heal_amount(b: &SummonerBalance, level: u8) -> f32 {
-    b.heal_amount + b.heal_per_level * f32::from(level.saturating_sub(1))
-}
-
-/// Validates a summoner spell for `seat` and pays for it: its cooldown starts now
-/// (ability haste does not shorten it). It resolves with the next tick's casts (see
-/// `champions::resolve_casts`). Checks in order: `NotAvailable` (Smite outside the
-/// jungle seat, Heal in it); `Dead`; `Disabled` (stunned or dashing, or for Flash
-/// rooted); `OnCooldown`; `Disabled` again for a Flash when the caster already has a
-/// move pending this tick; then the target: a finite point for Flash (else
-/// `InvalidPoint`), pulled to within range and into the map; for Smite a unit in
-/// sight (else `NotVisible`, whether it is hidden, dead, removed or never existed)
-/// that is a living enemy or neutral minion or monster (else `InvalidTarget`) within
-/// range (else `OutOfRange`); nothing for Heal. A rejected spell costs nothing.
-pub(crate) fn cast_summoner(
-    game: &mut Game,
-    seat: Seat,
-    spell: Summoner,
-    target: CastTarget,
-) -> Result<(), Reject> {
-    let balance = Arc::clone(&game.config.balance);
-    let b = &balance.summoners;
-    let jungle = seat.role() == Role::Jungle;
-    let available = match spell {
-        Summoner::Flash => true,
-        Summoner::Smite => jungle,
-        Summoner::Heal => !jungle,
-    };
-    if !available {
-        return Err(Reject::NotAvailable);
-    }
-    let me = game.champion(seat);
-    let c = me.champion().expect("champion units hold champion state");
-    let moves = spell == Summoner::Flash;
-    if !me.can_act() {
-        return Err(Reject::Dead);
-    }
-    if stunned_during(me, game.tick) || me.dash.is_some() || (moves && rooted_during(me, game.tick))
-    {
-        return Err(Reject::Disabled);
-    }
-    let ready_at = match spell {
-        Summoner::Flash => c.flash_ready_at,
-        Summoner::Smite | Summoner::Heal => c.spell_ready_at,
-    };
-    if game.tick < ready_at {
-        return Err(Reject::OnCooldown);
-    }
-    if moves && move_pending(game, me) {
-        return Err(Reject::Disabled);
-    }
-    let target = match (spell, target) {
-        (Summoner::Flash, CastTarget::Point(p)) => {
-            if !(p.x.is_finite() && p.y.is_finite()) {
-                return Err(Reject::InvalidPoint);
-            }
-            CastTarget::Point(pull_in(me.pos, p, b.flash_range))
-        }
-        (Summoner::Smite, CastTarget::Unit(id)) => {
-            unit_in_range(game, me, b.smite_range, id, |t| {
-                t.team != me.team && matches!(t.kind, UnitKind::Minion(_) | UnitKind::Monster(_))
-            })?
-        }
-        (Summoner::Heal, CastTarget::None) => CastTarget::None,
-        _ => return Err(Reject::InvalidTarget),
-    };
-    let cooldown = match spell {
-        Summoner::Flash => b.flash_cooldown_secs,
-        Summoner::Smite => b.smite_cooldown_secs,
-        Summoner::Heal => b.heal_cooldown_secs,
-    };
-    let (caster, now) = (me.id, game.tick);
-    let c = game
-        .unit_mut(caster)
-        .and_then(Unit::champion_mut)
-        .expect("champion state");
-    let ready_at = now + secs(cooldown);
-    match spell {
-        Summoner::Flash => c.flash_ready_at = ready_at,
-        Summoner::Smite | Summoner::Heal => c.spell_ready_at = ready_at,
-    }
-    game.summoners.push(PendingSummoner {
-        caster,
-        spell,
-        target,
-    });
-    Ok(())
-}
-
-/// Works out the effects of a resolving summoner spell, reading the game and
-/// changing nothing. Flash teleports (see `effects::teleport`); Smite hits its
-/// target in this tick's combat phase; Heal heals the caster and the allied
-/// champion within range with the lowest HP fraction, an exact tie going to
-/// `ties::pick`.
-pub(crate) fn plan_summoner(game: &Game, s: &PendingSummoner, out: &mut Vec<Effect>) {
-    let b = &game.balance().summoners;
-    let Some(me) = game.unit(s.caster) else {
-        return;
-    };
-    let level = me.champion().map_or(1, |c| c.level);
-    match (s.spell, s.target) {
-        (Summoner::Flash, CastTarget::Point(to)) => out.push(Effect::Teleport { unit: me.id, to }),
-        (Summoner::Smite, CastTarget::Unit(target)) => out.push(Effect::Hit(Hit {
-            source: me.id,
-            target,
-            damage: smite_damage(b, level),
-            dtype: DamageType::True,
-            on_hit: OnHit::None,
-        })),
-        (Summoner::Heal, _) => {
-            let amount = heal_amount(b, level);
-            out.push(Effect::Heal {
-                target: me.id,
-                amount,
-            });
-            let among = lowest_allies(game, me, b.heal_range);
-            if !among.is_empty() {
-                out.push(Effect::HealOneOf {
-                    healer: me.id,
-                    among,
-                    amount,
-                });
-            }
-        }
-        _ => {}
-    }
-}
-
-/// The allied champions other than `me` within `range` (edge to edge) with the
-/// lowest HP fraction: one, or several on an exact tie.
-fn lowest_allies(game: &Game, me: &Unit, range: f32) -> Vec<UnitId> {
-    let mut lowest = Vec::new();
-    let mut lowest_frac = f32::INFINITY;
-    let allies = game.units.iter().filter(|u| {
-        u.id != me.id
-            && u.team == me.team
-            && u.champion().is_some()
-            && u.can_act()
-            && me.in_range(u, range)
-    });
-    for u in allies {
-        let frac = u.hp / u.stats.max_hp;
-        if frac < lowest_frac {
-            lowest_frac = frac;
-            lowest = vec![u.id];
-        } else if frac == lowest_frac {
-            lowest.push(u.id);
-        }
-    }
-    lowest
 }
 
 /// `p` pulled back to within `range` of `from` along the same direction, then into
@@ -533,7 +358,6 @@ mod tests {
     use super::*;
     use crate::balance::Balance;
     use crate::champions::ChampionKind;
-    use crate::economy::{grant_xp, xp_to_next};
     use crate::effects::{Dash, DashDest, apply_status, start_dash};
     use crate::game::GameConfig;
     use crate::orders::{Action, Command, WardKind};
@@ -545,30 +369,12 @@ mod tests {
 
     const VESPER: Seat = Seat(2);
 
-    fn cast_as(g: &mut Game, seat: Seat, slot: Slot, target: CastTarget) -> Result<(), Reject> {
-        g.issue(seat, Command::Act(Action::Cast { slot, target }))
-    }
-
     fn cast(g: &mut Game, slot: Slot, target: CastTarget) -> Result<(), Reject> {
-        cast_as(g, VESPER, slot, target)
+        issue_cast(g, VESPER, slot, target)
     }
 
     fn level_up(g: &mut Game, slot: Slot) -> Result<(), Reject> {
         g.issue(VESPER, Command::Act(Action::LevelUp(slot)))
-    }
-
-    /// Raises `seat`'s champion to `level`, with a skill point for each level gained.
-    fn reach_level(g: &mut Game, seat: Seat, level: u8) {
-        let b = g.balance().economy.clone();
-        let c = g.champion_state(seat);
-        let xp: f32 = (c.level..level).map(|l| xp_to_next(&b, l)).sum::<f32>() - c.xp;
-        grant_xp(g, seat, xp);
-        assert_eq!(g.champion_state(seat).level, level);
-    }
-
-    fn learn_all(g: &mut Game, seat: Seat) {
-        let id = g.champion_id(seat);
-        g.unit_mut(id).unwrap().champion_mut().unwrap().ranks = [1; 4];
     }
 
     /// Vesper on open ground with every ability at rank 1.

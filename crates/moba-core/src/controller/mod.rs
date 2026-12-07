@@ -546,7 +546,6 @@ mod tests {
     use super::*;
     use crate::abilities::smite_damage;
     use crate::combat::basic_attack_damage;
-    use crate::economy::{grant_xp, xp_to_next};
     use crate::effects::{Dash, DashDest, start_dash};
     use crate::events::Event;
     use crate::game::GameConfig;
@@ -860,15 +859,6 @@ mod tests {
             assert!(g.tick < limit, "timed out");
             g.tick();
         }
-    }
-
-    /// Raises `seat`'s champion to `level`.
-    fn reach_level(g: &mut Game, seat: Seat, level: u8) {
-        let b = g.balance().economy.clone();
-        let c = g.champion_state(seat);
-        let xp: f32 = (c.level..level).map(|l| xp_to_next(&b, l)).sum::<f32>() - c.xp;
-        grant_xp(g, seat, xp);
-        assert_eq!(g.champion_state(seat).level, level);
     }
 
     /// A stretch of Blue's bot lane with a clear line along y = 800 between `lane(0)`

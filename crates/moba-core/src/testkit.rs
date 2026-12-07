@@ -1,5 +1,6 @@
 //! Helpers for unit tests.
 
+use crate::economy::{grant_xp, xp_to_next};
 use crate::game::{Game, GameConfig};
 use crate::map::{CELL, MAP_SIZE, MapData};
 use crate::math::Vec2;
@@ -85,6 +86,15 @@ pub fn spawn_ward(g: &mut Game, seat: Seat, kind: WardKind, pos: Vec2) -> UnitId
 pub fn learn_all(g: &mut Game, seat: Seat) {
     let id = g.champion_id(seat);
     g.unit_mut(id).unwrap().champion_mut().unwrap().ranks = [1; 4];
+}
+
+/// Raises `seat`'s champion to `level`, with a skill point for each level gained.
+pub fn reach_level(g: &mut Game, seat: Seat, level: u8) {
+    let b = g.balance().economy.clone();
+    let c = g.champion_state(seat);
+    let xp: f32 = (c.level..level).map(|l| xp_to_next(&b, l)).sum::<f32>() - c.xp;
+    grant_xp(g, seat, xp);
+    assert_eq!(g.champion_state(seat).level, level);
 }
 
 /// Issues an ability cast for `seat`.
