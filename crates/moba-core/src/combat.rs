@@ -778,6 +778,44 @@ mod tests {
         assert!(t.strongest_slow() == 0.3);
     }
 
+    /// A windup lands on a unit that a burn brought to zero HP earlier in the tick: it
+    /// still uses up its attacker's empowered attack, and it counts as lethal, so its
+    /// attacker and the burn's source compete for the kill.
+    #[test]
+    fn windup_landing_at_zero_hp_still_lands() {
+        let trials = 40;
+        let mut gravel = 0;
+        for seed in 0..trials {
+            let mut g = Game::new(GameConfig::sandbox(seed));
+            let p = open_point(0);
+            place(&mut g, Seat(0), p);
+            let d = spawn_dummy(&mut g, Some(Team::Red), p + east(100.0), 1000.0);
+            attack(&mut g, Seat(0), d);
+            let me = g.champion_id(Seat(0));
+            add_status(&mut g, me, EMPOWERED);
+            g.advance(windup_ticks(&g, ChampionKind::Gravel) - 1);
+            // Seat 1's burn takes the dummy's last HP in the status phase of the tick
+            // the windup lands on.
+            let source = Some(g.champion_id(Seat(1)));
+            let u = g.unit_mut(d).unwrap();
+            u.hp = 1.0;
+            u.statuses.push(Status {
+                kind: StatusKind::Burn { dps: 100.0 },
+                expires_at: secs(60.0),
+                source,
+            });
+            g.tick();
+            assert!(g.champion(Seat(0)).statuses.is_empty(), "used up");
+            let kills = |s| g.champion_state(Seat(s)).log.minion_kills;
+            assert_eq!(kills(0) + kills(1), 1, "seed {seed}");
+            gravel += u32::from(kills(0) == 1);
+        }
+        assert!(
+            (8..=32).contains(&gravel),
+            "Gravel credited {gravel} of {trials}"
+        );
+    }
+
     #[test]
     fn heal_source_heals_per_unit_hit_before_the_damage_lands() {
         let mut g = sandbox();
