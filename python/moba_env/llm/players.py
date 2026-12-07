@@ -1,12 +1,15 @@
 """The adapters that play a match's seats: making them from its config, checking the
-llm seats' endpoints before it starts, calling them all at once, and closing them."""
+llm seats' endpoints before it starts, calling them all at once, making a call again
+when the machine slept during it, and closing them."""
 
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator, Awaitable
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, TypeVar
 
 from moba_env.llm.adapter import (
     Adapter,
@@ -18,11 +21,37 @@ from moba_env.llm.adapter import (
 from moba_env.llm.config import MatchConfig, SeatConfig
 from moba_env.llm.errors import ConfigError, PreflightError
 
-__all__ = ["call_all", "closing", "endpoints", "make_players", "run_preflight"]
+__all__ = [
+    "MAX_SLEEP_REDOS",
+    "SLEEP_GAP_S",
+    "Clocks",
+    "call_all",
+    "call_awake",
+    "closing",
+    "endpoints",
+    "make_players",
+    "run_preflight",
+]
 
 # The preflight request: any answer will do.
 PREFLIGHT_MESSAGES: Messages = [{"role": "user", "content": "Reply with OK."}]
 PREFLIGHT_MAX_TOKENS = 16
+# How far the wall clock may run ahead of the steady one over a call before the machine
+# counts as having slept during it; NTP slews the wall clock by at most 0.5 ms a second.
+SLEEP_GAP_S = 10.0
+# How many times a call is made again for sleeps before its last attempt counts.
+MAX_SLEEP_REDOS = 3
+
+T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class Clocks:
+    """What a call is timed on: `wall` runs on while the machine sleeps, and `steady`
+    stops, as `time.monotonic` does on macOS and Linux."""
+
+    wall: Callable[[], float] = time.time
+    steady: Callable[[], float] = time.monotonic
 
 
 def make_players(
@@ -144,7 +173,27 @@ async def _close(adapters: list[Adapter]) -> list[Exception]:
     return failures
 
 
-async def call_all(calls: list[Awaitable[Completion]]) -> list[Completion]:
+async def call_awake(
+    adapter: Adapter, messages: Messages, clocks: Clocks
+) -> tuple[Completion, int]:
+    """`adapter.complete(messages)`, made again each time the machine slept during it, up
+    to `MAX_SLEEP_REDOS` times: the last attempt's completion, and how many were made
+    again.
+
+    The game waits for the round, so an attempt made again decides on the same state.
+    One the machine slept during is dropped whatever it got, as the sleep can have cost
+    it its connection, retries, or timeout, which its latency and counts would show."""
+    redos = 0
+    while True:
+        wall, steady = clocks.wall(), clocks.steady()
+        completion = await adapter.complete(messages)
+        slept = (clocks.wall() - wall) - (clocks.steady() - steady) > SLEEP_GAP_S
+        if not slept or redos == MAX_SLEEP_REDOS:
+            return completion, redos
+        redos += 1
+
+
+async def call_all(calls: list[Awaitable[T]]) -> list[T]:
     """Runs `calls` at once. When one raises, or this is cancelled, the others are
     cancelled and waited for before the exception goes on."""
     tasks = [asyncio.ensure_future(call) for call in calls]

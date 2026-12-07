@@ -6,6 +6,8 @@ model calls run at once; then, in seat order, each seat's decision is issued, an
 engine plays on to the next round. The recorder gets the commands and events as they
 come and a snapshot at each multiple of 10 ticks and at the game's end. Nothing here
 depends on which model plays a seat, and the order the calls finish in changes nothing.
+A call the machine slept during is made again (`players.call_awake`), so a match
+survives the machine sleeping.
 """
 
 import json
@@ -22,7 +24,14 @@ from moba_env.llm.actions import MAX_CHAT_CHARS, Decision, parse_decision
 from moba_env.llm.adapter import Adapter, Completion
 from moba_env.llm.config import MatchConfig, SeatConfig, decision_ticks
 from moba_env.llm.errors import ConfigError
-from moba_env.llm.players import call_all, closing, make_players, run_preflight
+from moba_env.llm.players import (
+    Clocks,
+    call_all,
+    call_awake,
+    closing,
+    make_players,
+    run_preflight,
+)
 from moba_env.llm.prompt import HistoryEntry, TurnInput, system_prompt, user_message
 from moba_env.llm.render import num
 
@@ -40,9 +49,11 @@ AUTO_LEVEL_SOURCE = "auto_level"
 @dataclass(frozen=True)
 class CallRecord:
     """One model call: the round's tick and game time, the prompts sent, the completion,
-    what was read of it (`None` when the call timed out or failed), and each command
-    issued from it, as `{"command", "result"}` with `None` or the reason it was refused.
-    The skill points spent for the seat afterwards are in the command log only."""
+    what was read of it (`None` when the call timed out or failed), each command issued
+    from it, as `{"command", "result"}` with `None` or the reason it was refused, and how
+    many times the call was made again because the machine slept during it (the
+    completion is the last attempt's). The skill points spent for the seat afterwards are
+    in the command log only."""
 
     tick: int
     game_secs: float
@@ -51,6 +62,7 @@ class CallRecord:
     completion: Completion
     decision: Decision | None
     issued: list[dict[str, Any]]
+    sleep_redos: int
 
 
 class Recorder(Protocol):
@@ -112,6 +124,7 @@ async def run_match(
     recorder: Recorder | None = None,
     adapters: Mapping[int, Adapter] | None = None,
     preflight: bool = True,
+    clocks: Clocks | None = None,
 ) -> dict[str, Any]:
     """Plays the match `config` describes and returns its result.
 
@@ -127,6 +140,9 @@ async def run_match(
     with `preflight` every llm seat without a passed-in adapter must have its API key
     variable set and its endpoint answer one request, else `PreflightError` names the
     seats and the problem.
+
+    A call during which the machine slept, by `clocks` (`time.time` and `time.monotonic`
+    when `None`), is made again, and only its last attempt counts (`call_awake`).
 
     Each decision is issued in seat order: its standing order (none keeps the current
     one), its actions in order, then, with `auto_level`, the skill points left are spent
@@ -163,7 +179,8 @@ async def run_match(
     built: list[Adapter] = []
     async with closing(built):
         players = make_players(config, given, built)
-        return await _Match(config, players, recorder, interval).play()
+        clocks = Clocks() if clocks is None else clocks
+        return await _Match(config, players, recorder, interval, clocks).play()
 
 
 @dataclass
@@ -246,10 +263,12 @@ class _Match:
         players: dict[int, Adapter],
         recorder: Recorder,
         interval: int,
+        clocks: Clocks,
     ) -> None:
         self.config = config
         self.recorder = recorder
         self.interval = interval
+        self.clocks = clocks
         self.engine = Engine(
             config.seed,
             max_game_secs=config.max_game_secs,
@@ -307,20 +326,22 @@ class _Match:
             turns.append((seat, obs, user_message(turn, self.catalog)))
             seat.inbox = []
         self.since = tick
-        completions = await call_all(
+        calls = await call_all(
             [
-                seat.adapter.complete(
-                    [{"role": "system", "content": seat.system}, {"role": "user", "content": user}]
+                call_awake(
+                    seat.adapter,
+                    [{"role": "system", "content": seat.system}, {"role": "user", "content": user}],
+                    self.clocks,
                 )
                 for seat, _, user in turns
             ]
         )
-        for (seat, obs, user), completion in zip(turns, completions, strict=True):
+        for (seat, obs, user), (completion, redos) in zip(turns, calls, strict=True):
             decision, issued, shown, results = self._decide(seat, completion)
             if self.config.auto_level:
                 self._auto_level(seat, obs["me"], issued)
             seat.history.append(HistoryEntry(game_secs=secs, decision=shown, results=results))
-            record = CallRecord(tick, secs, seat.system, user, completion, decision, issued)
+            record = CallRecord(tick, secs, seat.system, user, completion, decision, issued, redos)
             self.recorder.call(seat.seat, record)
 
     def _decide(

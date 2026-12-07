@@ -115,6 +115,7 @@ class FileRecorder:
                 },
                 "latency_s": completion.latency_s,
                 "attempts": completion.attempts,
+                "sleep_redos": record.sleep_redos,
                 "error": completion.error,
                 "timed_out": completion.timed_out,
                 "decision": None if decision is None else dataclasses.asdict(decision),

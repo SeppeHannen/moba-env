@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,6 +19,8 @@ from moba_env.llm.actions import MAX_CHAT_CHARS
 from moba_env.llm.adapter import Completion, Messages, OpenAICompatibleAdapter
 from moba_env.llm.config import MatchConfig, SeatConfig, parse_config
 from moba_env.llm.errors import ConfigError, PreflightError
+from moba_env.llm.players import MAX_SLEEP_REDOS, SLEEP_GAP_S, Clocks
+from moba_env.llm.record import FileRecorder
 from moba_env.llm.runner import CallRecord, run_match
 
 LANES = {"top": "top", "jungle": "mid", "mid": "mid", "bot": "bot", "support": "bot"}
@@ -598,6 +601,122 @@ def test_llm_timeouts_counted_end_to_end(
     assert time.perf_counter() - started < 1.5
     assert [s["timeouts"] for s in result["seats"]] == [2] * 5 + [0] * 5
     assert all(s["latency_s_mean"] == pytest.approx(0.2, abs=0.1) for s in result["seats"][:5])
+
+
+class Clock:
+    """A wall clock and a steady one that run together until `sleep`, which moves the wall
+    clock alone, as a system sleep moves `time.time` and not `time.monotonic`."""
+
+    def __init__(self) -> None:
+        self.slept = 0.0
+
+    def wall(self) -> float:
+        return time.monotonic() + self.slept
+
+    def steady(self) -> float:
+        return time.monotonic()
+
+    def sleep(self, secs: float) -> None:
+        self.slept += secs
+
+    @property
+    def clocks(self) -> Clocks:
+        return Clocks(wall=self.wall, steady=self.steady)
+
+
+class Sleepy(Scripted):
+    """A `Scripted` model that waits 10 ms a call, so the other seats' calls with no delay
+    are done by then, and at the end of each call numbered in `sleeps_on` (from 1) puts
+    the machine to sleep for `secs` on `clock`."""
+
+    def __init__(
+        self, clock: Clock, *replies: str | Completion, sleeps_on: set[int], secs: float = 60
+    ) -> None:
+        super().__init__(*replies, delays=(0.01,))
+        self.clock, self.sleeps_on, self.secs = clock, sleeps_on, secs
+
+    async def complete(self, messages: Messages) -> Completion:
+        completion = await super().complete(messages)
+        if len(self.users) in self.sleeps_on:
+            self.clock.sleep(self.secs)
+        return completion
+
+
+TIMED_OUT = completion(None, error="timed out after 120 s", timed_out=True, latency_s=120.0)
+
+
+def test_a_call_the_machine_slept_during_is_made_again() -> None:
+    """Seat 3's first call, the last of its round in flight, times out across a 60 s
+    sleep: it is made again with the same messages, only the second attempt counts, and
+    the match is the one played awake."""
+    clock = Clock()
+    models = scripted(s3=Sleepy(clock, TIMED_OUT, push("bot"), sleeps_on={1}))
+    result, rec = play(stubs(), adapters=models, clocks=clock.clocks)
+    awake, _ = play(stubs(), adapters=scripted(s3=Scripted(push("bot"))))
+    assert result == awake
+    seat = result["seats"][3]
+    assert (seat["decisions"], seat["timeouts"], seat["adapter_errors"]) == (15, 0, 0)
+    assert (seat["invalid_decisions"], seat["latency_s_mean"]) == (0, 0.0)
+    assert len(models[3].users) == 16 and models[3].users[0] == models[3].users[1]
+    records = [record for n, record in rec.calls if n == 3]
+    assert [record.sleep_redos for record in records] == [1] + [0] * 14
+    assert records[0].completion.text == push("bot")
+    # The other seats are untouched.
+    assert all(len(models[n].users) == 15 for n in range(10) if n != 3)
+    assert all(record.sleep_redos == 0 for n, record in rec.calls if n != 3)
+
+
+def test_every_call_in_flight_across_a_sleep_is_made_again() -> None:
+    clock = Clock()
+    models = {n: Scripted(delays=(0.05,)) for n in range(10)}
+    models[3] = Sleepy(clock, sleeps_on={1})
+    _, rec = play(stubs(max_game_secs=4), adapters=models, clocks=clock.clocks)
+    assert [record.sleep_redos for _, record in rec.calls] == [1] * 10
+    assert [len(model.users) for model in models.values()] == [2] * 10
+
+
+def test_a_reply_that_came_across_a_sleep_is_asked_for_again() -> None:
+    """The game waits for the round, so a reply that came across a sleep would decide on
+    the same state; it is still asked for again, as its call was not timed awake."""
+    clock = Clock()
+    models = scripted(s3=Sleepy(clock, push("top"), push("bot"), sleeps_on={1}))
+    _, rec = play(stubs(max_game_secs=4), adapters=models, clocks=clock.clocks)
+    (record,) = [record for n, record in rec.calls if n == 3]
+    assert (record.completion.text, record.sleep_redos) == (push("bot"), 1)
+    assert rec.game.observe(3)["me"]["order"] == {"type": "push", "lane": "bot"}
+
+
+def test_a_call_is_made_again_at_most_max_sleep_redos_times() -> None:
+    clock = Clock()
+    models = scripted(s3=Sleepy(clock, TIMED_OUT, sleeps_on=set(range(1, 10))))
+    result, rec = play(stubs(max_game_secs=4), adapters=models, clocks=clock.clocks)
+    assert len(models[3].users) == 1 + MAX_SLEEP_REDOS
+    (record,) = [record for n, record in rec.calls if n == 3]
+    assert record.sleep_redos == MAX_SLEEP_REDOS
+    assert result["seats"][3]["timeouts"] == 1
+
+
+def test_a_wall_clock_step_under_the_sleep_gap_is_not_a_sleep() -> None:
+    """An NTP step or slew moves the wall clock by far less than `SLEEP_GAP_S`."""
+    clock = Clock()
+    models = scripted(s3=Sleepy(clock, TIMED_OUT, sleeps_on={1}, secs=SLEEP_GAP_S - 1))
+    result, rec = play(stubs(max_game_secs=4), adapters=models, clocks=clock.clocks)
+    assert len(models[3].users) == 1
+    assert result["seats"][3]["timeouts"] == 1
+    assert all(record.sleep_redos == 0 for _, record in rec.calls)
+
+
+def test_the_transcript_counts_a_call_made_again(tmp_path: Path) -> None:
+    clock = Clock()
+    models = scripted(s3=Sleepy(clock, TIMED_OUT, push("bot"), sleeps_on={1}))
+    recorder = FileRecorder(tmp_path / "out")
+    asyncio.run(
+        run_match(stubs(max_game_secs=8), recorder=recorder, adapters=models, clocks=clock.clocks)
+    )
+    for n in range(10):
+        calls = (tmp_path / "out" / "transcripts" / f"seat-{n}.jsonl").read_text().splitlines()
+        redos = [json.loads(call)["sleep_redos"] for call in calls]
+        assert redos == ([1, 0] if n == 3 else [0, 0])
 
 
 def test_adapters_called_concurrently() -> None:
