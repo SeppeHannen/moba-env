@@ -484,3 +484,99 @@ def test_rejects_are_snake_case() -> None:
     assert engine.issue(0, {"type": "buy", "item": "warcleaver"}) == "not_enough_gold"
     assert engine.issue(0, {"type": "level_up", "ability": "R"}) == "cannot_level_yet"
     assert engine.issue(0, {"type": "smite", "target": 1}) == "not_available"
+
+
+LOG_KEYS = {"tick", "seat", "source", "command", "result"}
+
+
+def test_events_since_index() -> None:
+    engine = played(20 * 60 * 20)
+    events = engine.events()
+    assert len(events) > 5
+    assert all(set(e) == {"tick", "event"} for e in events)
+    assert [e["tick"] for e in events] == sorted(e["tick"] for e in events)
+    for index in (0, 3, len(events) - 1, len(events), len(events) + 10, 2**64 - 1):
+        assert engine.events(index) == events[index:]
+    # Every event is an announcement, which both teams see.
+    assert engine.observe(0)["announcements"] == events == engine.observe(9)["announcements"]
+
+
+@pytest.mark.parametrize("index", [-1, 2**64])
+def test_events_out_of_range_index_raises(index: int) -> None:
+    with pytest.raises(ValueError, match="since_index"):
+        Engine(1).events(index)
+
+
+def test_command_log_includes_bots() -> None:
+    engine = Engine(1, bot_seats=[5, 6])
+    assert engine.issue(0, {"type": "push", "lane": "top"}) is None
+    assert engine.issue(1, {"type": "level_up", "ability": "Q"}, source="auto_level") is None
+    assert engine.advance(30) == 30
+    log = engine.drain_command_log()
+    assert all(set(entry) == LOG_KEYS for entry in log)
+    assert log[:2] == [
+        {
+            "tick": 0,
+            "seat": 0,
+            "source": "agent",
+            "command": {"type": "push", "lane": "top"},
+            "result": None,
+        },
+        {
+            "tick": 0,
+            "seat": 1,
+            "source": "auto_level",
+            "command": {"type": "level_up", "ability": "Q"},
+            "result": None,
+        },
+    ]
+    bots = log[2:]
+    assert {entry["seat"] for entry in bots} == {5, 6}
+    assert all(entry["source"] == "bot" for entry in bots)
+    assert all(entry["result"] is None or entry["result"] in REJECTS for entry in bots)
+    assert [entry["tick"] for entry in bots] == sorted(entry["tick"] for entry in bots)
+    assert engine.drain_command_log() == []
+
+
+def test_command_log_records_rejects_and_the_canonical_command() -> None:
+    engine = Engine(1)
+    assert engine.issue(0, {"type": "buy", "item": "warcleaver"}) == "not_enough_gold"
+    assert engine.issue(0, {"type": "attack_move", "point": (2000, 1500.25)}) is None
+    assert engine.issue(0, {"type": "attack_unit", "target": 5}) == "not_visible"
+    assert engine.issue(0, {"type": "cast", "ability": "Q"}) == "not_learned"
+    with pytest.raises(ValueError):
+        engine.issue(0, {"type": "buy", "item": "sword"})
+    log = engine.drain_command_log()
+    assert [(e["command"], e["result"]) for e in log] == [
+        ({"type": "buy", "item": "warcleaver"}, "not_enough_gold"),
+        ({"type": "attack_move", "point": [2000.0, 1500.25]}, None),
+        ({"type": "attack_unit", "target": 5, "cast": []}, "not_visible"),
+        ({"type": "cast", "ability": "Q"}, "not_learned"),
+    ]
+
+
+def test_source_must_be_a_string() -> None:
+    with pytest.raises(TypeError):
+        Engine(1).issue(0, {"type": "hold"}, source=3)
+
+
+def test_command_log_replays() -> None:
+    """A fresh engine without bots, issuing the log at its ticks, plays the same match."""
+    original = Engine(7, bot_seats=[1, 2, 3, 4, 5, 6, 7, 8, 9])
+    log: list[dict[str, Any]] = []
+    while original.tick < 3000:
+        point = [1000.0 + original.tick / 3, 2000.123 + original.tick / 7]
+        original.issue(0, {"type": "move_to", "point": point})
+        original.issue(0, {"type": "level_up", "ability": "W"}, source="auto_level")
+        original.advance(97)
+        log += original.drain_command_log()
+    assert {e["source"] for e in log} == {"agent", "auto_level", "bot"}
+
+    replay = Engine(7)
+    for tick in range(original.tick):
+        for entry in (e for e in log if e["tick"] == tick):
+            result = replay.issue(entry["seat"], entry["command"], source=entry["source"])
+            assert result == entry["result"], entry
+        replay.advance(1)
+    assert replay.state_hash() == original.state_hash()
+    assert replay.drain_command_log() == log

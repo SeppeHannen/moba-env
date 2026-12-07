@@ -7,9 +7,10 @@
 //! naming the argument, never a panic and never PyO3's `OverflowError`; one that is
 //! not an int raises `TypeError`.
 
+use crate::wire::command::LogEntry;
 use crate::wire::{self, Named, Wire};
 use moba_core::bots::run_bot_match;
-use moba_core::{BotSeats, Game, GameConfig, Seat};
+use moba_core::{BotSeats, Command, Game, GameConfig, Reject, Seat};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyIterator;
@@ -23,6 +24,33 @@ pub struct Engine {
     bots: BotSeats,
     /// The seats `bots` plays, which Python may observe but not command.
     bot_seats: Vec<Seat>,
+    log: CommandLog,
+}
+
+/// Every command issued, Python's and the bots'.
+#[derive(Default)]
+struct CommandLog {
+    /// Those since the last `drain_command_log`, in issue order.
+    entries: Vec<LogEntry>,
+}
+
+impl CommandLog {
+    fn record(
+        &mut self,
+        game: &Game,
+        seat: Seat,
+        source: String,
+        command: Command,
+        result: Result<(), Reject>,
+    ) {
+        self.entries.push(LogEntry {
+            tick: game.tick,
+            seat,
+            source,
+            command,
+            result,
+        });
+    }
 }
 
 #[pymethods]
@@ -57,6 +85,7 @@ impl Engine {
             game,
             bots,
             bot_seats: seats,
+            log: CommandLog::default(),
         })
     }
 
@@ -103,11 +132,16 @@ impl Engine {
     /// was refused, in snake_case (`"not_enough_gold"`). The schema is in `_core.pyi`;
     /// unit ids in it are the seat's team's observed ids. A command that is not a dict
     /// raises `TypeError`, a malformed one `ValueError`, as does a seat a bot plays.
-    #[pyo3(text_signature = "(self, seat, command)")]
+    /// Every command that does not raise enters the command log under `source`.
+    #[pyo3(
+        signature = (seat, command, *, source = String::from("agent")),
+        text_signature = "(self, seat, command, *, source='agent')",
+    )]
     fn issue(
         &mut self,
         seat: IntArg,
         command: &Bound<'_, PyAny>,
+        source: String,
     ) -> PyResult<Option<&'static str>> {
         let seat = Seat(seat.get("seat", 0, 9)?);
         if self.bot_seats.contains(&seat) {
@@ -115,8 +149,31 @@ impl Engine {
             return Err(PyValueError::new_err(message));
         }
         let command = wire::command::parse(&self.game.map, command)?;
-        let result = self.game.issue_observed(seat, command);
+        let result = self.game.issue_observed(seat, command.clone());
+        self.log.record(&self.game, seat, source, command, result);
         Ok(result.err().map(Named::name))
+    }
+
+    /// The events since the match began, from the `since_index`-th on, each
+    /// `{"tick", "event"}`.
+    #[pyo3(
+        signature = (since_index = IntArg::Fits(0)),
+        text_signature = "(self, since_index=0)",
+    )]
+    fn events<'py>(&self, py: Python<'py>, since_index: IntArg) -> PyResult<Bound<'py, PyAny>> {
+        let since = since_index.get("since_index", 0, u64::MAX)?;
+        let events = usize::try_from(since)
+            .ok()
+            .and_then(|i| self.game.events.get(i..));
+        wire::to_python(py, &events.unwrap_or_default().wire(&self.game.map))
+    }
+
+    /// Every command issued since the last drain, Python's and the bots', in issue
+    /// order: `{"tick", "seat", "source", "command", "result"}`.
+    fn drain_command_log<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let entries = wire::to_python(py, &self.log.entries.wire(&self.game.map))?;
+        self.log.entries.clear();
+        Ok(entries)
     }
 
     /// Plays up to `ticks` ticks and returns how many it played, fewer when the game
@@ -125,11 +182,15 @@ impl Engine {
     /// thread that uses it before `advance` returns gets a `RuntimeError`.
     fn advance(&mut self, py: Python<'_>, ticks: IntArg) -> PyResult<u64> {
         let ticks = ticks.get("ticks", 0, u64::MAX)?;
-        let Engine { game, bots, .. } = self;
+        let Engine {
+            game, bots, log, ..
+        } = self;
         Ok(py.detach(|| {
             let mut played = 0;
             while played < ticks && game.outcome.is_none() {
-                bots.decide(game);
+                for (seat, command, result) in bots.decide(game) {
+                    log.record(game, seat, "bot".to_owned(), command, result);
+                }
                 game.tick();
                 played += 1;
             }

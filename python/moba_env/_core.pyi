@@ -72,12 +72,13 @@ class Engine:
         Every seat can be observed, bots' included. `seat` outside 0 to 9 or a negative
         `since` raises `ValueError`.
         """
-    def issue(self, seat: int, command: dict[str, Any]) -> str | None:
+    def issue(self, seat: int, command: dict[str, Any], *, source: str = "agent") -> str | None:
         """Issues `command` for `seat`'s champion.
 
         Returns `None` when it is accepted, else why it was refused, in snake_case
         (`"not_enough_gold"`, `"not_visible"`, ...); a refused command changes nothing.
-        A seat a bot plays cannot be commanded: that raises `ValueError`.
+        Either way it enters the command log under `source`, any string. A seat a bot
+        plays cannot be commanded: that raises `ValueError`.
 
         A command is a dict with a `"type"`; standing orders and actions share one
         namespace. A standing order replaces the previous one and is carried out every
@@ -119,6 +120,24 @@ class Engine:
         range, an unknown name, a non-finite point) raises `ValueError` with a short
         message naming the key, such as `push: lane must be "top", "mid", or "bot",
         got "jungle"`.
+        """
+    def events(self, since_index: int = 0) -> list[dict[str, Any]]:
+        """Every event of the match from the `since_index`-th on, in order.
+
+        Each is `{"tick", "event"}`, the event a dict tagged by `"type"`:
+        `champion_killed` (`victim`, `killer`, `assists`), `structure_destroyed`
+        (`team`, `kind`, `by`), `objective_spawned` (`objective`), `objective_killed`
+        (`objective`, `team`, `by`), `barracks_respawned` (`team`, `lane`), and
+        `game_over` (`outcome`). Seats are ints; `killer` and `by` may be `None`.
+        Pass the length of everything read so far to get only what is new.
+        """
+    def drain_command_log(self) -> list[dict[str, Any]]:
+        """Every command issued since the last drain, in issue order, then forgets them.
+
+        Each is `{"tick", "seat", "source", "command", "result"}`: the tick it was
+        issued on, the seat, `"bot"` for the bots' commands or the `source` given to
+        `issue`, the command in the shape `issue` takes (so a replay can issue it
+        again), and `None` or the reject. A command that raised is not in it.
         """
     def advance(self, ticks: int) -> int:
         """Plays up to `ticks` ticks and returns how many it played.

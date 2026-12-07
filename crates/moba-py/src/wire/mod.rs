@@ -143,10 +143,17 @@ impl<T: Wire> Wire for Option<T> {
     }
 }
 
-impl<T: Wire> Wire for Vec<T> {
+impl<T: Wire> Wire for [T] {
     type Out = Vec<T::Out>;
     fn wire(&self, map: &MapData) -> Vec<T::Out> {
         self.iter().map(|v| v.wire(map)).collect()
+    }
+}
+
+impl<T: Wire> Wire for Vec<T> {
+    type Out = Vec<T::Out>;
+    fn wire(&self, map: &MapData) -> Vec<T::Out> {
+        self.as_slice().wire(map)
     }
 }
 

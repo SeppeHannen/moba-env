@@ -8,11 +8,53 @@ use super::{List, Named, Wire};
 use crate::engine::IntArg;
 use moba_core::map::{CampId, MapData};
 use moba_core::orders::{Action, CastTarget, Command, StandingOrder};
-use moba_core::{Seat, Slot, UnitId, Vec2};
+use moba_core::{Reject, Seat, Slot, Tick, UnitId, Vec2};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 use serde::Serialize;
+
+/// One command issued, as the command log keeps it.
+pub(crate) struct LogEntry {
+    /// The tick it was issued on.
+    pub tick: Tick,
+    pub seat: Seat,
+    /// Who issued it: `"bot"` for the bots, else what `Engine.issue` was told.
+    pub source: String,
+    pub command: Command,
+    pub result: Result<(), Reject>,
+}
+
+/// `{"tick", "seat", "source", "command", "result"}`, the command in the shape
+/// `parse` reads, so that a replay can issue it again as it is.
+#[derive(Serialize)]
+pub(crate) struct LogEntryW {
+    tick: Tick,
+    seat: u8,
+    source: String,
+    command: CommandW,
+    result: Option<&'static str>,
+}
+
+impl Wire for LogEntry {
+    type Out = LogEntryW;
+    fn wire(&self, map: &MapData) -> LogEntryW {
+        let LogEntry {
+            tick,
+            seat,
+            source,
+            command,
+            result,
+        } = self;
+        LogEntryW {
+            tick: *tick,
+            seat: seat.0,
+            source: source.clone(),
+            command: command.wire(map),
+            result: result.err().map(Named::name),
+        }
+    }
+}
 
 /// The command `command` stands for. One that is not a dict raises `TypeError`;
 /// anything wrong inside one (an unknown type, a missing or unknown key, a value of
@@ -352,6 +394,102 @@ impl Wire for StandingOrder {
             },
             StandingOrder::Follow(ally) => OrderW::Follow { ally: ally.0 },
             StandingOrder::Retreat => OrderW::Retreat,
+        }
+    }
+}
+
+/// A command as `parse` reads it: standing orders and actions share one namespace.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum CommandW {
+    Order(OrderW),
+    Act(ActionW),
+}
+
+impl Wire for Command {
+    type Out = CommandW;
+    fn wire(&self, map: &MapData) -> CommandW {
+        match self {
+            Command::Order(order) => CommandW::Order(order.wire(map)),
+            Command::Act(action) => CommandW::Act(action.wire(map)),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum ActionW {
+    Cast {
+        ability: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        unit: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        point: Option<List<f64, 2>>,
+    },
+    Flash {
+        point: List<f64, 2>,
+    },
+    Smite {
+        target: u32,
+    },
+    Heal,
+    Recall,
+    Buy {
+        item: &'static str,
+    },
+    Sell {
+        item: &'static str,
+    },
+    UsePotion,
+    LevelUp {
+        ability: &'static str,
+    },
+    PlaceWard {
+        point: List<f64, 2>,
+        kind: &'static str,
+    },
+    Ping {
+        point: List<f64, 2>,
+        kind: &'static str,
+    },
+}
+
+impl Wire for Action {
+    type Out = ActionW;
+    fn wire(&self, map: &MapData) -> ActionW {
+        match self {
+            Action::Cast { slot, target } => {
+                let (unit, point) = match target {
+                    CastTarget::None => (None, None),
+                    CastTarget::Unit(unit) => (Some(unit.0), None),
+                    CastTarget::Point(point) => (None, Some(point.wire(map))),
+                };
+                ActionW::Cast {
+                    ability: slot.name(),
+                    unit,
+                    point,
+                }
+            }
+            Action::Flash(point) => ActionW::Flash {
+                point: point.wire(map),
+            },
+            Action::Smite(target) => ActionW::Smite { target: target.0 },
+            Action::Heal => ActionW::Heal,
+            Action::Recall => ActionW::Recall,
+            Action::Buy(item) => ActionW::Buy { item: item.name() },
+            Action::Sell(item) => ActionW::Sell { item: item.name() },
+            Action::UsePotion => ActionW::UsePotion,
+            Action::LevelUp(slot) => ActionW::LevelUp {
+                ability: slot.name(),
+            },
+            Action::PlaceWard { pos, kind } => ActionW::PlaceWard {
+                point: pos.wire(map),
+                kind: kind.name(),
+            },
+            Action::Ping { pos, kind } => ActionW::Ping {
+                point: pos.wire(map),
+                kind: kind.name(),
+            },
         }
     }
 }
