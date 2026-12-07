@@ -1,0 +1,148 @@
+"""The adapters that play a match's seats: making them from its config, checking the
+llm seats' endpoints before it starts, calling them all at once, and closing them."""
+
+import asyncio
+import json
+import os
+from collections.abc import AsyncIterator, Awaitable
+from contextlib import asynccontextmanager
+from typing import Any
+
+from moba_env.llm.adapter import (
+    Adapter,
+    Completion,
+    Messages,
+    OpenAICompatibleAdapter,
+    StubAdapter,
+)
+from moba_env.llm.config import MatchConfig, SeatConfig
+from moba_env.llm.errors import ConfigError, PreflightError
+
+__all__ = ["call_all", "closing", "make_players", "run_preflight"]
+
+# The preflight request: any answer will do.
+PREFLIGHT_MESSAGES: Messages = [{"role": "user", "content": "Reply with OK."}]
+PREFLIGHT_MAX_TOKENS = 16
+
+
+def make_players(
+    config: MatchConfig, given: dict[int, Adapter], built: list[Adapter]
+) -> dict[int, Adapter]:
+    """The adapter of each seat a model plays: the one given, else one made from the
+    seat's config and added to `built`."""
+    players: dict[int, Adapter] = {}
+    shared: dict[str, Adapter] = {}
+    for n, seat in enumerate(config.seats):
+        if seat.kind == "bot":
+            continue
+        if n in given:
+            players[n] = given[n]
+            continue
+        if seat.kind == "stub":
+            if seat.response is None:
+                raise ConfigError(f"seat {n}: a stub seat needs a response")
+            players[n] = StubAdapter(seat.response)
+            built.append(players[n])
+            continue
+        settings: list[Any] = [seat.base_url, seat.model, seat.api_key_env, seat.temperature]
+        settings += [seat.max_tokens, seat.timeout_s, seat.retries, seat.extra]
+        key = json.dumps(settings, sort_keys=True, default=repr)
+        if key not in shared:
+            shared[key] = _openai(n, seat)
+            built.append(shared[key])
+        players[n] = shared[key]
+    return players
+
+
+def _openai(n: int, seat: SeatConfig, *, max_tokens: int | None = None) -> OpenAICompatibleAdapter:
+    """The adapter of llm seat `n`, or with `max_tokens` its preflight probe, which sends
+    neither the seat's temperature nor its extra parameters."""
+    if seat.base_url is None or seat.model is None:
+        raise ConfigError(f"seat {n}: an llm seat needs base_url and model")
+    probe = max_tokens is not None
+    try:
+        return OpenAICompatibleAdapter(
+            base_url=seat.base_url,
+            model=seat.model,
+            api_key_env=seat.api_key_env,
+            temperature=None if probe else seat.temperature,
+            max_tokens=max_tokens if probe else seat.max_tokens,
+            timeout_s=seat.timeout_s,
+            retries=seat.retries,
+            extra=None if probe else seat.extra,
+        )
+    except ConfigError as e:
+        raise ConfigError(f"seat {n}: {e}") from None
+
+
+def _seat_list(seats: list[int]) -> str:
+    return f"seat {seats[0]}" if len(seats) == 1 else f"seats {', '.join(map(str, seats))}"
+
+
+async def run_preflight(seats: list[tuple[int, SeatConfig]]) -> None:
+    """Checks that each of the llm `seats` has its API key variable set and that each
+    distinct base URL, model, and key variable answers one request."""
+    unset: dict[str, list[int]] = {}
+    for n, seat in seats:
+        if seat.api_key_env is not None and not os.environ.get(seat.api_key_env):
+            unset.setdefault(seat.api_key_env, []).append(n)
+    if unset:
+        raise PreflightError(
+            "; ".join(
+                f'{_seat_list(ns)}: api key env var "{var}" is not set' for var, ns in unset.items()
+            )
+        )
+    groups: dict[tuple[str | None, str | None, str | None], list[int]] = {}
+    for n, seat in seats:
+        groups.setdefault((seat.base_url, seat.model, seat.api_key_env), []).append(n)
+    by_seat = dict(seats)
+    probes: list[Adapter] = []
+    async with closing(probes):
+        for ns in groups.values():
+            probes.append(_openai(ns[0], by_seat[ns[0]], max_tokens=PREFLIGHT_MAX_TOKENS))
+        answers = await call_all([probe.complete(PREFLIGHT_MESSAGES) for probe in probes])
+        failures = [
+            f"{_seat_list(ns)} ({model} at {url}): {answer.error}"
+            for ((url, model, _), ns), answer in zip(groups.items(), answers, strict=True)
+            if answer.error is not None
+        ]
+        if failures:
+            raise PreflightError("preflight failed: " + "; ".join(failures))
+
+
+@asynccontextmanager
+async def closing(adapters: list[Adapter]) -> AsyncIterator[None]:
+    """Closes each of `adapters` on leaving, even if one before it fails to. Leaving
+    normally, the first such failure is raised; leaving on an exception, that exception
+    goes on with a note of each."""
+    try:
+        yield
+    except BaseException as e:
+        for failure in await _close(adapters):
+            e.add_note(f"closing an adapter failed too: {failure!r}")
+        raise
+    if failures := await _close(adapters):
+        raise failures[0]
+
+
+async def _close(adapters: list[Adapter]) -> list[Exception]:
+    failures = []
+    for adapter in adapters:
+        try:
+            await adapter.aclose()
+        except Exception as e:  # noqa: BLE001 - any close failure, so the rest still close
+            failures.append(e)
+    return failures
+
+
+async def call_all(calls: list[Awaitable[Completion]]) -> list[Completion]:
+    """Runs `calls` at once. When one raises, or this is cancelled, the others are
+    cancelled and waited for before the exception goes on."""
+    tasks = [asyncio.ensure_future(call) for call in calls]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
