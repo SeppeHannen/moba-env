@@ -18,18 +18,14 @@ from moba_env.llm.render import (
     clock,
     mods_text,
     num,
+    pct,
     render_observation,
 )
 
 
-def _pct(fraction: float) -> str:
-    """A fraction as a percentage: `0.4` reads `40%`."""
-    return f"{num(fraction * 100)}%"
-
-
 def _more_or_less(fraction: float) -> str:
     """A signed fraction as a change: `0.5` reads `50% more`, `-0.4` reads `40% less`."""
-    return f"{_pct(abs(fraction))} {'more' if fraction >= 0 else 'less'}"
+    return f"{pct(abs(fraction))} {'more' if fraction >= 0 else 'less'}"
 
 
 def _secs(secs: float) -> str:
@@ -103,14 +99,14 @@ def _rules(catalog: Catalog) -> list[str]:
             f"{reach}: first an enemy champion in range that hit a champion of the tower's team"
             f" in range in the last {_secs(st['tower_aggro_secs'])}, else the tower's current"
             " target, else the nearest enemy minion, else the nearest enemy champion. Each"
-            f" further shot in a row at a champion deals {_pct(st['tower_ramp_step'])} more, up"
-            f" to +{_pct(st['tower_ramp_step'] * st['tower_ramp_max'])}."
+            f" further shot in a row at a champion deals {pct(st['tower_ramp_step'])} more, up"
+            f" to +{pct(st['tower_ramp_step'] * st['tower_ramp_max'])}."
         ),
         (
-            f"Your fountain restores {_pct(st['fountain_regen_frac'])} of max HP and mana per"
+            f"Your fountain restores {pct(st['fountain_regen_frac'])} of max HP and mana per"
             f" second within {num(st['fountain_radius'])} of it; the enemy fountain deals"
             f" {num(st['fountain_dps'])} true damage per second there. You buy and sell only in"
-            f" your fountain or while dead; selling refunds {_pct(shop['sell_refund_frac'])}."
+            f" your fountain or while dead; selling refunds {pct(shop['sell_refund_frac'])}."
             f" You have {shop['item_slots']} item slots, and Boots can't be bought while you"
             f" own Boots. A Health Potion restores {num(shop['potion_heal'])} HP over"
             f" {_secs(shop['potion_secs'])}."
@@ -132,7 +128,7 @@ def _rules(catalog: Catalog) -> list[str]:
             f" {num(ec['assist_pool'])} split among its assists, and"
             f" {num(ec['tower_gold_each'])} for a tower and {num(ec['barracks_gold_each'])} for"
             " a barracks to every member of the team. Experience comes from enemy minions dying"
-            f" within {num(ec['xp_share_radius'])} of you ({_pct(ec['xp_share_factor'])} each"
+            f" within {num(ec['xp_share_radius'])} of you ({pct(ec['xp_share_factor'])} each"
             " when champions share it) and from kills."
         ),
         (
@@ -142,7 +138,7 @@ def _rules(catalog: Catalog) -> list[str]:
         (
             "Death: a champion respawns in its fountain after"
             f" {num(ec['respawn_base_secs'])} + {num(ec['respawn_per_level_secs'])} x level"
-            f" seconds, {_pct(ec['respawn_late_per_min'])} longer per minute after"
+            f" seconds, {pct(ec['respawn_late_per_min'])} longer per minute after"
             f" {clock(ec['respawn_late_start_mins'] * 60)}. While dead you can only buy, sell,"
             " level up, and ping."
         ),
@@ -177,21 +173,23 @@ def _rules(catalog: Catalog) -> list[str]:
             f" {clock(ju['small_camp_respawn_secs'])} after it is cleared, a buff camp"
             f" {clock(ju['buff_camp_respawn_secs'])}. The haste camp's killer gets"
             f" +{num(ju['haste_ability_haste'])} ability haste and"
-            f" +{_pct(ju['haste_mana_regen_pct'])} mana regen for {_secs(ju['camp_buff_secs'])};"
+            f" +{pct(ju['haste_mana_regen_pct'])} mana regen for {_secs(ju['camp_buff_secs'])};"
             f" the fury camp's killer gets, for {_secs(ju['camp_buff_secs'])}, basic attacks"
             f" that burn for {num(ju['fury_burn_dps'])} true damage per second and slow by"
-            f" {_pct(ju['fury_slow'])}, each for {_secs(ju['fury_effect_secs'])}. Each monster"
+            f" {pct(ju['fury_slow'])}, each for {_secs(ju['fury_effect_secs'])}. Each monster"
             " pays its killer gold and experience. Monsters fight back, and go home fully"
-            f" healed when drawn {num(ju['leash_range'])} from it."
+            f" healed when drawn {num(ju['leash_range'])} from their camp."
         ),
         (
             f"Ember (ember pit) spawns at {clock(ju['ember_first_spawn_secs'])} and"
             f" {clock(ju['ember_respawn_secs'])} after each death; each kill gives the killing"
-            f" team a lasting +{_pct(ju['ember_damage_per_stack'])} damage dealt, up to"
-            f" {ju['ember_max_stacks']} stacks, and {num(ju['ember_gold'])} gold to each member."
+            f" team a lasting +{pct(ju['ember_damage_per_stack'])} damage dealt, up to"
+            f" {ju['ember_max_stacks']} stacks, and {num(ju['ember_gold'])} gold and"
+            f" {num(ju['ember_xp'])} experience to each member."
             f" Titan (titan pit) spawns at {clock(ju['titan_first_spawn_secs'])} and"
             f" {clock(ju['titan_respawn_secs'])} after each death; its kill gives each member"
-            f" {num(ju['titan_gold'])} gold and each living member the titan blessing for"
+            f" {num(ju['titan_gold'])} gold and {num(ju['titan_xp'])} experience, and each living"
+            f" member the titan blessing for"
             f" {_secs(ju['titan_blessing_secs'])}: +{num(ju['titan_ad'])} ad,"
             f" +{num(ju['titan_ap'])} ap, and allied minions within"
             f" {num(ju['titan_aura_range'])} deal"
@@ -207,13 +205,16 @@ def _rules(catalog: Catalog) -> list[str]:
         ),
         (
             "Range: an ability or Flash aimed at a point beyond its range is pulled back to its"
-            " range in that direction (then into the map) and still cast; an ability or Smite"
-            " aimed at a unit beyond its range is refused (out_of_range). Range to a unit counts"
-            " from edge to edge, so it reaches a little past the centre distance d you are shown."
+            " range in that direction (then into the map) and still cast; a ward point beyond its"
+            " placement range, and an ability or Smite aimed at a unit beyond its range, are"
+            " refused (out_of_range). Range to a unit counts from edge to edge, so it reaches a"
+            " little past the center distance d you are shown; ward placement, the fountain, and"
+            " shared experience count from your center."
         ),
         (
-            "Orders: hold stays and attacks enemies in attack range. farm goes to the lane's"
-            " front, last-hits enemy minions, stays behind your minions, and keeps out of tower"
+            "Orders: hold stays and attacks enemies in attack range. farm waits in the lane"
+            " a little behind your front minion (your outermost tower if none walk it), last-hits"
+            " enemy minions without passing your minions, and keeps out of tower"
             " shots while no allied minion takes them; it never backs off from enemy"
             " champions. push does the same, and between last hits attacks enemy minions too,"
             " then vulnerable enemy structures once no enemy minion is in reach, a tower only"
@@ -307,7 +308,10 @@ def system_prompt(
             " plans are shared."
         )
     else:
-        chat = "Team chat is off for this match: a chat you write is dropped."
+        chat = (
+            "Team chat is off for this match: a chat you write is dropped. Teammates do not"
+            " see your standing order or notes: pings are how plans are shared."
+        )
     lines = [
         (
             f"You are seat {seat} in a {per_team}v{per_team} MOBA: {me['team']} {me['role']},"

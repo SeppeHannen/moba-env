@@ -156,10 +156,14 @@ struct JungleRules {
     ember_damage_per_stack: f64,
     /// Paid to each member of the killing team.
     ember_gold: f64,
+    /// Experience paid to each member of the killing team.
+    ember_xp: f64,
     titan_first_spawn_secs: f64,
     titan_respawn_secs: f64,
     /// Paid to each member of the killing team.
     titan_gold: f64,
+    /// Experience paid to each member of the killing team.
+    titan_xp: f64,
     titan_blessing_secs: f64,
     titan_ad: f64,
     titan_ap: f64,
@@ -399,9 +403,11 @@ fn rules(game: &Game) -> Rules {
             ember_max_stacks: j.ember_max_stacks,
             ember_damage_per_stack: n(j.ember_damage_per_stack),
             ember_gold: n(j.monster(MonsterKind::Ember).gold),
+            ember_xp: n(j.monster(MonsterKind::Ember).xp),
             titan_first_spawn_secs: n(j.titan_first_spawn_secs),
             titan_respawn_secs: n(j.titan_respawn_secs),
             titan_gold: n(j.monster(MonsterKind::Titan).gold),
+            titan_xp: n(j.monster(MonsterKind::Titan).xp),
             titan_blessing_secs: n(j.titan_blessing_secs),
             titan_ad: n(j.titan_ad),
             titan_ap: n(j.titan_ap),

@@ -71,7 +71,8 @@ def _hp(hp: float, max_hp: float) -> str:
     return f"hp {math.ceil(hp)}/{math.ceil(max_hp)}"
 
 
-def _pct(fraction: float) -> str:
+def pct(fraction: float) -> str:
+    """A fraction as a percentage: `0.4` reads `40%`."""
     return f"{num(fraction * 100)}%"
 
 
@@ -79,7 +80,7 @@ def _status(status: dict[str, Any]) -> str:
     kind = status["kind"]
     match kind["type"]:
         case "slow":
-            what = f"slowed {_pct(kind['amount'])}"
+            what = f"slowed {pct(kind['amount'])}"
         case "root":
             what = "rooted"
         case "stun":
@@ -99,14 +100,14 @@ def _status(status: dict[str, Any]) -> str:
         case "fury_buff":
             what = (
                 f"fury buff (attacks burn {num(kind['burn_dps'])}/s for {num(kind['secs'])}s"
-                f" and slow {_pct(kind['slow'])})"
+                f" and slow {pct(kind['slow'])})"
             )
         case "titan_blessing":
             what = f"titan blessing ({mods_text(kind['mods'])})"
         case "empowered_attack":
             what = (
                 f"next attack +{math.floor(kind['bonus'])} damage and slows"
-                f" {_pct(kind['slow'])} for {num(kind['slow_secs'])}s"
+                f" {pct(kind['slow'])} for {num(kind['slow_secs'])}s"
             )
         case other:
             what = str(other).replace("_", " ")

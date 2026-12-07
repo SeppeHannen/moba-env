@@ -156,7 +156,9 @@ class Engine:
         `max_stack`, `mods`); and `rules`, the numbers the rules quote.
 
         `rules` groups them as the engine's balance does, under its field names, with
-        times in seconds, fractions as fractions, and ranges edge to edge:
+        times in seconds, fractions as fractions, and ranges edge to edge, except
+        `xp_share_radius`, `fountain_radius`, `ward_place_range`, and `leash_range`, which
+        count from the center:
         `combat` (`resist_scale`: damage after armor or mr `r` is multiplied by
         `resist_scale / (resist_scale + r)`; `haste_scale`: cooldowns by
         `haste_scale / (haste_scale + ability haste)`); `levels` (`max_level`;
@@ -189,8 +191,8 @@ class Engine:
         `haste_ability_haste`, `haste_mana_regen_pct`, `fury_burn_dps`,
         `fury_effect_secs` (the burn's and the slow's), `fury_slow`,
         `ember_first_spawn_secs`, `ember_respawn_secs`, `ember_max_stacks`,
-        `ember_damage_per_stack`, `ember_gold` and `titan_gold` (to every member of the
-        killing team), `titan_first_spawn_secs`, `titan_respawn_secs`,
+        `ember_damage_per_stack`, `ember_gold`, `ember_xp`, `titan_gold` and `titan_xp` (to
+        every member of the killing team), `titan_first_spawn_secs`, `titan_respawn_secs`,
         `titan_blessing_secs`, `titan_ad`, `titan_ap`, `titan_recall_factor` (on recall
         time), `titan_aura_range`, `titan_minion_damage_dealt_pct`,
         `titan_minion_damage_taken_pct`); and `controller` (`attack_move_radius`,

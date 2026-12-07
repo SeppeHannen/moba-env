@@ -287,7 +287,7 @@ EXAMPLE_DECISIONS: list[dict[str, Any]] = [
     },
     {
         "standing_order": {"type": "move_to", "point": "top river"},
-        "actions": [{"type": "place_ward", "point": "top river"}],
+        "actions": [{"type": "place_ward", "point": [900, 1000]}],
     },
     {
         "standing_order": {"type": "attack_move", "point": [6000, 6000]},
@@ -323,7 +323,7 @@ EXAMPLE_DECISIONS: list[dict[str, Any]] = [
         "actions": [
             {"type": "sell", "item": "boots"},
             {"type": "buy", "item": "sentry_ward"},
-            {"type": "place_ward", "point": "bot river", "kind": "sentry"},
+            {"type": "place_ward", "point": [800, 1100], "kind": "sentry"},
         ]
     },
 ]

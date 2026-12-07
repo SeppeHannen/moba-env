@@ -229,6 +229,23 @@ def issues_cleanly(engine: Engine, seat: int, decision: Decision) -> None:
         assert result is None or isinstance(result, str), (command, result)
 
 
+def test_format_example_wards_are_placeable_as_written(catalog: Catalog) -> None:
+    """A ward point beyond placement range is refused, so every example's ward is within it
+    of Blue top at the start, where the examples are written for."""
+    placed = 0
+    for example in EXAMPLE_DECISIONS:
+        engine = Engine(1)
+        decision = parse(catalog, json.dumps(example))
+        if decision.standing_order is not None:
+            engine.issue(0, decision.standing_order)
+        for action in decision.actions:
+            result = engine.issue(0, action)
+            if action["type"] == "place_ward":
+                assert result is None, (example, result)
+                placed += 1
+    assert placed == 2
+
+
 def test_last_object_wins_over_earlier_examples(catalog: Catalog) -> None:
     text = (
         'The format says {"standing_order": {"type": "hold"}} would hold, and\n'

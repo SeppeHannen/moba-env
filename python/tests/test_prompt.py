@@ -19,6 +19,7 @@ import pytest
 
 from moba_env import Engine
 from moba_env.catalog import Catalog
+from moba_env.llm import prompt, render
 from moba_env.llm.actions import ACTION_FORMAT
 from moba_env.llm.prompt import HistoryEntry, TurnInput, system_prompt, user_message
 from moba_env.llm.render import NEAR_STRUCTURE, clock, num, render_observation
@@ -210,7 +211,12 @@ def test_system_prompt_with_chat_off(catalog: Catalog) -> None:
     removed = [line for line in on if line not in off]
     added = [line for line in off if line not in on]
     assert len(removed) == 1 and removed[0].startswith("Team chat:")
-    assert added == ["Team chat is off for this match: a chat you write is dropped."]
+    assert len(added) == 1 and added[0].startswith(
+        "Team chat is off for this match: a chat you write is dropped."
+    )
+    assert "do not see your standing order or notes" in added[0]
+    assert "pings are how plans are shared" in added[0]
+    assert "Teammates do not see your standing order or notes" in removed[0]
 
 
 def test_system_prompt_names_the_decision_interval(catalog: Catalog) -> None:
@@ -250,7 +256,10 @@ def test_system_prompt_states_the_rules_kit_text_leaves_out(catalog: Catalog) ->
             "aimed at a point beyond its range is pulled back to its range in that direction"
             " (then into the map) and still cast"
         ),
-        "aimed at a unit beyond its range is refused (out_of_range)",
+        (
+            "a ward point beyond its placement range, and an ability or Smite aimed at a unit"
+            " beyond its range, are refused (out_of_range)"
+        ),
         (
             "Cooldowns in the kit text are before ability haste;"
             " summoner spells (Flash, Smite, Heal) ignore haste."
@@ -372,8 +381,14 @@ def test_every_rule_number_comes_from_the_catalog(catalog: Catalog) -> None:
         assert set(NUMBER.findall(text)) <= rule_numbers(raw), set(NUMBER.findall(text)) - (
             rule_numbers(raw)
         )
-    kept = set(NUMBER.findall(texts[0])) & set(NUMBER.findall(texts[1]))
-    assert kept <= rank_numbers(catalog.raw) | {num(NEAR_STRUCTURE)}, kept
+    # The Levels line counts list entries (its ranks), so it keeps its small numbers; every
+    # other line keeps only the structure distance, which the renderer sets.
+    without_levels = [
+        "\n".join(line for line in text.splitlines() if not line.startswith("Levels:"))
+        for text in texts
+    ]
+    kept = set(NUMBER.findall(without_levels[0])) & set(NUMBER.findall(without_levels[1]))
+    assert kept <= {num(NEAR_STRUCTURE)}, kept
 
 
 def test_system_prompt_counts_the_seats(catalog: Catalog) -> None:
@@ -460,3 +475,52 @@ def test_user_message_parts_in_order(
     empty = TurnInput(obs=obs, notes=None, history=[], results=[], chat=[])
     assert user_message(empty, catalog) == render_observation(obs, catalog)
     assert user_message(TurnInput(obs, "", [], [], []), catalog) == render_observation(obs, catalog)
+
+
+def test_epic_lines_name_the_gold_and_xp_each_member_gets(catalog: Catalog) -> None:
+    """Ember and Titan pay their gold and their experience to every member of the team."""
+    ju = catalog.raw["rules"]["jungle"]
+    text = rules_text(catalog.raw)
+    (line,) = [x for x in text.splitlines() if x.startswith("Ember (ember pit)")]
+    ember, titan = line.split(" Titan (titan pit)")
+    assert f"{num(ju['ember_gold'])} gold and {num(ju['ember_xp'])} experience to each member" in (
+        ember
+    )
+    assert f"each member {num(ju['titan_gold'])} gold and {num(ju['titan_xp'])} experience," in (
+        titan
+    )
+
+
+def test_rules_wording_matches_the_engine(catalog: Catalog) -> None:
+    """The leash is measured from the monsters' camp; farm waits behind the front minion;
+    wards, the fountain, and shared experience count from the center; spelling is American."""
+    text = system_prompt(0, catalog, decision_interval=4.0, chat_enabled=True)
+    assert f"drawn {num(catalog.raw['rules']['jungle']['leash_range'])} from their camp." in text
+    assert "farm waits in the lane a little behind your front minion" in text
+    assert "farm goes to the lane's front" not in text
+    assert "ward placement, the fountain, and shared experience count from your center" in text
+    assert "centre" not in text.lower()
+
+
+def test_range_rule_says_a_far_ward_point_is_refused(catalog: Catalog) -> None:
+    """A ward point beyond placement range is refused, not pulled back like an ability's."""
+    engine = Engine(1)
+    place = {"type": "place_ward", "kind": "stealth"}
+    far = [
+        engine.observe(0)["me"]["pos"][0] + 2 * catalog.raw["rules"]["vision"]["ward_place_range"],
+        740,
+    ]
+    assert engine.issue(0, {**place, "point": far}) == "out_of_range"
+    rule = next(
+        line
+        for line in system_prompt(0, catalog, decision_interval=4.0, chat_enabled=True).splitlines()
+        if line.startswith("Range:")
+    )
+    assert "a ward point beyond its placement range" in rule
+    assert "are refused (out_of_range)" in rule
+
+
+def test_one_pct_helper() -> None:
+    """`pct` lives in render and prompt uses that one."""
+    assert prompt.pct is render.pct
+    assert not hasattr(prompt, "_pct") and not hasattr(render, "_pct")
