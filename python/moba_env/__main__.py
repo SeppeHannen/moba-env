@@ -5,18 +5,19 @@
 
 `run` plays the match the TOML file CONFIG describes (`moba_env.llm.config`) and writes
 it into DIR (`moba_env.llm.record.FileRecorder`). It says first how many endpoints the
-preflight checks, if it checks any, then prints a row every game minute
-and at the end (the game time, each team's kills and enemy structures destroyed, and
-the decisions models have made so far, those whose call failed or timed out, and the
-invalid ones), then the result and a table of the seats. `verify` plays a replay again
+preflight checks, if it checks any, then prints a row every game minute and at the end
+(the game time, each team's kills and enemy structures destroyed, and the decisions
+models have made so far, those whose call failed or timed out, and the invalid ones),
+then the result and a table of the seats. `verify` plays a replay again
 (`moba_env.replay.verify_replay`) and says whether it reproduces the match.
 
 Both exit with 0 when all is well. They exit with 1 and a one-line message on stderr
-for a config that cannot be played, a failed preflight, an out directory that is not
-empty, or a replay that does not verify. Ctrl-C, SIGTERM, or SIGHUP aborts a match,
-which leaves DIR holding it so far (`result.json` says `aborted`, and the replay
-verifies), and exits with 128 plus the signal's number: 130, 143, or 129. A signal the
-process was started ignoring, as `nohup` ignores SIGHUP, stays ignored.
+for a config that cannot be played, a failed preflight, an out path that is a file or a
+directory that is not empty, or a replay that does not verify. Ctrl-C, SIGTERM, or
+SIGHUP aborts a match, which leaves DIR holding it so far (`result.json` says
+`aborted`, and the replay verifies), and exits with 128 plus the signal's number: 130,
+143, or 129. A signal the process was started ignoring, as `nohup` ignores SIGHUP,
+stays ignored.
 """
 
 import argparse
