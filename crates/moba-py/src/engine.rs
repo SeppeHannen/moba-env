@@ -7,11 +7,12 @@
 //! naming the argument, never a panic and never PyO3's `OverflowError`; one that is
 //! not an int raises `TypeError`.
 
+use crate::wire::{self, Wire};
 use moba_core::bots::run_bot_match;
-use moba_core::{BotSeats, EndReason, Game, GameConfig, Seat, TICKS_PER_SEC, Team};
+use moba_core::{BotSeats, Game, GameConfig, Seat};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyIterator};
+use pyo3::types::PyIterator;
 
 /// A match on the standard map under the default balance. Seats listed in
 /// `bot_seats` are played by scripted bots inside `advance`; the others hold until
@@ -64,30 +65,32 @@ impl Engine {
     /// `Game::game_secs`.
     #[getter]
     fn game_secs(&self) -> f64 {
-        f64::from(self.game.tick) / f64::from(TICKS_PER_SEC)
+        wire::game_secs(self.game.tick)
     }
 
     /// `None` while the game runs; once it has ended, `winner` (`"blue"`, `"red"`,
     /// or `None` for a draw), `reason` (`"core_destroyed"` or `"time_cap"`), and
     /// `tick`, the tick it ended on.
     #[getter]
-    fn outcome<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
-        let Some(outcome) = self.game.outcome else {
-            return Ok(None);
-        };
-        let dict = PyDict::new(py);
-        let winner = outcome.winner.map(|team| match team {
-            Team::Blue => "blue",
-            Team::Red => "red",
-        });
-        let reason = match outcome.reason {
-            EndReason::CoreDestroyed => "core_destroyed",
-            EndReason::TimeCap => "time_cap",
-        };
-        dict.set_item("winner", winner)?;
-        dict.set_item("reason", reason)?;
-        dict.set_item("tick", outcome.tick)?;
-        Ok(Some(dict))
+    fn outcome<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let outcome = self.game.outcome.wire(&self.game.map);
+        outcome.map(|o| wire::to_python(py, &o)).transpose()
+    }
+
+    /// What `seat` sees now, laid out as `_core.pyi` documents; announcements and
+    /// pings are those at or after tick `since`. Every seat may be observed, bots'
+    /// included.
+    #[pyo3(signature = (seat, since = IntArg::Fits(0)), text_signature = "(self, seat, since=0)")]
+    fn observe<'py>(
+        &self,
+        py: Python<'py>,
+        seat: IntArg,
+        since: IntArg,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let seat = Seat(seat.get("seat", 0, 9)?);
+        let since = since.get("since", 0, u32::MAX)?;
+        let obs = self.game.observe(seat, since);
+        wire::to_python(py, &wire::observation::observation(&obs, &self.game.map))
     }
 
     /// Plays up to `ticks` ticks and returns how many it played, fewer when the game
@@ -161,7 +164,12 @@ impl FromPyObject<'_, '_> for IntArg {
 
 impl IntArg {
     /// The value if it lies from `min` to `max`, else a `ValueError` naming `name`.
-    fn get<T: Into<u64> + TryFrom<u64>>(&self, name: &str, min: T, max: T) -> PyResult<T> {
+    pub(crate) fn get<T: Into<u64> + TryFrom<u64>>(
+        &self,
+        name: &str,
+        min: T,
+        max: T,
+    ) -> PyResult<T> {
         let (min, max) = (min.into(), max.into());
         let given = match self {
             IntArg::Fits(n) => {

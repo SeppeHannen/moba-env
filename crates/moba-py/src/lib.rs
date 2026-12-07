@@ -1,6 +1,7 @@
 //! `moba_env._core`: the moba-core engine as a Python extension module.
 
 mod engine;
+mod wire;
 
 use pyo3::prelude::*;
 
