@@ -15,6 +15,7 @@ use crate::obs_id::Sightings;
 use crate::orders::PingKind;
 use crate::stats::{DamageType, StatMods, Stats, effective_stats};
 use crate::structures;
+use crate::ties;
 use crate::types::{DT, Seat, TICKS_PER_SEC, Team, Tick, UnitId};
 use crate::unit::{AttackState, ChampionState, StatusKind, StructureState, Unit, UnitKind};
 use crate::vision;
@@ -137,6 +138,9 @@ pub struct Game {
     /// (died, or a ward that expired): in its sight as that tick began, and where its
     /// vision reached them at the end of it. One that left its sight first is not here.
     pub(crate) seen_going: [Vec<UnitId>; 2],
+    /// The key every tie draws from (`ties::tie_key`), derived from `config.seed` once
+    /// here rather than on every tie.
+    pub(crate) tie_key: u64,
 }
 
 impl Game {
@@ -147,6 +151,7 @@ impl Game {
         let mut g = Game {
             tick: 0,
             jungle: JungleState::new(&config, map.camps.len()),
+            tie_key: ties::tie_key(config.seed),
             config,
             map,
             units: Vec::new(),

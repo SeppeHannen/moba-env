@@ -80,11 +80,12 @@ impl Game {
     /// jungle timers; the next unit id and each seat's champion id; and per team, its
     /// sightings, its vision sources, and the units it saw go.
     ///
-    /// It leaves out only the map, which is always the standard map and never changes,
-    /// and each team's sighting index, the inverse of its first-seen order, which is
-    /// hashed. No field is left out as a cache: effective stats, visibility,
-    /// vision sources, and the units seen going are each read by commands or by the
-    /// next tick before that tick recomputes them.
+    /// It leaves out only the map, which is always the standard map and never changes;
+    /// the tie key, which `Game::new` derives from the hashed seed; and each team's
+    /// sighting index, the inverse of its first-seen order, which is hashed. No field
+    /// is left out as a cache: effective stats, visibility, vision sources, and the
+    /// units seen going are each read by commands or by the next tick before that tick
+    /// recomputes them.
     pub fn state_hash(&self) -> u64 {
         let Game {
             tick,
@@ -107,6 +108,7 @@ impl Game {
             sightings,
             vision_sources,
             seen_going,
+            tie_key: _,
         } = self;
         let GameConfig {
             seed,

@@ -89,8 +89,9 @@ fn ordered_bits(x: f32) -> u32 {
     if b >> 31 == 1 { !b } else { b | 1 << 31 }
 }
 
-/// The game's tie key, which every tie draws from.
-fn tie_key(seed: u64) -> u64 {
+/// The tie key of a game with `seed`, which every tie draws from. `Game::new` derives
+/// it once (`Game::tie_key`).
+pub(crate) fn tie_key(seed: u64) -> u64 {
     derive_seed(seed, "moba/ties")
 }
 
@@ -109,7 +110,7 @@ pub(crate) fn pick(game: &Game, site: Site, context: UnitId, ids: &[UnitId]) -> 
     let mut tied: Vec<([u32; 4], UnitId)> = ids.iter().map(|&id| (key(id), id)).collect();
     tied.sort_by_key(|&(k, _)| k);
     let mut h = StateHasher::new();
-    h.u64(tie_key(game.config.seed));
+    h.u64(game.tie_key);
     h.u32(game.tick);
     h.u32(site as u32);
     let salt = std::iter::once(key(context)).chain(tied.iter().map(|&(k, _)| k));
@@ -123,6 +124,7 @@ pub(crate) fn pick(game: &Game, site: Site, context: UnitId, ids: &[UnitId]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::GameConfig;
     use crate::testkit::*;
     use crate::types::Seat;
 
@@ -205,7 +207,8 @@ mod tests {
 
     #[test]
     fn tie_key_uses_the_documented_domain() {
-        assert_eq!(tie_key(7), derive_seed(7, "moba/ties"));
+        let g = Game::new(GameConfig::sandbox(7));
+        assert_eq!(g.tie_key, derive_seed(7, "moba/ties"));
     }
 
     #[test]
