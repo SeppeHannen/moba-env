@@ -1,0 +1,380 @@
+"""The model adapters: the OpenAI-compatible client (through `httpx.MockTransport`) and the stub."""
+
+import asyncio
+import json
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+
+from moba_env.llm.adapter import Completion, OpenAICompatibleAdapter, StubAdapter
+from moba_env.llm.errors import ConfigError
+
+MESSAGES = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]
+KEY_VAR = "MOBA_TEST_API_KEY"
+SECRET = "sk-super-secret-value"
+
+
+class Sleeps:
+    """An instant `sleep` that records the delays it was asked for."""
+
+    def __init__(self) -> None:
+        self.delays: list[float] = []
+
+    async def __call__(self, delay: float) -> None:
+        self.delays.append(delay)
+
+
+class ClosingTransport(httpx.MockTransport):
+    closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
+        await super().aclose()
+
+
+def ok_body(content: Any = "hello", **message: Any) -> dict[str, Any]:
+    return {"choices": [{"message": {"content": content, **message}}]}
+
+
+def adapter(
+    handler: Callable[[httpx.Request], Any],
+    sleeps: Sleeps | None = None,
+    **kwargs: Any,
+) -> OpenAICompatibleAdapter:
+    kwargs.setdefault("api_key_env", None)
+    return OpenAICompatibleAdapter(
+        base_url="https://api.example/v1",
+        model="m",
+        transport=httpx.MockTransport(handler),
+        sleep=sleeps if sleeps is not None else Sleeps(),
+        **kwargs,
+    )
+
+
+def run(a: OpenAICompatibleAdapter) -> Completion:
+    async def go() -> Completion:
+        try:
+            return await a.complete(MESSAGES)
+        finally:
+            await a.aclose()
+
+    return asyncio.run(go())
+
+
+def test_success_parses_text_usage_latency() -> None:
+    body = ok_body(
+        "answer",
+        reasoning_content="thinking",
+    )
+    body["usage"] = {
+        "prompt_tokens": 11,
+        "completion_tokens": 22,
+        "completion_tokens_details": {"reasoning_tokens": 5},
+    }
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=body)
+
+    c = run(adapter(handler, temperature=0.5, max_tokens=64))
+    assert c.text == "answer"
+    assert c.reasoning == "thinking"
+    assert (c.prompt_tokens, c.completion_tokens, c.reasoning_tokens) == (11, 22, 5)
+    assert c.error is None and not c.timed_out
+    assert c.attempts == 1
+    assert c.latency_s >= 0
+    assert str(seen[0].url) == "https://api.example/v1/chat/completions"
+    sent = json.loads(seen[0].content)
+    assert sent == {"model": "m", "messages": MESSAGES, "temperature": 0.5, "max_tokens": 64}
+
+
+def test_reasoning_field_fallback() -> None:
+    c = run(adapter(lambda r: httpx.Response(200, json=ok_body("x", reasoning="why"))))
+    assert c.reasoning == "why"
+
+
+def test_retries_429_then_succeeds() -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        if len(calls) < 3:
+            return httpx.Response(429)
+        return httpx.Response(200, json=ok_body())
+
+    sleeps = Sleeps()
+    c = run(adapter(handler, sleeps))
+    assert c.text == "hello" and c.error is None
+    assert c.attempts == 3
+    assert sleeps.delays == [1, 2]
+
+
+def test_retries_5xx_and_connection_errors() -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.ConnectError("refused")
+        if len(calls) == 2:
+            return httpx.Response(503)
+        return httpx.Response(200, json=ok_body())
+
+    c = run(adapter(handler))
+    assert c.text == "hello" and c.attempts == 3
+
+
+def test_honors_retry_after() -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"Retry-After": "7"})
+        if len(calls) == 2:
+            return httpx.Response(429, headers={"Retry-After": "9999"})
+        return httpx.Response(200, json=ok_body())
+
+    sleeps = Sleeps()
+    run(adapter(handler, sleeps, timeout_s=1000))
+    assert sleeps.delays == [7, 60]
+
+
+def test_retry_after_http_date_falls_back_to_backoff() -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"})
+        return httpx.Response(200, json=ok_body())
+
+    sleeps = Sleeps()
+    run(adapter(handler, sleeps))
+    assert sleeps.delays == [1]
+
+
+def test_gives_up_after_retries() -> None:
+    sleeps = Sleeps()
+    c = run(adapter(lambda r: httpx.Response(500, text="boom"), sleeps, retries=4))
+    assert c.text is None
+    assert c.attempts == 5
+    assert c.error is not None and "500" in c.error
+    assert not c.timed_out
+    assert sleeps.delays == [1, 2, 4, 8]
+
+
+def test_other_4xx_is_not_retried_and_quotes_capped_body() -> None:
+    sleeps = Sleeps()
+    c = run(adapter(lambda r: httpx.Response(400, text="x" * 2000), sleeps))
+    assert c.attempts == 1 and sleeps.delays == []
+    assert c.error is not None and "400" in c.error
+    assert len(c.error) < 700
+
+
+def test_timeout_is_reported_not_raised() -> None:
+    async def go() -> Completion:
+        never = asyncio.Event()
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            await never.wait()
+            return httpx.Response(200, json=ok_body())
+
+        a = adapter(handler, timeout_s=0.05)
+        try:
+            return await a.complete(MESSAGES)
+        finally:
+            await a.aclose()
+
+    c = asyncio.run(go())
+    assert c.timed_out is True
+    assert c.text is None
+    assert c.error is not None and "timed out" in c.error
+    assert c.attempts == 1
+    assert c.latency_s >= 0.05
+
+
+def test_timeout_bounds_retries_and_sleeps_together() -> None:
+    async def go() -> tuple[Completion, list[float]]:
+        delays: list[float] = []
+
+        async def real_sleep(delay: float) -> None:
+            delays.append(delay)
+            await asyncio.sleep(delay)
+
+        a = adapter(lambda r: httpx.Response(429), None, timeout_s=0.1)
+        a._sleep = real_sleep
+        try:
+            return await a.complete(MESSAGES), delays
+        finally:
+            await a.aclose()
+
+    c, delays = asyncio.run(go())
+    assert c.timed_out is True
+    assert c.error is not None and "last error: HTTP 429" in c.error
+    assert c.attempts == 1
+    assert delays and max(delays) <= 0.1
+    assert c.latency_s < 1
+
+
+def test_http_200_error_body_is_error() -> None:
+    c = run(adapter(lambda r: httpx.Response(200, json={"error": {"message": "overloaded"}})))
+    assert c.text is None and c.error is not None and "overloaded" in c.error
+    assert c.attempts == 1
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(200, json={"choices": []}),
+        httpx.Response(200, json={}),
+        httpx.Response(200, json=["not", "an", "object"]),
+        httpx.Response(200, text="<html>not json</html>"),
+        httpx.Response(200, json={"choices": [{}]}),
+        httpx.Response(200, json={"choices": ["x"]}),
+        httpx.Response(200, json={"choices": [{"message": {"content": 7}}]}),
+    ],
+)
+def test_malformed_200_is_error(response: httpx.Response) -> None:
+    c = run(adapter(lambda r: response))
+    assert c.text is None and c.error
+
+
+def test_no_choices_is_error() -> None:
+    c = run(adapter(lambda r: httpx.Response(200, json={"id": "x"})))
+    assert c.text is None and c.error is not None and "choices" in c.error
+
+
+def test_null_content_with_reasoning_is_empty_text() -> None:
+    c = run(adapter(lambda r: httpx.Response(200, json=ok_body(None, reasoning_content="r"))))
+    assert c.text == "" and c.reasoning == "r" and c.error is None
+    c = run(adapter(lambda r: httpx.Response(200, json=ok_body(None))))
+    assert c.text is None and c.error is None
+
+
+def test_content_parts_joined() -> None:
+    parts = [
+        {"type": "text", "text": "a"},
+        {"type": "image_url", "image_url": {"url": "u"}},
+        {"type": "text", "text": "b"},
+    ]
+    c = run(adapter(lambda r: httpx.Response(200, json=ok_body(parts))))
+    assert c.text == "ab"
+
+
+def test_extra_merged_last() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json=ok_body())
+
+    run(adapter(handler, temperature=0.1, extra={"temperature": 0.9, "top_p": 0.5}))
+    assert seen[0]["temperature"] == 0.9 and seen[0]["top_p"] == 0.5
+
+
+def test_bearer_header_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(KEY_VAR, SECRET)
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=ok_body())
+
+    run(adapter(handler, api_key_env=KEY_VAR))
+    assert seen[0].headers["authorization"] == f"Bearer {SECRET}"
+
+
+def test_no_authorization_header_without_key_env() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=ok_body())
+
+    run(adapter(handler))
+    assert "authorization" not in seen[0].headers
+
+
+def test_missing_api_key_env_raises_config_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(KEY_VAR, raising=False)
+    with pytest.raises(ConfigError, match=KEY_VAR):
+        adapter(lambda r: httpx.Response(200), api_key_env=KEY_VAR)
+
+
+def test_empty_api_key_env_raises_config_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(KEY_VAR, "")
+    with pytest.raises(ConfigError, match=KEY_VAR):
+        adapter(lambda r: httpx.Response(200), api_key_env=KEY_VAR)
+
+
+def test_api_key_never_appears_in_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(KEY_VAR, SECRET)
+    handlers: list[Callable[[httpx.Request], Any]] = [
+        lambda r: httpx.Response(401, text=f"bad key {SECRET}"),
+        lambda r: httpx.Response(500, text=f"echo {SECRET}"),
+        lambda r: httpx.Response(200, json={"error": f"nope {SECRET}"}),
+        lambda r: (_ for _ in ()).throw(httpx.ConnectError(f"connect {SECRET}")),
+    ]
+    for handler in handlers:
+        c = run(adapter(handler, api_key_env=KEY_VAR))
+        assert c.error and SECRET not in c.error
+
+
+def test_aclose_closes_the_shared_client() -> None:
+    transport = ClosingTransport(lambda r: httpx.Response(200, json=ok_body()))
+    a = OpenAICompatibleAdapter(
+        base_url="https://api.example/v1",
+        model="m",
+        api_key_env=None,
+        transport=transport,
+        sleep=Sleeps(),
+    )
+
+    async def go() -> list[Completion]:
+        results = await asyncio.gather(*(a.complete(MESSAGES) for _ in range(5)))
+        assert not transport.closed
+        await a.aclose()
+        return list(results)
+
+    results = asyncio.run(go())
+    assert all(c.text == "hello" for c in results)
+    assert transport.closed
+
+
+def test_stub_cycles_and_repeats_last() -> None:
+    async def go() -> list[str | None]:
+        stub = StubAdapter(["a", "b"])
+        return [(await stub.complete(MESSAGES)).text for _ in range(4)]
+
+    assert asyncio.run(go()) == ["a", "b", "b", "b"]
+
+
+def test_stub_fixed_and_callables() -> None:
+    async def go() -> list[Completion]:
+        async def async_fn(messages: list[dict[str, str]]) -> str:
+            return "async " + messages[-1]["content"]
+
+        return [
+            await StubAdapter("fixed").complete(MESSAGES),
+            await StubAdapter(lambda m: "sync " + m[-1]["content"]).complete(MESSAGES),
+            await StubAdapter(async_fn).complete(MESSAGES),
+        ]
+
+    fixed, sync, asynced = asyncio.run(go())
+    assert (fixed.text, sync.text, asynced.text) == ("fixed", "sync hi", "async hi")
+    assert fixed == Completion(
+        text="fixed",
+        reasoning=None,
+        latency_s=0,
+        prompt_tokens=None,
+        completion_tokens=None,
+        reasoning_tokens=None,
+        error=None,
+        timed_out=False,
+        attempts=1,
+    )
+    asyncio.run(StubAdapter("x").aclose())
