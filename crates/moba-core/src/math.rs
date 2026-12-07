@@ -45,8 +45,11 @@ impl Vec2 {
     pub fn clamp_length(self, max: f32) -> Vec2 {
         let len = self.length();
         if len.is_infinite() {
-            let unit = self / self.x.abs().max(self.y.abs());
-            return unit * (max / unit.length());
+            // `self` is `unit * largest`, so its length is `largest * unit.length()`.
+            let largest = self.x.abs().max(self.y.abs());
+            let unit = self / largest;
+            let scale = max / unit.length();
+            return if largest > scale { unit * scale } else { self };
         }
         if len > max && len > 0.0 {
             self * (max / len)
@@ -144,6 +147,21 @@ mod tests {
             Vec2::new(300.0, 400.0).clamp_length(50.0),
             Vec2::new(30.0, 40.0)
         );
+    }
+
+    /// A vector too long to square in `f32` comes back unchanged when it is no longer
+    /// than `max`, and is shortened to `max` when it is longer.
+    #[test]
+    fn clamp_length_keeps_a_vector_too_long_to_square_that_is_within_max() {
+        for (v, max) in [
+            (Vec2::new(2.0e19, 0.0), f32::MAX),
+            (Vec2::new(2.0e19, 1.0e19), 3.0e19),
+            (Vec2::new(-1.0e30, 1.0e30), 2.0e30),
+        ] {
+            assert_eq!(v.clamp_length(max), v, "{v:?} within {max}");
+        }
+        let c = Vec2::new(2.0e19, 1.0e19).clamp_length(2.0e19);
+        assert!(((c / 1.0e19).length() - 2.0).abs() < 1e-5, "{c:?}");
     }
 
     #[test]
