@@ -74,16 +74,25 @@ _Resolve = Callable[[_Context, str, Any], Any]
 
 
 def _shown(value: object, limit: int = 40) -> str:
-    """`value` as a message shows it: by its kind for an array or object, else as JSON,
-    a string cut to `limit` characters and anything else to `limit` characters of JSON."""
+    """`value` as a message shows it: by its kind for an array or object, else as JSON
+    cut to `limit` characters and marked `...`. A string keeps its quotes and is cut
+    only between characters, so no escape is split."""
     if isinstance(value, list):
         return "an array"
     if isinstance(value, dict):
         return "an object"
-    if isinstance(value, str) and len(value) > limit:
-        return json.dumps(value[:limit], ensure_ascii=False) + "..."
     shown = json.dumps(value, ensure_ascii=False)
-    return shown if isinstance(value, str) or len(shown) <= limit else shown[:limit] + "..."
+    if len(shown) <= limit:
+        return shown
+    if not isinstance(value, str):
+        return shown[:limit] + "..."
+    kept, size = 0, len('""')
+    for char in value:
+        size += len(json.dumps(char, ensure_ascii=False)) - len('""')
+        if size > limit:
+            break
+        kept += 1
+    return json.dumps(value[:kept], ensure_ascii=False) + "..."
 
 
 def _clean(text: str) -> str:

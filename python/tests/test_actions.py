@@ -391,7 +391,7 @@ def not_a_decision(*keys: str) -> str:
         ),
         (
             '{"' + "k" * 30 + '": 1, "b": 2, "c": 3, "d": 4}',
-            not_a_decision('"' + "k" * 20 + '"...', '"b"', '"c"', "..."),
+            not_a_decision('"' + "k" * 18 + '"...', '"b"', '"c"', "..."),
         ),
     ],
     ids=["trailing_comma", "comment", "single_quotes", "camel_case", "wrapped", "summary", "many"],
@@ -729,6 +729,16 @@ def test_every_shown_value_is_cut(catalog: Catalog) -> None:
     assert decision.errors == [
         f"standing_order: ally must be an ally's seat or role, got {'1' + '0' * 39}..."
     ]
+    # A string is cut once escaped, quotes included, and only between characters, so no
+    # escape is split and an astral character stays whole.
+    for value, kept in [
+        ("\x00" * 40, "\\u0000" * 6),
+        ('"' * 39, '\\"' * 19),
+        ("\U0001f600" * 50, "\U0001f600" * 38),
+    ]:
+        decision = parse(catalog, {"actions": [{"type": "buy", "item": value}]})
+        assert decision.errors == [f'actions[0]: unknown item "{kept}"...']
+        decision.errors[0].encode("utf-8")
 
 
 def test_unpaired_surrogates_are_replaced(catalog: Catalog) -> None:
@@ -796,7 +806,7 @@ def test_unknown_key_is_named(catalog: Catalog) -> None:
         ({"type": 3}, "type must be a string, got 3"),
         ({"type": "MoveTo"}, 'unknown command type "MoveTo"'),
         ({"type": "fly", "speed": 3}, 'unknown command type "fly"'),
-        ({"type": "x" * 100}, 'unknown command type "' + "x" * 40 + '"...'),
+        ({"type": "x" * 100}, 'unknown command type "' + "x" * 38 + '"...'),
         ({"type": "move_to"}, 'move_to needs "point"'),
         ({"type": "move_to", "point": None}, 'move_to needs "point"'),
         ({"type": "farm", "lane": "jungle"}, 'lane must be "top", "mid", or "bot", got "jungle"'),
