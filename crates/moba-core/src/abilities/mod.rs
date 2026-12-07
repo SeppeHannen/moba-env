@@ -2,8 +2,8 @@
 
 mod summoners;
 
-pub(crate) use summoners::{PendingSummoner, Summoner, cast_summoner, plan_summoner};
-pub use summoners::{heal_amount, smite_damage};
+pub(crate) use summoners::{PendingSummoner, cast_summoner, plan_summoner};
+pub use summoners::{Summoner, heal_amount, smite_damage};
 
 use crate::champions::gravel::{Charge, Landslide, ShatterStrike, StoneSkin};
 use crate::champions::mender::{Bind, Bulwark, Mend, Sanctuary};

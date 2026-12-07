@@ -15,7 +15,7 @@ use std::sync::Arc;
 /// A summoner spell (spec section 6.7): Flash for every seat, Smite for the jungle
 /// seat, Heal for the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Summoner {
+pub enum Summoner {
     Flash,
     Smite,
     Heal,

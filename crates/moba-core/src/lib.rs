@@ -11,6 +11,7 @@ pub mod game;
 pub mod hash;
 pub mod items;
 pub mod jungle;
+pub mod kit_text;
 pub mod map;
 pub mod math;
 pub mod metrics;
