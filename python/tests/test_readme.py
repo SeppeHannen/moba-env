@@ -1,8 +1,10 @@
-"""The README's code cannot rot: every fenced block names its language (rustdoc runs an
-unnamed one as Rust, and `cargo test` runs the Rust ones), and every Python block runs.
+"""The README's code cannot rot: every fenced block names one of `LANGUAGES` (rustdoc
+runs an unnamed one as Rust, and `cargo test` runs the Rust ones), and every Python
+block runs.
 
 A Python block that needs a network or credentials starts with a line beginning with
-`SKIP`, which says why; it is reported as skipped, never passed over silently.
+`# Not run by the README test:`, followed by why; it is reported as skipped, never
+passed over silently.
 """
 
 import re
@@ -12,6 +14,10 @@ import pytest
 
 README = Path(__file__).resolve().parents[2] / "README.md"
 SKIP = "# Not run by the README test:"
+# What a block may be: Python, run here; Rust, which `cargo test` runs as a doctest; or
+# shown and not run. Any other name, such as `py` or `rust,no_run`, would leave a block
+# that looks tested but is not.
+LANGUAGES = {"console", "python", "rust", "sh", "text", "toml"}
 FENCE = re.compile(r"^ *```(.*)$")
 
 
@@ -46,9 +52,9 @@ def test_fenced_blocks_are_read_with_their_lines() -> None:
     ]
 
 
-def test_every_fenced_block_names_its_language() -> None:
-    unnamed = [line for line, language, _ in BLOCKS if not language]
-    assert unnamed == [], f"README.md blocks without a language, by line: {unnamed}"
+def test_every_fenced_block_names_a_language_it_is_run_or_shown_as() -> None:
+    unknown = [(line, language) for line, language, _ in BLOCKS if language not in LANGUAGES]
+    assert unknown == [], f"README.md blocks named none of {sorted(LANGUAGES)}, by line: {unknown}"
 
 
 def test_readme_has_python_and_rust_blocks() -> None:
