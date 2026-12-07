@@ -659,6 +659,29 @@ mod tests {
         }
     }
 
+    /// With no route home, a resetting monster heads straight home rather than stay
+    /// put, and resets there.
+    #[test]
+    fn walled_in_monster_walks_straight_home() {
+        let mut g = sandbox();
+        let home = open_point(0);
+        let m = spawn_monster(&mut g, home, 1000.0);
+        let p = home + east(400.0);
+        let u = g.unit_mut(m).unwrap();
+        u.base.move_speed = 300.0;
+        u.pos = p;
+        u.hp = 500.0;
+        wall_in(&mut g, p);
+        assert!(crate::map::find_path(&g.map.grid, p, home).is_none());
+        g.tick();
+        assert!(state(&g, m).resetting);
+        assert_eq!(g.unit(m).unwrap().path, vec![home]);
+        run_secs(&mut g, 2.0);
+        assert!(!state(&g, m).resetting);
+        assert_eq!(g.unit(m).unwrap().pos, home);
+        assert_eq!(hp(&g, m), 1000.0);
+    }
+
     #[test]
     fn monster_picks_among_same_tick_attackers_at_random() {
         let trials = 40;

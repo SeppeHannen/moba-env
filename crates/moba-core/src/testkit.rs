@@ -137,6 +137,29 @@ pub fn hp(g: &Game, id: UnitId) -> f32 {
     g.unit(id).unwrap().hp
 }
 
+/// Walls `p` in with a square ring of wall from 200 to 300 units out, so that no
+/// route or sight line leads in or out of the 400-wide square round it.
+pub fn wall_in(g: &mut Game, p: Vec2) {
+    let (inner, outer) = (200.0, 300.0);
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        [
+            Vec2::new(p.x + x0, p.y + y0),
+            Vec2::new(p.x + x1, p.y + y0),
+            Vec2::new(p.x + x1, p.y + y1),
+            Vec2::new(p.x + x0, p.y + y1),
+        ]
+    };
+    let grid = &mut std::sync::Arc::make_mut(&mut g.map).grid;
+    for side in [
+        rect(-outer, -outer, outer, -inner),
+        rect(-outer, inner, outer, outer),
+        rect(-outer, -inner, -inner, inner),
+        rect(inner, -inner, outer, inner),
+    ] {
+        grid.add_wall_polygon(&side);
+    }
+}
+
 /// HP a unit regenerates over `ticks` ticks at its current regeneration.
 pub fn regen(g: &Game, id: UnitId, ticks: u32) -> f32 {
     g.unit(id).unwrap().stats.hp_regen * DT * ticks as f32

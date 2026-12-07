@@ -832,6 +832,28 @@ mod tests {
         assert!(closest < 60.0, "back on the lane, closest {closest}");
     }
 
+    /// With no route to its next waypoint, a lane minion heads straight for it rather
+    /// than idle, and gets there.
+    #[test]
+    fn walled_in_minion_walks_straight_for_its_waypoint() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        wall_in(&mut g, p);
+        let lane = g.map.lanes[0][Lane::Mid.index()].clone();
+        let (w, &dest) = (lane.iter().enumerate())
+            .filter(|(_, wp)| wp.distance(p) > 300.0)
+            .min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p)))
+            .unwrap();
+        assert!(crate::map::find_path(&g.map.grid, p, dest).is_none());
+        let m = spawn_lane_minion(&mut g, Team::Blue, Lane::Mid, MinionKind::Melee, p);
+        set_state(&mut g, m, |s| s.waypoint = w);
+        g.tick();
+        assert_eq!(g.unit(m).unwrap().path, vec![dest]);
+        let speed = g.unit(m).unwrap().stats.move_speed;
+        g.advance(secs(dest.distance(p) / speed + 1.0));
+        assert!(state_of(&g, m).waypoint > w, "reached waypoint {w}");
+    }
+
     #[test]
     fn returning_minion_resumes_targeting_after_the_timeout() {
         let mut g = sandbox();
