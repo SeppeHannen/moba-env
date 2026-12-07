@@ -92,9 +92,30 @@ pub struct MetricsSummary {
     pub gold_leader_loses_pct: Option<f32>,
 }
 
+/// What a row of `TARGETS` measures: one variant per row, in row order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Metric {
+    GameLength,
+    CoreDestroyed,
+    BlueWinRate,
+    LanerLevelAt6,
+    LanerLevelAt16,
+    LanerLevelAt35,
+    LanerGpm,
+    JungleGpm,
+    SupportGpm,
+    FirstBigItem,
+    MirrorDuel,
+    KillTtk,
+    FirstOuterTower,
+    GoldLeaderLoses,
+}
+
 /// The acceptable range of one metric.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Target {
+    /// Which value of a `MetricsSummary` it holds (see `measurements`).
+    pub key: Metric,
     pub metric: &'static str,
     pub min: f32,
     pub max: f32,
@@ -104,30 +125,36 @@ pub struct Target {
 
 /// The pacing targets of spec section 6.13, in its row order. "About 6 / 11 / 18
 /// (median within 1)" is a range of 1 either side.
-pub const TARGETS: [Target; 14] = [
-    target("game length (median)", 25.0, 35.0, " min"),
-    target("games ending by core destruction", 80.0, 100.0, "%"),
-    target("Blue win rate", 40.0, 60.0, "%"),
-    target("laner level at 6 min (median)", 5.0, 7.0, ""),
-    target("laner level at 16 min (median)", 10.0, 12.0, ""),
-    target("laner level at 35 min (median)", 17.0, 19.0, ""),
-    target("laner gold per minute (median)", 300.0, 400.0, ""),
-    target("jungle gold per minute (median)", 280.0, 360.0, ""),
-    target("support gold per minute (median)", 200.0, 280.0, ""),
-    target(
-        "first item costing 2,500 or more (median)",
-        9.0,
-        13.0,
-        " min",
-    ),
-    target("mirror duel time-to-kill at level 6", 6.0, 12.0, " s"),
-    target("time-to-kill of champion kills (median)", 6.0, 15.0, " s"),
-    target("first outer tower destroyed (median)", 10.0, 16.0, " min"),
-    target("gold leader at 15 min loses", 15.0, 35.0, "%"),
-];
+#[rustfmt::skip]
+pub const TARGETS: [Target; 14] = {
+    use Metric::*;
+    [
+        target(GameLength, "game length (median)", 25.0, 35.0, " min"),
+        target(CoreDestroyed, "games ending by core destruction", 80.0, 100.0, "%"),
+        target(BlueWinRate, "Blue win rate", 40.0, 60.0, "%"),
+        target(LanerLevelAt6, "laner level at 6 min (median)", 5.0, 7.0, ""),
+        target(LanerLevelAt16, "laner level at 16 min (median)", 10.0, 12.0, ""),
+        target(LanerLevelAt35, "laner level at 35 min (median)", 17.0, 19.0, ""),
+        target(LanerGpm, "laner gold per minute (median)", 300.0, 400.0, ""),
+        target(JungleGpm, "jungle gold per minute (median)", 280.0, 360.0, ""),
+        target(SupportGpm, "support gold per minute (median)", 200.0, 280.0, ""),
+        target(FirstBigItem, "first item costing 2,500 or more (median)", 9.0, 13.0, " min"),
+        target(MirrorDuel, "mirror duel time-to-kill at level 6", 6.0, 12.0, " s"),
+        target(KillTtk, "time-to-kill of champion kills (median)", 6.0, 15.0, " s"),
+        target(FirstOuterTower, "first outer tower destroyed (median)", 10.0, 16.0, " min"),
+        target(GoldLeaderLoses, "gold leader at 15 min loses", 15.0, 35.0, "%"),
+    ]
+};
 
-const fn target(metric: &'static str, min: f32, max: f32, unit: &'static str) -> Target {
+const fn target(
+    key: Metric,
+    metric: &'static str,
+    min: f32,
+    max: f32,
+    unit: &'static str,
+) -> Target {
     Target {
+        key,
         metric,
         min,
         max,
@@ -166,35 +193,40 @@ impl Measurement {
 }
 
 /// Every value of `s` with its target, in `TARGETS` order, with one duel entry per
-/// champion in `s.duel_ttk_secs` (none when it is empty).
+/// champion in `s.duel_ttk_secs` (none when it is empty). Each row's value is picked
+/// by its `key`, so the order of `TARGETS` decides only the order of the result.
 pub fn measurements(s: &MetricsSummary) -> Vec<Measurement> {
-    let row = |i: usize, value: Option<f32>| Measurement {
-        label: TARGETS[i].metric.to_string(),
-        value,
-        target: TARGETS[i],
-    };
-    let mut all = vec![
-        row(0, s.game_length_mins),
-        row(1, s.core_destroyed_pct),
-        row(2, s.blue_win_pct),
-        row(3, s.laner_level[0]),
-        row(4, s.laner_level[1]),
-        row(5, s.laner_level[2]),
-        row(6, s.gpm[0]),
-        row(7, s.gpm[1]),
-        row(8, s.gpm[2]),
-        row(9, s.first_big_item_mins),
-    ];
-    all.extend(s.duel_ttk_secs.iter().map(|&(champ, secs)| Measurement {
-        label: format!("{} ({champ:?})", TARGETS[10].metric),
-        value: Some(secs),
-        target: TARGETS[10],
-    }));
-    all.extend([
-        row(11, s.kill_ttk_secs),
-        row(12, s.first_outer_tower_mins),
-        row(13, s.gold_leader_loses_pct),
-    ]);
+    let mut all = Vec::new();
+    for target in TARGETS {
+        let value = match target.key {
+            Metric::GameLength => s.game_length_mins,
+            Metric::CoreDestroyed => s.core_destroyed_pct,
+            Metric::BlueWinRate => s.blue_win_pct,
+            Metric::LanerLevelAt6 => s.laner_level[0],
+            Metric::LanerLevelAt16 => s.laner_level[1],
+            Metric::LanerLevelAt35 => s.laner_level[2],
+            Metric::LanerGpm => s.gpm[0],
+            Metric::JungleGpm => s.gpm[1],
+            Metric::SupportGpm => s.gpm[2],
+            Metric::FirstBigItem => s.first_big_item_mins,
+            Metric::MirrorDuel => {
+                all.extend(s.duel_ttk_secs.iter().map(|&(champ, secs)| Measurement {
+                    label: format!("{} ({champ:?})", target.metric),
+                    value: Some(secs),
+                    target,
+                }));
+                continue;
+            }
+            Metric::KillTtk => s.kill_ttk_secs,
+            Metric::FirstOuterTower => s.first_outer_tower_mins,
+            Metric::GoldLeaderLoses => s.gold_leader_loses_pct,
+        };
+        all.push(Measurement {
+            label: target.metric.to_string(),
+            value,
+            target,
+        });
+    }
     all
 }
 
@@ -672,6 +704,15 @@ mod tests {
         assert_eq!(misses.len(), 3, "{misses:?}");
         assert!(misses[1].contains("Vesper"), "{misses:?}");
         assert!(misses[2].contains("first outer tower"), "{misses:?}");
+    }
+
+    /// Row `i` of `TARGETS` is keyed by the `i`-th `Metric`, so each metric has
+    /// exactly one row.
+    #[test]
+    fn targets_are_keyed_by_metric_in_row_order() {
+        for (i, t) in TARGETS.iter().enumerate() {
+            assert_eq!(t.key as usize, i, "{}", t.metric);
+        }
     }
 
     #[test]
