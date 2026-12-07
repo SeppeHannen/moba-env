@@ -130,7 +130,7 @@ def test_render_reads_every_state_of_a_game(catalog: Catalog) -> None:
             text = render_observation(obs, catalog)
             lines = text.split("\n")
             assert all(line.strip() == line and line for line in lines), text
-            assert "—" not in text
+            assert "\u2014" not in text
             assert {int(i) for i in IDS.findall(text)} <= observed_ids(obs)
             assert not any(t in text for t in ["None", "[", "{"]), text
             assert set(SNAKE.findall(text)) <= ORDER_TYPES, text
