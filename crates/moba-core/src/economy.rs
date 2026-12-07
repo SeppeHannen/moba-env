@@ -470,9 +470,9 @@ mod tests {
         let b = Balance::default().economy;
         assert_eq!(
             gold(&g, 0),
-            500.0 + b.minion_gold[MinionKind::Melee.index()]
+            start_plus(b.minion_gold[MinionKind::Melee.index()])
         );
-        assert_eq!(gold(&g, 1), 500.0);
+        assert_eq!(gold(&g, 1), start_plus(0.0));
         for s in [0, 1] {
             assert!((g.champion_state(Seat(s)).xp - 39.0).abs() < 1e-3);
         }
@@ -502,7 +502,7 @@ mod tests {
             );
             kill_with(&mut g, Seat(0), m);
             g.tick();
-            assert_eq!(gold(&g, 0), 500.0 + b.minion_gold[kind.index()]);
+            assert_eq!(gold(&g, 0), start_plus(b.minion_gold[kind.index()]));
             assert_eq!(g.champion_state(Seat(0)).xp, b.minion_xp[kind.index()]);
         }
     }
@@ -528,7 +528,7 @@ mod tests {
         );
         g.apply_damage(victim, 1000.0, DamageType::True, Some(killer));
         g.tick();
-        assert_eq!(gold(&g, 0), 500.0);
+        assert_eq!(gold(&g, 0), start_plus(0.0));
         assert_eq!(g.champion_state(Seat(0)).xp, 60.0);
     }
 
@@ -569,8 +569,8 @@ mod tests {
         assert_eq!(gold(&g, 0), kill_gold());
         assert_eq!(gold(&g, 1), assist_gold(2.0));
         assert_eq!(gold(&g, 2), assist_gold(2.0));
-        assert_eq!(gold(&g, 3), 500.0);
-        assert_eq!(gold(&g, 5), 500.0);
+        assert_eq!(gold(&g, 3), start_plus(0.0));
+        assert_eq!(gold(&g, 5), start_plus(0.0));
         let log = |s: u8| g.champion_state(Seat(s)).log.clone();
         assert_eq!((log(0).kills, log(1).assists, log(2).assists), (1, 1, 1));
         assert_eq!(log(5).deaths, 1);
@@ -692,7 +692,7 @@ mod tests {
         kill_with(&mut g, Seat(0), victim);
         g.tick();
         assert_eq!(gold(&g, 0), kill_gold());
-        assert_eq!(gold(&g, 1), 500.0);
+        assert_eq!(gold(&g, 1), start_plus(0.0));
     }
 
     /// Kill credit covers one life: hits taken before a death earn no kill or assist
@@ -811,7 +811,7 @@ mod tests {
         g.apply_damage(victim, 100_000.0, DamageType::True, None);
         g.tick();
         for s in 0..5 {
-            assert_eq!(gold(&g, s), 500.0);
+            assert_eq!(gold(&g, s), start_plus(0.0));
         }
         assert_eq!(g.champion_state(Seat(5)).log.deaths, 1);
         assert!(g.champion_state(Seat(5)).respawn_at.is_some());

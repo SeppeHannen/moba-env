@@ -350,6 +350,7 @@ pub(super) fn build() -> MapData {
 
 #[cfg(test)]
 mod tests {
+    use super::super::grid::cell_of;
     use super::super::*;
     use crate::math::Vec2;
     use crate::rng::Rng;
@@ -702,9 +703,8 @@ mod tests {
     #[test]
     fn walkable_region_is_connected() {
         let m = m();
-        let cell = |p: Vec2| ((p.x / CELL) as usize, (p.y / CELL) as usize);
         let mut seen = vec![false; GRID_W * GRID_W];
-        let start = cell(m.fountains[0]);
+        let start = cell_of(m.fountains[0]).expect("the fountain is on the map");
         let mut stack = vec![start];
         seen[start.1 * GRID_W + start.0] = true;
         let mut reached = 0;

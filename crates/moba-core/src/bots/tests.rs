@@ -272,12 +272,20 @@ fn bots_level_abilities() {
     }
 }
 
+/// Counts every command of the recording, the first 30 minutes of the match: twice
+/// the 15-minute game the milestone 1 plan named, so that each seat's rate rests on
+/// more commands and covers the mid game.
 /// Laners keep one `Push` order for minutes at a time, so a top laner issues
 /// fewer than a hundred commands in a whole match; the floor only makes sure the
 /// rate is measured over a real stream of commands.
 #[test]
 fn bot_reject_rate_under_5pct() {
     let r = recording();
+    assert_eq!(
+        r.samples.len(),
+        RECORD_SECS as usize + 1,
+        "a 30-minute recording"
+    );
     for seat in Seat::ALL {
         let issued = r.issued[seat.0 as usize];
         let rejected: Vec<_> = r.rejects.iter().filter(|r| r.1 == seat).collect();
