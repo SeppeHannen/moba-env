@@ -271,9 +271,60 @@ def assert_invalid(decision: Decision, failure: str) -> None:
     )
 
 
+CUT = "reply cut off inside a JSON object"
+
+
 def test_truncated_json_is_invalid_decision(catalog: Catalog) -> None:
-    text = 'Moving up.\n{"standing_order": {"type": "move_to", "point": [1200, 3'
-    assert_invalid(parse(catalog, text), "no JSON object found")
+    for text in [
+        'Moving up.\n{"standing_order": {"type": "move_to", "point": [1200, 3',
+        # The scan picks the complete inner object, but the reply was cut around it.
+        '{"standing_order": {"type": "hold"}, "actions": [{"type": "rec',
+        '{"standing_order": {"type": "push", "lane": "mid"}, "chat": "pushing m',
+        (
+            'Example: {"standing_order": {"type": "hold"}}. Mine:\n'
+            '{"standing_order": {"type": "retreat"}, "notes": "low'
+        ),
+        "```json\n{",
+        # A second answer, cut: the last complete object is inside it, not the first.
+        (
+            '{"standing_order": {"type": "farm", "lane": "bot"}}\n'
+            '{"standing_order": {"type": "hold"}, "cha'
+        ),
+    ]:
+        assert_invalid(parse(catalog, text), CUT)
+
+
+# A reply with every kind of value: each proper prefix of its object is a cut reply.
+RICH_REPLY = (
+    '{"standing_order": {"type": "move_to", "point": [-1.5e+3, 20]}, "chat": "a\\"b\\u00e9 c",'
+    ' "x": [true, false, null, NaN, -Infinity, 0.25E-2, {}], "notes": "\\ud83d\\ude00"}'
+)
+
+
+@pytest.mark.parametrize(
+    "reply", [RICH_REPLY, *map(json.dumps, EXAMPLE_DECISIONS)], ids=lambda r: r[:30]
+)
+def test_every_cut_of_a_reply_is_invalid(catalog: Catalog, reply: str) -> None:
+    """Wherever a reply is cut inside its object (in a key, a string, an escape, a
+    number, a literal, or between them), the decision says it was cut off."""
+    assert parse(catalog, reply).valid
+    for end in range(1, len(reply)):
+        decision = parse(catalog, "Thinking it over.\n" + reply[:end])
+        assert decision.failure == CUT, reply[:end]
+
+
+def test_complete_answer_stands_before_a_stray_brace(catalog: Catalog) -> None:
+    answer = '{"standing_order": {"type": "farm", "lane": "bot"}}'
+    for after in [
+        "\nIn JSON, use { for objects and } to close them.",
+        ' I also thought of {"x"} and {"y": }.',
+        "\nThat is all {",
+        # An unclosed object after the complete answer does not replace it.
+        '\n{"chat": "and one more thi',
+    ]:
+        decision = parse(catalog, answer + after)
+        assert decision.valid, after
+        assert decision.standing_order == {"type": "farm", "lane": "bot"}, after
 
 
 @pytest.mark.parametrize("text", ["", "   ", "I will farm top.", "{standing_order: hold}"])
@@ -287,7 +338,7 @@ def test_none_text_is_invalid_decision(catalog: Catalog) -> None:
 
 def test_top_level_array_is_invalid_decision(catalog: Catalog) -> None:
     assert_invalid(parse(catalog, '["hold"]'), "no JSON object found")
-    assert_invalid(parse(catalog, '[{"type": "hold"'), "no JSON object found")
+    assert_invalid(parse(catalog, '[{"type": "hold"'), CUT)
     # An array holding an object yields the object: the model meant it.
     wrapped = parse(catalog, '[{"standing_order": {"type": "hold"}}]')
     assert wrapped.valid and wrapped.standing_order == {"type": "hold"}

@@ -24,8 +24,9 @@ MAX_NOTES_CHARS = 2000
 class Decision:
     """A model's reply, read.
 
-    `valid` is `False` only when there is no reply or no JSON object in it; `failure`
-    then says which and nothing else is set, so the previous standing order stays.
+    `valid` is `False` only when there is no reply, no JSON object in it, or it is cut
+    off inside one; `failure` then says which and nothing else is set, so the previous
+    standing order stays.
     A valid decision carries only commands in the strict form `Engine.issue` takes,
     none of which makes it raise: each order or action that could not be read is
     dropped, with a line in `errors` for the model's next turn. `standing_order` is
@@ -336,10 +337,59 @@ ACTION_FORMAT = "\n".join(
     ]
 )
 
-# Where a JSON object can start: `{`, any JSON whitespace, then `"` or `}`. The decoder
-# refuses any other `{` at once, but its error counts lines from the start of the text,
-# so trying every `{` in a long reply of braces would take quadratic time.
-_OBJECT_START = re.compile(r'\{[ \t\n\r]*["}]')
+# Where a JSON object can start: `{`, any JSON whitespace, then `"`, `}`, or the end of
+# the text. The decoder refuses any other `{` at once, but its error counts lines from
+# the start of the text, so trying every `{` in a long reply of braces would take
+# quadratic time.
+_OBJECT_START = re.compile(r'\{[ \t\n\r]*(?:["}]|\Z)')
+
+# What the decoder stops at when the text ends partway through a value, from where its
+# error points to the end: whitespace (a key, value, or delimiter was still to come), a
+# literal or `-` cut short where a value was expected, a number's point or exponent
+# before its digits, or a `\u` escape before its four hex digits. ("Unterminated string"
+# needs no pattern: the string ran to the end.)
+_CUT_SPACE = re.compile(r"[ \t\n\r]*")
+_CUT_VALUE = re.compile(r"-?(I(n(f(i(n(i(t)?)?)?)?)?)?)?|t(r(u)?)?|f(a(l(s)?)?)?|n(u(l)?)?|N(a)?")
+_CUT_NUMBER = re.compile(r"\.|[eE][-+]?")
+_CUT_ESCAPE = re.compile(r"u[0-9a-fA-F]{0,3}")
+
+
+def _ended(text: str, error: json.JSONDecodeError) -> bool:
+    """Whether decoding failed only because `text` ended: more text could have fixed it."""
+    pos, msg = error.pos, error.msg
+    if _CUT_SPACE.fullmatch(text, pos) or msg.startswith("Unterminated string"):
+        return True
+    if msg == "Expecting value":
+        return _CUT_VALUE.fullmatch(text, pos) is not None
+    if msg == "Expecting ',' delimiter":
+        return text[pos - 1].isdigit() and _CUT_NUMBER.fullmatch(text, pos) is not None
+    if msg.startswith("Invalid \\uXXXX escape"):
+        return _CUT_ESCAPE.fullmatch(text, pos) is not None
+    return False
+
+
+def _scan(text: str) -> tuple[dict[str, Any] | None, bool]:
+    """The last JSON object in `text` outside any other, and whether the text is cut off
+    inside an object: it ends inside an object still open, and the last complete object,
+    if there is one, is inside that one."""
+    decoder = json.JSONDecoder()
+    found, found_at, cut_at = None, -1, -1
+    i = 0
+    while (start := _OBJECT_START.search(text, i)) is not None:
+        at = start.start()
+        try:
+            found, i = decoder.raw_decode(text, at)
+            found_at = at
+            continue
+        except json.JSONDecodeError as error:
+            if cut_at < 0 and _ended(text, error):
+                # Open to the end, so every later object is inside it.
+                cut_at = at
+        except (ValueError, RecursionError):
+            # Ints beyond Python's digit limit; nesting deeper than the stack.
+            pass
+        i = at + 1
+    return found, cut_at >= 0 and (found is None or found_at > cut_at)
 
 
 def extract_last_json_object(text: str) -> dict[str, Any] | None:
@@ -354,19 +404,9 @@ def extract_last_json_object(text: str) -> dict[str, Any] | None:
     Two consequences of the scan: an array holding objects yields its last object (a
     model that wraps its answer in a list meant the object), while an array of anything
     else yields nothing; and a cut-off object yields the last complete object inside it,
-    if any.
+    if any, which `parse_decision` refuses as a cut-off reply.
     """
-    decoder = json.JSONDecoder()
-    found = None
-    i = 0
-    while (start := _OBJECT_START.search(text, i)) is not None:
-        try:
-            found, i = decoder.raw_decode(text, start.start())
-        except (ValueError, RecursionError):
-            # ValueError covers JSONDecodeError and ints beyond Python's digit limit;
-            # RecursionError, nesting deeper than the stack.
-            i = start.start() + 1
-    return found
+    return _scan(text)[0]
 
 
 def parse_decision(text: str | None, seat: int, catalog: Catalog) -> Decision:
@@ -377,10 +417,18 @@ def parse_decision(text: str | None, seat: int, catalog: Catalog) -> Decision:
     key (there or inside a command) whose value is `null` counts as absent. Names
     resolve through `catalog`: landmarks, camps, items, and roles in any case and
     spacing.
+
+    A reply cut off inside a JSON object is invalid, so the model learns it was cut: it
+    ends inside an object still open, and the last complete object, if there is one, is
+    inside that one. So an object left open after a complete answer (a stray `{"` at the
+    end) does not replace the answer, and a `{` that fails before the end (prose such
+    as "use { for objects") is no cut at all.
     """
     if text is None:
         return _invalid("no response")
-    found = extract_last_json_object(text)
+    found, cut = _scan(text)
+    if cut:
+        return _invalid("reply cut off inside a JSON object")
     if found is None:
         return _invalid("no JSON object found")
     ctx = _Context(seat, catalog)
