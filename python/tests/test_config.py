@@ -338,6 +338,18 @@ def test_load_config_keeps_the_text(tmp_path: Path) -> None:
         load_config(tmp_path / "missing.toml")
 
 
+def test_load_config_says_once_which_file_it_cannot_read_and_why(tmp_path: Path) -> None:
+    missing = tmp_path / "missing.toml"
+    with pytest.raises(ConfigError) as e:
+        load_config(missing)
+    assert str(e.value) == f"cannot read {missing}: No such file or directory"
+    latin = tmp_path / "latin.toml"
+    latin.write_bytes("seed = 1 # café".encode("latin-1"))
+    with pytest.raises(ConfigError) as e:
+        load_config(latin)
+    assert str(e.value).startswith(f"cannot read {latin}: 'utf-8' codec can't decode byte 0xe9")
+
+
 def test_roles_and_teams_are_the_engine_seats() -> None:
     seats = Engine(1).catalog()["seats"]
     assert [(s["team"], s["role"]) for s in seats] == [(t, r) for t in TEAMS for r in ROLES]

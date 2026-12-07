@@ -107,7 +107,9 @@ def load_config(path: Path) -> MatchConfig:
     """The config in the file at `path` (`parse_config`)."""
     try:
         text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as e:
+    except OSError as e:
+        raise ConfigError(f"cannot read {path}: {e.strerror or e}") from None
+    except UnicodeError as e:
         raise ConfigError(f"cannot read {path}: {e}") from None
     return parse_config(text)
 
