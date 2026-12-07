@@ -31,6 +31,7 @@ pub mod unit;
 pub mod vision;
 
 pub use balance::Balance;
+pub use bots::BotSeats;
 pub use events::Event;
 pub use game::{EndReason, Game, GameConfig, Outcome, TeamStats};
 pub use hash::StateHasher;

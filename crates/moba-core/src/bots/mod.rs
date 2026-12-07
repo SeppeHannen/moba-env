@@ -23,7 +23,7 @@ mod support;
 #[cfg(test)]
 mod tests;
 
-pub use driver::{run_bot_match, run_bot_match_with};
+pub use driver::{BotSeats, run_bot_match, run_bot_match_with};
 
 use crate::balance::Balance;
 use crate::champions::ChampionKind;

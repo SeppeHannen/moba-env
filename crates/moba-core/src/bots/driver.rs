@@ -1,5 +1,6 @@
 //! Bot matches: every seat's bot observes on its turn, and its commands are issued
-//! (see `BotSeats`).
+//! (see `BotSeats`, which can also play only some seats, leaving the rest to the
+//! caller).
 
 use super::ScriptedBot;
 use crate::game::{Game, GameConfig};
@@ -30,8 +31,10 @@ pub fn run_bot_match_with(
     game
 }
 
-/// The ten bots of a match, when each last observed, and what they issued.
-pub(crate) struct BotSeats {
+/// Scripted bots for some or all seats of a match, when each last observed, and what
+/// they issued. Seats without a bot are left to the caller.
+pub struct BotSeats {
+    /// In seat order.
     bots: Vec<ScriptedBot>,
     every: u32,
     since: [Tick; 10],
@@ -42,12 +45,25 @@ pub(crate) struct BotSeats {
 }
 
 impl BotSeats {
-    pub(crate) fn new(game: &Game, decide_every_ticks: u32) -> BotSeats {
+    /// Bots for all ten seats.
+    pub fn new(game: &Game, decide_every_ticks: u32) -> BotSeats {
+        BotSeats::for_seats(game, decide_every_ticks, &Seat::ALL)
+    }
+
+    /// Bots for `seats` only, each deciding every `decide_every_ticks` ticks. A seat
+    /// must be listed at most once; with none listed, no bot ever issues anything.
+    pub fn for_seats(game: &Game, decide_every_ticks: u32, seats: &[Seat]) -> BotSeats {
         let config = &game.config;
+        let mut seats = seats.to_vec();
+        seats.sort();
+        debug_assert!(
+            seats.windows(2).all(|w| w[0] != w[1]),
+            "a seat listed twice: {seats:?}"
+        );
         BotSeats {
-            bots: Seat::ALL
+            bots: (seats.into_iter())
                 .map(|s| ScriptedBot::with_balance(s, config.seed, Arc::clone(&config.balance)))
-                .into(),
+                .collect(),
             every: decide_every_ticks.max(1),
             since: [0; 10],
             issued: [0; 10],
@@ -55,26 +71,31 @@ impl BotSeats {
         }
     }
 
-    /// The seats due on this tick decide and their commands are issued. Every due seat
-    /// observes before any of them acts, so none sees what another did this tick.
-    pub(crate) fn decide(&mut self, game: &mut Game) {
+    /// The seats due on this tick decide and their commands are issued, in seat
+    /// order. Every due seat observes before any of them acts, so none sees what
+    /// another did this tick. Returns each command issued, in issue order, with the
+    /// result `Game::issue_observed` gave it.
+    pub fn decide(&mut self, game: &mut Game) -> Vec<(Seat, Command, Result<(), Reject>)> {
         let now = game.tick;
-        let observed: Vec<SeatObservation> = Seat::ALL
-            .into_iter()
-            .filter(|&s| due(s, now, self.every))
-            .map(|s| game.observe(s, self.since[s.0 as usize]))
+        let observed: Vec<(usize, SeatObservation)> = (self.bots.iter().enumerate())
+            .filter(|(_, bot)| due(bot.seat, now, self.every))
+            .map(|(k, bot)| (k, game.observe(bot.seat, self.since[bot.seat.0 as usize])))
             .collect();
         let map = Arc::clone(&game.map);
-        for obs in observed {
+        let mut issued = Vec::new();
+        for (k, obs) in observed {
             let i = obs.seat.0 as usize;
             self.since[i] = obs.tick;
-            for cmd in self.bots[i].decide(&obs, &map) {
+            for cmd in self.bots[k].decide(&obs, &map) {
                 self.issued[i] += 1;
-                if let Err(reason) = game.issue_observed(obs.seat, cmd.clone()) {
-                    self.rejects.push((now, obs.seat, cmd, reason));
+                let result = game.issue_observed(obs.seat, cmd.clone());
+                if let Err(reason) = result {
+                    self.rejects.push((now, obs.seat, cmd.clone(), reason));
                 }
+                issued.push((obs.seat, cmd, result));
             }
         }
+        issued
     }
 }
 

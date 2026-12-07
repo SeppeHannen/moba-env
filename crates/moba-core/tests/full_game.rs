@@ -7,7 +7,7 @@
 
 use moba_core::bots::{run_bot_match, run_bot_match_with};
 use moba_core::metrics::{MatchMetrics, Metric, collect_metrics, duels, summarize, target_misses};
-use moba_core::{Balance, Game, GameConfig, TICKS_PER_SEC, Tick};
+use moba_core::{Balance, BotSeats, Game, GameConfig, Seat, TICKS_PER_SEC, Tick};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -60,6 +60,29 @@ fn same_seed_same_hashes() {
 #[test]
 fn different_seeds_diverge() {
     assert_ne!(hashes(1).last(), hashes(2).last());
+}
+
+/// `BotSeats` for every seat, driven by hand as a harness drives it, plays the same
+/// seed 1 match as `run_bot_match`: hash for hash, to the same final hash.
+#[test]
+fn bot_seats_for_all_equals_run_bot_match() {
+    let capped = GameConfig {
+        max_game_secs: SECS,
+        ..config(1)
+    };
+    let mut game = Game::new(capped.clone());
+    let mut seats = BotSeats::for_seats(&game, DECIDE_EVERY, &Seat::ALL);
+    let mut by_hand = Vec::new();
+    while game.outcome.is_none() {
+        seats.decide(&mut game);
+        game.tick();
+        if game.tick.is_multiple_of(HASH_EVERY) {
+            by_hand.push(game.state_hash());
+        }
+    }
+    let (hashes, played) = play(capped);
+    assert_eq!(by_hand, hashes);
+    assert_eq!(game.state_hash(), played.state_hash());
 }
 
 /// A whole default match, played twice, agrees hash for hash, and at the end on its

@@ -612,6 +612,72 @@ fn bot_match_is_deterministic_and_ends_at_the_cap() {
     assert_eq!(a.events, b.events);
 }
 
+/// Bots for Blue's seats only: Red's champions keep their starting `Hold` and stay
+/// in their fountain for a minute of game time, while Blue's bots play.
+#[test]
+fn bot_seats_leave_other_seats_alone() {
+    let mut g = Game::new(GameConfig::default());
+    let (blue, red) = Seat::ALL.split_at(5);
+    let start = red.iter().map(|&s| g.champion(s).pos).collect::<Vec<_>>();
+    let mut seats = BotSeats::for_seats(&g, EVERY, blue);
+    for _ in 0..secs(60.0) {
+        seats.decide(&mut g);
+        g.tick();
+        for (&seat, &pos) in red.iter().zip(&start) {
+            let order = &g.champion_state(seat).order;
+            assert_eq!(*order, StandingOrder::Hold, "{seat:?} at tick {}", g.tick);
+            assert_eq!(g.champion(seat).pos, pos, "{seat:?} at tick {}", g.tick);
+        }
+    }
+    let issued = seats.issued;
+    assert!(blue.iter().all(|s| issued[s.0 as usize] > 0), "{issued:?}");
+    assert!(red.iter().all(|s| issued[s.0 as usize] == 0), "{issued:?}");
+}
+
+/// `decide` returns every command the due bots issued on its tick, in issue order,
+/// each with the result `issue_observed` gave it: as many per seat as `issued`
+/// counts, and its refused ones exactly those added to `rejects`. The bots believe
+/// every item costs 1 gold, so the game refuses some of their purchases.
+#[test]
+fn decide_returns_issued_commands() {
+    let mut cheap = Balance::default();
+    for item in &mut cheap.items {
+        item.cost = 1.0;
+    }
+    let believed = Game::new(GameConfig {
+        balance: Arc::new(cheap),
+        ..GameConfig::default()
+    });
+    let mut g = Game::new(GameConfig::default());
+    let mut seats = BotSeats::for_seats(&believed, EVERY, &Seat::ALL);
+    let (mut accepted, mut refused) = (0, 0);
+    for _ in 0..secs(30.0) {
+        let (issued, rejected) = (seats.issued, seats.rejects.len());
+        let now = g.tick;
+        let out = seats.decide(&mut g);
+        for seat in Seat::ALL {
+            let i = seat.0 as usize;
+            let n = out.iter().filter(|(s, ..)| *s == seat).count();
+            assert_eq!(
+                n as u32,
+                seats.issued[i] - issued[i],
+                "{seat:?} at tick {now}"
+            );
+        }
+        let errs: Vec<_> = (out.iter())
+            .filter_map(|(s, c, r)| r.err().map(|e| (now, *s, c.clone(), e)))
+            .collect();
+        assert_eq!(errs, seats.rejects[rejected..], "tick {now}");
+        refused += errs.len();
+        accepted += out.len() - errs.len();
+        g.tick();
+    }
+    assert!(
+        accepted > 0 && refused > 0,
+        "{accepted} accepted, {refused} refused"
+    );
+}
+
 #[test]
 fn on_tick_sees_every_tick() {
     let config = GameConfig {
