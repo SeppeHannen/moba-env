@@ -621,8 +621,9 @@ mod tests {
         );
     }
 
-    /// Shots a tower needs to kill a freshly spawned minion that stands still.
-    fn tower_shots_to_kill(kind: MinionKind, at_secs: f32) -> u32 {
+    /// Shots a tower needs to kill a freshly spawned minion that stands still, starting
+    /// at `hp_frac` of its max HP.
+    fn tower_shots_to_kill(kind: MinionKind, at_secs: f32, hp_frac: f32) -> u32 {
         let mut g = sandbox();
         g.tick = secs(at_secs);
         let tower = crate::structures::structure_id(
@@ -639,6 +640,7 @@ mod tests {
         let u = g.unit_mut(m).unwrap();
         u.base.move_speed = 0.0;
         u.base.attack_speed = 0.0;
+        u.hp = u.stats.max_hp * hp_frac;
         let (mut shots, mut hp) = (0, g.unit(m).unwrap().hp);
         for _ in 0..secs(30.0) {
             g.tick();
@@ -651,15 +653,19 @@ mod tests {
         panic!("minion survived");
     }
 
+    /// Spec section 6.3: towers kill melee and caster minions in two to three shots,
+    /// three from full HP at any game time and two once they have lost a fifth of it.
     #[test]
     fn towers_kill_melee_and_casters_in_two_to_three_shots() {
         for kind in [MinionKind::Melee, MinionKind::Caster] {
             for t in [0.0, 600.0, 2000.0] {
-                let n = tower_shots_to_kill(kind, t);
-                assert!((2..=3).contains(&n), "{kind:?} at {t}: {n} shots");
+                for (hp_frac, want) in [(1.0, 3), (0.85, 3), (0.75, 2)] {
+                    let n = tower_shots_to_kill(kind, t, hp_frac);
+                    assert_eq!(n, want, "{kind:?} at {t} s from {hp_frac} of max HP");
+                }
             }
         }
-        assert!(tower_shots_to_kill(MinionKind::Siege, 0.0) > 3);
+        assert!(tower_shots_to_kill(MinionKind::Siege, 0.0, 1.0) > 3);
     }
 
     /// Two champions of one team land lethal hits on a minion of the other team in

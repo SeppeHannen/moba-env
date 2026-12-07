@@ -645,6 +645,77 @@ mod tests {
             }));
     }
 
+    /// Once every barracks of a team stands again, its core towers are invulnerable
+    /// again, and one keeps the damage it took while exposed.
+    #[test]
+    fn barracks_respawn_protects_core_towers_again() {
+        let mut g = sandbox();
+        let team = Team::Blue;
+        raze(&mut g, team, |k| {
+            k == StructureKind::Tower {
+                lane: Lane::Top,
+                tier: Base,
+            }
+        });
+        destroy(&mut g, team, StructureKind::Barracks { lane: Lane::Top });
+        let ct = sid(&g, team, StructureKind::CoreTower { index: 1 });
+        let full = hp(&g, ct);
+        assert!(is_vulnerable(&g, ct));
+        assert_eq!(g.apply_damage(ct, 500.0, DamageType::True, None), 500.0);
+        g.advance(secs(240.0));
+        assert!(!is_vulnerable(&g, ct));
+        assert_eq!(g.apply_damage(ct, 500.0, DamageType::True, None), 0.0);
+        assert_eq!(hp(&g, ct), full - 500.0);
+    }
+
+    /// Structures next to each other in the order of destruction never fall on one
+    /// tick, whichever is hit first: the next one stays invulnerable until the death
+    /// phase settles the one before it. Core towers do not guard each other, so both
+    /// can fall on one tick, but the core they guard takes nothing on that tick.
+    #[test]
+    fn adjacent_structures_never_fall_on_the_same_tick() {
+        let tower = |tier| StructureKind::Tower {
+            lane: Lane::Mid,
+            tier,
+        };
+        for hit_first in [Outer, Inner] {
+            let mut g = sandbox();
+            let (outer, inner) = (
+                sid(&g, Team::Blue, tower(Outer)),
+                sid(&g, Team::Blue, tower(Inner)),
+            );
+            let order = if hit_first == Outer {
+                [outer, inner]
+            } else {
+                [inner, outer]
+            };
+            for id in order {
+                g.apply_damage(id, 1.0e6, DamageType::True, None);
+            }
+            g.tick();
+            assert!(!alive(&g, outer), "{hit_first:?} first");
+            assert_eq!(
+                hp(&g, inner),
+                g.unit(inner).unwrap().stats.max_hp,
+                "{hit_first:?} first"
+            );
+            assert!(is_vulnerable(&g, inner), "{hit_first:?} first");
+        }
+        let mut g = sandbox();
+        raze(&mut g, Team::Blue, |k| {
+            k == StructureKind::Barracks { lane: Lane::Top }
+        });
+        let ct = |index| sid(&g, Team::Blue, StructureKind::CoreTower { index });
+        let (ct1, ct2, core) = (ct(1), ct(2), sid(&g, Team::Blue, StructureKind::Core));
+        for id in [ct1, ct2, core] {
+            g.apply_damage(id, 1.0e6, DamageType::True, None);
+        }
+        g.tick();
+        assert!(!alive(&g, ct1) && !alive(&g, ct2));
+        assert_eq!(hp(&g, core), g.unit(core).unwrap().stats.max_hp);
+        assert!(g.outcome.is_none());
+    }
+
     #[test]
     fn fountain_heals_and_kills() {
         let mut g = sandbox();
