@@ -363,7 +363,7 @@ mod tests {
         let blue_fountain = map.fountains[crate::types::Team::Blue.index()];
         // The nearest point of the map, half a unit inside the edges it leaves out.
         let onto_map =
-            |p: Vec2| Vec2::new(p.x.max(0.0).min(MAP_SIZE - 0.5), p.y.max(0.5).min(MAP_SIZE));
+            |p: Vec2| Vec2::new(p.x.clamp(0.0, MAP_SIZE - 0.5), p.y.clamp(0.5, MAP_SIZE));
         let expected = |p: Vec2| {
             let p = onto_map(p);
             if g.is_walkable(p) {
