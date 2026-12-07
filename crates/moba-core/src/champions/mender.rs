@@ -319,6 +319,23 @@ mod tests {
         assert_eq!(u.stats.move_speed, speed);
     }
 
+    /// Bulwark refuses an ally just beyond its range, edge to edge, costing nothing,
+    /// and takes one at the edge.
+    #[test]
+    fn bulwark_needs_an_ally_in_range() {
+        let (mut g, p) = mender_at_open_point();
+        let reach = def(&g, Slot::E).range + 2.0 * g.balance().combat.champion_radius;
+        let gravel = g.champion_id(Seat(0));
+        let bulwark = |g: &mut Game| issue_cast(g, MENDER, Slot::E, CastTarget::Unit(gravel));
+        let mana = g.champion(MENDER).mana;
+        place(&mut g, Seat(0), p + east(reach + 1.0));
+        assert_eq!(bulwark(&mut g), Err(Reject::OutOfRange));
+        assert_eq!(g.champion(MENDER).mana, mana);
+        assert_eq!(g.champion_state(MENDER).ready_at, [0; 4]);
+        place(&mut g, Seat(0), p + east(reach));
+        assert_eq!(bulwark(&mut g), Ok(()));
+    }
+
     #[test]
     fn sanctuary_heals_and_reduces_damage_taken_25pct() {
         let (mut g, p) = mender_at_open_point();

@@ -290,6 +290,27 @@ mod tests {
         assert_eq!(g.champion(RED_VESPER).stats.move_speed, speed);
     }
 
+    /// Hunt takes only an enemy champion within its range, edge to edge: a minion, or
+    /// a champion in sight just beyond the range, is refused and costs nothing, and
+    /// one at the edge is taken.
+    #[test]
+    fn hunt_needs_an_enemy_champion_in_range() {
+        let (mut g, p) = thorn_at_open_point();
+        let reach = def(&g, Slot::R).range + 2.0 * g.balance().combat.champion_radius;
+        let minion = spawn_dummy(&mut g, Some(Team::Red), p + east(300.0), 1000.0);
+        let vesper = g.champion_id(RED_VESPER);
+        let hunt = |g: &mut Game, t| issue_cast(g, THORN, Slot::R, CastTarget::Unit(t));
+        let mana = g.champion(THORN).mana;
+        assert_eq!(hunt(&mut g, minion), Err(Reject::InvalidTarget));
+        place(&mut g, RED_VESPER, p + east(reach + 1.0));
+        assert!(crate::vision::is_visible(&g, Team::Blue, vesper));
+        assert_eq!(hunt(&mut g, vesper), Err(Reject::OutOfRange));
+        assert_eq!(g.champion(THORN).mana, mana);
+        assert_eq!(g.champion_state(THORN).ready_at, [0; 4]);
+        place(&mut g, RED_VESPER, p + east(reach));
+        assert_eq!(hunt(&mut g, vesper), Ok(()));
+    }
+
     #[test]
     fn hunt_damage_scales_with_missing_hp() {
         let g = sandbox();

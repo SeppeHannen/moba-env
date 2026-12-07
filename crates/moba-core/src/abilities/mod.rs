@@ -989,6 +989,53 @@ mod tests {
         assert_eq!(hp(&g, monster), 1000.0 - smite_damage(&b, 5));
     }
 
+    /// Smite and Heal are refused while their caster is stunned, costing nothing, and
+    /// allowed once the stun is over.
+    #[test]
+    fn smite_and_heal_are_disabled_while_stunned() {
+        let mut g = sandbox();
+        let p = open_point(0);
+        let (thorn, gravel) = (Seat(1), Seat(0));
+        place(&mut g, thorn, p);
+        place(&mut g, gravel, p + Vec2::new(0.0, 300.0));
+        let minion = spawn_dummy(&mut g, Some(Team::Red), p + east(200.0), 1000.0);
+        for seat in [thorn, gravel] {
+            let id = g.champion_id(seat);
+            apply_status(&mut g, id, StatusKind::Stun, 1.0, None);
+        }
+        assert_eq!(smite(&mut g, thorn, minion), Err(Reject::Disabled));
+        assert_eq!(heal(&mut g, gravel), Err(Reject::Disabled));
+        for seat in [thorn, gravel] {
+            assert_eq!(g.champion_state(seat).spell_ready_at, 0);
+        }
+        run_secs(&mut g, 1.0);
+        assert_eq!(smite(&mut g, thorn, minion), Ok(()));
+        assert_eq!(heal(&mut g, gravel), Ok(()));
+    }
+
+    /// Heal reaches the lowest ally at the edge of its range, edge to edge, but not one
+    /// just beyond it.
+    #[test]
+    fn heal_reaches_an_ally_at_the_edge_of_its_range() {
+        for (beyond, healed) in [(0.0, true), (1.0, false)] {
+            let mut g = sandbox();
+            let b = g.balance().summoners.clone();
+            let p = open_point(0);
+            let reach = b.heal_range + 2.0 * g.balance().combat.champion_radius;
+            place(&mut g, Seat(0), p);
+            place(&mut g, Seat(2), p + east(reach + beyond));
+            let id = g.champion_id(Seat(2));
+            let u = g.unit_mut(id).unwrap();
+            u.hp = u.stats.max_hp / 2.0;
+            let before = u.hp;
+            heal(&mut g, Seat(0)).unwrap();
+            g.tick();
+            let amount = if healed { heal_amount(&b, 1) } else { 0.0 };
+            let want = before + regen(&g, id, 1) + amount;
+            assert_close(g.champion(Seat(2)).hp, want);
+        }
+    }
+
     #[test]
     fn tied_heals_agree_in_both_issue_orders() {
         let p = open_point(0);
