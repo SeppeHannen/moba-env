@@ -118,7 +118,7 @@ impl Metric {
     pub fn target(self) -> &'static Target {
         const ROWS: &[Target] = &TARGETS;
         ROWS.iter()
-            .find(|t| t.key == self)
+            .find(|t| t.metric == self)
             .expect("TARGETS has a row for every metric")
     }
 }
@@ -127,8 +127,9 @@ impl Metric {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Target {
     /// Which value of a `MetricsSummary` it holds (see `measurements`).
-    pub key: Metric,
-    pub metric: &'static str,
+    pub metric: Metric,
+    /// Its printed name.
+    pub label: &'static str,
     pub min: f32,
     pub max: f32,
     /// Printed after values, including any leading space.
@@ -159,15 +160,15 @@ pub const TARGETS: [Target; 14] = {
 };
 
 const fn target(
-    key: Metric,
-    metric: &'static str,
+    metric: Metric,
+    label: &'static str,
     min: f32,
     max: f32,
     unit: &'static str,
 ) -> Target {
     Target {
-        key,
         metric,
+        label,
         min,
         max,
         unit,
@@ -189,7 +190,7 @@ impl Target {
 /// One summary value held to its target.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Measurement {
-    /// The target's metric, naming the champion for a duel.
+    /// The target's label, naming the champion for a duel.
     pub label: String,
     pub value: Option<f32>,
     pub target: Target,
@@ -206,19 +207,19 @@ impl Measurement {
 
 /// Every value of `s` with its target, in `TARGETS` order, with one duel entry per
 /// champion in `s.duel_ttk_secs` (none when it is empty). Each row's value is picked
-/// by its `key`, so the order of `TARGETS` decides only the order of the result. The
+/// by its `metric`, so the order of `TARGETS` decides only the order of the result. The
 /// Blue win rate of fewer than 40 games has no value, its label giving the count.
 pub fn measurements(s: &MetricsSummary) -> Vec<Measurement> {
     let mut all = Vec::new();
     for target in TARGETS {
-        let value = match target.key {
+        let value = match target.metric {
             Metric::GameLength => s.game_length_mins,
             Metric::CoreDestroyed => s.core_destroyed_pct,
             Metric::BlueWinRate if s.games < SIDE_BALANCE_GAMES => {
                 all.push(Measurement {
                     label: format!(
                         "{} ({} games, {SIDE_BALANCE_GAMES} or more needed)",
-                        target.metric, s.games
+                        target.label, s.games
                     ),
                     value: None,
                     target,
@@ -235,7 +236,7 @@ pub fn measurements(s: &MetricsSummary) -> Vec<Measurement> {
             Metric::FirstBigItem => s.first_big_item_mins,
             Metric::MirrorDuel => {
                 all.extend(s.duel_ttk_secs.iter().map(|&(champ, secs)| Measurement {
-                    label: format!("{} ({champ:?})", target.metric),
+                    label: format!("{} ({champ:?})", target.label),
                     value: Some(secs),
                     target,
                 }));
@@ -246,7 +247,7 @@ pub fn measurements(s: &MetricsSummary) -> Vec<Measurement> {
             Metric::GoldLeaderLoses => s.gold_leader_loses_pct,
         };
         all.push(Measurement {
-            label: target.metric.to_string(),
+            label: target.label.to_string(),
             value,
             target,
         });
@@ -768,7 +769,7 @@ mod tests {
         assert_eq!(TARGETS.len(), all.len(), "one row per metric");
         for (i, (t, m)) in TARGETS.iter().zip(all).enumerate() {
             assert_eq!(m as usize, i, "{m:?} is listed in declaration order");
-            assert_eq!(t.key, m, "{}", t.metric);
+            assert_eq!(t.metric, m, "{}", t.label);
         }
     }
 
@@ -776,7 +777,7 @@ mod tests {
     fn measurements_cover_every_target() {
         let all = measurements(&on_target());
         for t in &TARGETS {
-            assert!(all.iter().any(|m| m.target == *t), "{}", t.metric);
+            assert!(all.iter().any(|m| m.target == *t), "{}", t.label);
         }
         assert_eq!(all.len(), TARGETS.len() - 1 + ChampionKind::ALL.len());
     }
