@@ -19,6 +19,7 @@ mod _core {
         m.add(
             "DEFAULT_MAX_GAME_SECS",
             moba_core::GameConfig::default().max_game_secs,
-        )
+        )?;
+        m.add("TICKS_PER_SEC", moba_core::TICKS_PER_SEC)
     }
 }

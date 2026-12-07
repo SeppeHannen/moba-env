@@ -30,6 +30,8 @@ from typing import Any, Literal, TypedDict, final
 __version__: str
 DEFAULT_MAX_GAME_SECS: int
 """`max_game_secs` when `Engine` is given none: the core's `GameConfig` default."""
+TICKS_PER_SEC: int
+"""Ticks in a game second, as the catalog's `ticks_per_sec` gives it."""
 
 # Stub-only: `Engine.outcome` returns a plain dict of this shape.
 class _Outcome(TypedDict):

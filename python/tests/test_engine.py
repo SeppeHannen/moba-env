@@ -14,7 +14,7 @@ import pytest
 
 import moba_env
 from moba_env import Engine, bot_match_hash
-from moba_env._core import DEFAULT_MAX_GAME_SECS
+from moba_env._core import DEFAULT_MAX_GAME_SECS, TICKS_PER_SEC
 
 STUB = Path(__file__).parents[1] / "moba_env" / "_core.pyi"
 
@@ -45,6 +45,10 @@ def test_max_game_secs_default_is_the_core_default() -> None:
     """The signature and the stub spell the default as a literal; it must be GameConfig's."""
     signature = inspect.signature(Engine).parameters["max_game_secs"].default
     assert signature == stub_engine_default("max_game_secs") == DEFAULT_MAX_GAME_SECS
+
+
+def test_ticks_per_sec_is_the_catalog_rate() -> None:
+    assert TICKS_PER_SEC == Engine(1).catalog()["ticks_per_sec"] == 20
 
 
 def test_game_secs_is_exact() -> None:
