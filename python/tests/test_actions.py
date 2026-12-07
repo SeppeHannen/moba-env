@@ -13,6 +13,7 @@ from moba_env.catalog import Catalog
 from moba_env.llm.actions import (
     ACTION_FORMAT,
     EXAMPLE_DECISIONS,
+    MAX_REPLY_CHARS,
     Decision,
     extract_last_json_object,
     parse_decision,
@@ -176,7 +177,9 @@ def test_extract_survives_pathological_text(text: str) -> None:
     """Nothing is found, quickly, and nothing raises."""
     started = time.perf_counter()
     assert extract_last_json_object(text) is None
-    assert time.perf_counter() - started < 1.0
+    # The bound catches quadratic blowups, which take tens of seconds here; it does not
+    # measure speed, so a slow machine stays well inside it.
+    assert time.perf_counter() - started < 5.0
 
 
 def plain_scan(text: str) -> dict[str, Any] | None:
@@ -352,6 +355,24 @@ def test_complete_answer_stands_before_a_stray_brace(catalog: Catalog) -> None:
 @pytest.mark.parametrize("text", ["", "   ", "I will farm top.", "{standing_order: hold}"])
 def test_no_json_is_invalid_decision(catalog: Catalog, text: str) -> None:
     assert_invalid(parse(catalog, text), "no JSON object found")
+
+
+def test_decision_after_pathological_text_is_read_quickly(catalog: Catalog) -> None:
+    """Objects nested without end cost the scan time quadratic in their length (this
+    prefix alone takes about half a minute); only the reply's last `MAX_REPLY_CHARS`
+    characters are read, so the decision after them is found at once."""
+    text = '{"a": ' * 40_000 + "x\n" + '{"standing_order": {"type": "hold"}}'
+    started = time.perf_counter()
+    decision = parse(catalog, text)
+    assert decision.valid and decision.standing_order == {"type": "hold"}
+    # The bound catches quadratic blowups (tens of seconds here), not speed.
+    assert time.perf_counter() - started < 5.0
+
+
+def test_only_the_last_max_reply_chars_are_read(catalog: Catalog) -> None:
+    answer = '{"standing_order": {"type": "hold"}}'
+    assert parse(catalog, answer + " " * (MAX_REPLY_CHARS - len(answer))).valid
+    assert_invalid(parse(catalog, answer + " " * MAX_REPLY_CHARS), "no JSON object found")
 
 
 def test_none_text_is_invalid_decision(catalog: Catalog) -> None:
@@ -740,8 +761,8 @@ def test_actions_past_the_eighth_dropped_with_one_error(catalog: Catalog) -> Non
 
 def test_every_shown_value_is_cut(catalog: Catalog) -> None:
     """A huge number in a bad element costs the next prompt a few dozen characters, as a
-    long string does."""
-    huge = int("7" * 4000)
+    long string does (eight of them, still within `MAX_REPLY_CHARS`)."""
+    huge = int("7" * 3000)
     decision = parse(catalog, {"actions": [{"type": "smite", "target": huge}] * 8})
     assert decision.errors == [
         f'actions[{i}]: target must be a unit id such as 12 or "#12", got {"7" * 40}...'

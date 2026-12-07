@@ -22,6 +22,7 @@ __all__ = [
     "MAX_ACTIONS",
     "MAX_CHAT_CHARS",
     "MAX_NOTES_CHARS",
+    "MAX_REPLY_CHARS",
     "Decision",
     "extract_last_json_object",
     "parse_decision",
@@ -30,6 +31,7 @@ __all__ = [
 MAX_ACTIONS = 8
 MAX_CHAT_CHARS = 200
 MAX_NOTES_CHARS = 2000
+MAX_REPLY_CHARS = 32_000
 
 
 @dataclass(frozen=True)
@@ -381,7 +383,9 @@ _DECISION_KEYS = {
 def parse_decision(text: str | None, seat: int, catalog: Catalog) -> Decision:
     """`seat`'s reply `text` (`None` for no reply) read as `ACTION_FORMAT` describes.
 
-    The decision is the last JSON object in the text (`extract_last_json_object`). Names
+    The decision is the last JSON object in the text (`extract_last_json_object`), so only
+    the text's last `MAX_REPLY_CHARS` characters are read: the scan can take time
+    quadratic in the length of what it reads, and a decision is far shorter. Names
     are read in any case and spacing (`catalog.normalize_name`): the decision keys
     `standing_order`, `actions`, `chat`, and `notes`; landmarks, camps, items, and roles
     through `catalog`; and command types, lanes, objectives, and ward and ping kinds to
@@ -404,7 +408,7 @@ def parse_decision(text: str | None, seat: int, catalog: Catalog) -> Decision:
     """
     if text is None:
         return _invalid("no response")
-    found, cut = scan(text)
+    found, cut = scan(text[-MAX_REPLY_CHARS:])
     if cut:
         return _invalid("reply cut off inside a JSON object")
     if found is None:
