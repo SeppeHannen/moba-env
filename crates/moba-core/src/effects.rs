@@ -48,9 +48,9 @@ pub(crate) enum Effect {
         target: UnitId,
         amount: f32,
     },
-    /// Heals one of `among` (not empty), which are tied for the heal: the one
-    /// `ties::pick` chooses as the effect applies. `healer`, the champion casting the
-    /// heal, is the unit the tie is broken for (`ties::pick`'s `context`).
+    /// Heals one of `among`, which are tied for the heal: the one `ties::pick` chooses
+    /// as the effect applies, or no one when `among` is empty. `healer`, the champion
+    /// casting the heal, is the unit the tie is broken for (`ties::pick`'s `context`).
     HealOneOf {
         healer: UnitId,
         among: Vec<UnitId>,
@@ -93,8 +93,10 @@ pub(crate) fn apply_effects(game: &mut Game, effects: Vec<Effect>) {
                 among,
                 amount,
             } => {
-                let target = ties::pick(game, Site::HealTarget, healer, &among);
-                game.heal(target, amount);
+                if !among.is_empty() {
+                    let target = ties::pick(game, Site::HealTarget, healer, &among);
+                    game.heal(target, amount);
+                }
             }
             Effect::Dash { unit, dash } => start_dash(game, unit, dash),
             Effect::Teleport { unit, to } => teleport(game, unit, to),
@@ -1120,6 +1122,24 @@ mod tests {
         };
         assert_eq!(u.statuses, vec![shield]);
         assert!(g.unit(mate).unwrap().dash.is_some());
+    }
+
+    /// A heal tied among no one heals no one, rather than breaking an empty tie.
+    #[test]
+    fn heal_one_of_an_empty_list_heals_no_one() {
+        let mut g = sandbox();
+        for seat in Seat::ALL {
+            let id = g.champion_id(seat);
+            g.unit_mut(id).unwrap().hp = 100.0;
+        }
+        let before = g.state_hash();
+        let heal = Effect::HealOneOf {
+            healer: g.champion_id(Seat(0)),
+            among: Vec::new(),
+            amount: 50.0,
+        };
+        apply_effects(&mut g, vec![heal]);
+        assert_eq!(g.state_hash(), before);
     }
 
     #[test]
