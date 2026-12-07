@@ -19,3 +19,21 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo test --release -- --ignored --skip bench_
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # `uv sync` builds the extension with the toolchain from rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # setup-uv publishes no major tags, only full versions. uv is pinned, as the
+      # Rust toolchain is; it installs the Python that .python-version names.
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.13"
+      - run: uv sync --locked
+      - run: uv run ruff check python
+      - run: uv run ruff format --check python
+      - run: uv run mypy
+      - run: uv run pytest python/tests -q
