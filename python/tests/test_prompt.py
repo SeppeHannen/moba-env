@@ -259,6 +259,33 @@ def test_system_prompt_states_the_rules_kit_text_leaves_out(catalog: Catalog) ->
         assert text.count(rule) == 1, rule
 
 
+def test_orders_say_what_the_controller_does(catalog: Catalog) -> None:
+    """Each order as crates/moba-core/src/controller carries it out: take_objective smites
+    only a kill (smite_if_lethal), push hits the wave between last hits (wave_target),
+    farm steps out of tower reach but never away from champions, and clear_camp ends
+    once the team sees the camp empty."""
+    text = system_prompt(1, catalog, decision_interval=4.0, chat_enabled=True)
+    for rule in [
+        (
+            "take_objective heads for the ember or titan pit and fights the objective once"
+            " your team sees it; if you have Smite, it smites the objective when Smite is"
+            " ready and would kill it."
+        ),
+        "it never backs off from enemy champions.",
+        (
+            "push does the same, and between last hits attacks enemy minions too, then"
+            " vulnerable enemy structures once no enemy minion is in reach, a tower only"
+            " while your minions take its shots."
+        ),
+        (
+            "clear_camp fights a camp's monsters until your team sees the camp empty; it walks"
+            " to a camp out of sight whether it is up or not."
+        ),
+    ]:
+        assert text.count(rule) == 1, rule
+    assert "with Smite when it is in range" not in text
+
+
 def test_other_champions_are_brief(catalog: Catalog) -> None:
     """Every other champion's abilities are shown without their cost sentence."""
     text = system_prompt(0, catalog, decision_interval=4.0, chat_enabled=True)
