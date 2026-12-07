@@ -11,6 +11,9 @@ dependencies = [
     "httpx>=0.29.0",
 ]
 
+[project.scripts]
+moba-env = "moba_env.__main__:main"
+
 [dependency-groups]
 dev = [
     "mypy>=2.4.1",

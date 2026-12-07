@@ -1,0 +1,340 @@
+"""`moba-env`, the command line: play a match from its config, or verify a replay.
+
+    moba-env run CONFIG --out DIR [--no-preflight]
+    moba-env verify REPLAY
+
+`run` plays the match the TOML file CONFIG describes (`moba_env.llm.config`) and writes
+it into DIR (`moba_env.llm.record.FileRecorder`). It prints a row every game minute
+and at the end (the game time, each team's kills and enemy structures destroyed, and
+the decisions models have made so far, those whose call failed or timed out, and the
+invalid ones), then the result and a table of the seats. `verify` plays a replay again
+(`moba_env.replay.verify_replay`) and says whether it reproduces the match.
+
+Both exit with 0 when all is well. They exit with 1 and a one-line message on stderr
+for a config that cannot be played, a failed preflight, an out directory that is not
+empty, or a replay that does not verify. Ctrl-C aborts a match, which leaves DIR
+holding it so far (`result.json` says `aborted`, and the replay verifies), and exits
+with 130.
+"""
+
+import argparse
+import asyncio
+import sys
+import time
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+from moba_env._core import TICKS_PER_SEC, Engine
+from moba_env.catalog import Catalog
+from moba_env.llm.config import TEAMS, MatchConfig, load_config
+from moba_env.llm.errors import ConfigError, PreflightError
+from moba_env.llm.record import FileRecorder
+from moba_env.llm.runner import CallRecord, Recorder, run_match
+from moba_env.replay import verify_replay
+
+__all__ = ["main"]
+
+# The exit codes besides 0.
+FAILED = 1
+INTERRUPTED = 130
+MINUTE_TICKS = 60 * TICKS_PER_SEC
+
+
+class _Failure(Exception):
+    """What stops the command: the message to exit with `FAILED` on."""
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Runs the command `argv` (the process's arguments when `None`) and returns its exit
+    code."""
+    args = _parser().parse_args(argv)
+    try:
+        if args.command == "run":
+            return _run(args.config, args.out, preflight=not args.no_preflight)
+        return _verify(args.replay)
+    except _Failure as e:
+        print(f"error: {e}", file=sys.stderr)
+        return FAILED
+    except KeyboardInterrupt:
+        # Before a match starts, or while a replay is verified.
+        print("interrupted", file=sys.stderr)
+        return INTERRUPTED
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="moba-env", description="Play language-model matches and verify their replays."
+    )
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
+    run = commands.add_parser(
+        "run",
+        help="play a match and write it into a directory",
+        description="Play the match a config describes and write it into a directory.",
+    )
+    run.add_argument("config", type=Path, metavar="CONFIG", help="the match config, a TOML file")
+    run.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        metavar="DIR",
+        help="the directory to write the match into; it must be new or empty",
+    )
+    run.add_argument(
+        "--no-preflight",
+        action="store_true",
+        help="start without first checking that each model endpoint answers",
+    )
+    verify = commands.add_parser(
+        "verify",
+        help="play a replay again and check it reproduces the match",
+        description="Play a replay again and check that it reproduces the match.",
+    )
+    verify.add_argument("replay", type=Path, metavar="REPLAY", help="a replay.jsonl file")
+    return parser
+
+
+def _run(config_path: Path, out: Path, *, preflight: bool) -> int:
+    try:
+        config = load_config(config_path)
+    except ConfigError as e:
+        raise _Failure(e) from None
+    try:
+        recorder = FileRecorder(out)
+    except FileExistsError as e:
+        raise _Failure(e if e.errno is None else f"cannot create {out}: {e.strerror}") from None
+    except OSError as e:
+        raise _Failure(f"cannot create {out}: {e.strerror}") from None
+    progress = _Progress(recorder)
+    try:
+        result = asyncio.run(run_match(config, recorder=progress, preflight=preflight))
+    except (ConfigError, PreflightError) as e:
+        raise _Failure(e) from None
+    except KeyboardInterrupt:
+        if progress.snap is None:
+            print("interrupted before the match started", file=sys.stderr)
+        else:
+            print(
+                f"interrupted: the match was aborted at {_clock(progress.snap['game_secs'])};"
+                f" {out} holds the match so far",
+                file=sys.stderr,
+            )
+        return INTERRUPTED
+    _summary(result, progress)
+    print(f"\nwrote {out}")
+    return 0
+
+
+def _verify(replay: Path) -> int:
+    try:
+        report = verify_replay(replay)
+    except OSError as e:
+        raise _Failure(f"cannot read {replay}: {e.strerror}") from None
+    reproduced = (
+        f"{report.ticks} ticks ({_clock(report.ticks / TICKS_PER_SEC)}) reproduced,"
+        f" {report.snapshots_checked} snapshots checked"
+    )
+    if report.ok:
+        print(f"{replay}: ok, {reproduced}")
+        return 0
+    print(f"{replay}: does not verify, {reproduced}: {report.mismatches[0]}", file=sys.stderr)
+    return FAILED
+
+
+class _Progress:
+    """A `Recorder` that hands everything on to `recorder` and prints how the match
+    goes: who plays it as it starts, then a row every game minute and at the end."""
+
+    def __init__(self, recorder: Recorder) -> None:
+        self.recorder = recorder
+        # Whether a model plays any seat: if none does, the runner never waits.
+        self.models = False
+        self.decisions = 0
+        self.failed = 0
+        self.invalid = 0
+        # The last snapshot, and the tick of the last row printed.
+        self.snap: dict[str, Any] | None = None
+        self.printed: int | None = None
+        self.wall_start = 0.0
+        self.levels: dict[int, int] = {}
+
+    def start(self, config: MatchConfig, catalog: Catalog, engine: Engine) -> None:
+        self.recorder.start(config, catalog, engine)
+        self.wall_start = time.monotonic()
+        self.models = any(seat.kind != "bot" for seat in config.seats)
+        sides = []
+        for n, team in enumerate(TEAMS):
+            labels = dict.fromkeys(seat.label for seat in config.seats[5 * n : 5 * n + 5])
+            sides.append(f"{team.title()} {' + '.join(labels)}")
+        print(
+            f"{' vs '.join(sides)}, seed {config.seed}, time cap {_clock(config.max_game_secs)}\n",
+            flush=True,
+        )
+        print("       kills       structures", flush=True)
+        self._row(["time", "blue", "red", "blue", "red", "decisions", "failed", "invalid"])
+
+    def commands(self, entries: list[dict[str, Any]]) -> None:
+        self.recorder.commands(entries)
+
+    def events(self, entries: list[dict[str, Any]]) -> None:
+        self.recorder.events(entries)
+
+    def snapshot(self, snap: dict[str, Any]) -> None:
+        self.recorder.snapshot(snap)
+        self.snap = snap
+        if snap["tick"] > 0 and snap["tick"] % MINUTE_TICKS == 0:
+            self._progress()
+        if not self.models:
+            _stop_if_cancelled()
+
+    def call(self, seat: int, record: CallRecord) -> None:
+        self.recorder.call(seat, record)
+        self.decisions += 1
+        completion, decision = record.completion, record.decision
+        if completion.timed_out or completion.error is not None:
+            self.failed += 1
+        elif decision is not None and not decision.valid:
+            self.invalid += 1
+
+    def finish(self, result: dict[str, Any]) -> None:
+        self.recorder.finish(result)
+        assert self.snap is not None
+        if self.printed != self.snap["tick"]:
+            self._progress()
+        self.levels = {
+            unit["seat"]: unit["level"] for unit in self.snap["units"] if unit["kind"] == "champion"
+        }
+
+    def abort(self, reason: str, result: dict[str, Any]) -> None:
+        self.recorder.abort(reason, result)
+
+    def _progress(self) -> None:
+        snap = self.snap
+        assert snap is not None
+        blue, red = snap["teams"]
+        self._row(
+            [
+                _clock(snap["game_secs"]),
+                blue["kills"],
+                red["kills"],
+                blue["structures_destroyed"],
+                red["structures_destroyed"],
+                self.decisions,
+                self.failed,
+                self.invalid,
+            ]
+        )
+        self.printed = snap["tick"]
+
+    def _row(self, cells: list[object]) -> None:
+        widths = [5, 4, 4, 4, 4, 9, 6, 7]
+        print("  ".join(f"{cell:>{w}}" for cell, w in zip(cells, widths, strict=True)), flush=True)
+
+
+def _stop_if_cancelled() -> None:
+    """Raises `CancelledError` once the running task has been asked to cancel.
+
+    `asyncio.run` turns Ctrl-C into a cancel of its task, which only reaches the task
+    where it waits; a match no model plays never waits, so this brings it there."""
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError
+
+
+def _summary(result: dict[str, Any], progress: _Progress) -> None:
+    """Prints the result, a row per seat, and, if a model plays any seat, a row of
+    decisions, tokens, cost, and latency per such seat."""
+    reason = {"core_destroyed": "core destroyed", "time_cap": "time cap"}[result["end_reason"]]
+    winner = "draw" if result["winner"] is None else f"{result['winner'].title()} wins"
+    wall = time.monotonic() - progress.wall_start
+    print(
+        f"\nseed {result['seed']}: {winner} ({reason}) at {_clock(result['duration_secs'])},"
+        f" balance version {result['balance_version']}, played in {_wall(wall)}\n"
+    )
+    seats = result["seats"]
+    _table(
+        ["seat", "team", "role", "champion", "player", "K/D/A", "minions", "gold", "damage"]
+        + ["level"],
+        [
+            [
+                str(s["seat"]),
+                s["team"].title(),
+                s["role"].title(),
+                s["champion"].title(),
+                s["label"],
+                f"{s['kills']}/{s['deaths']}/{s['assists']}",
+                str(s["minion_kills"]),
+                f"{s['gold_earned']:.0f}",
+                f"{s['damage_to_champions']:.0f}",
+                str(progress.levels[s["seat"]]),
+            ]
+            for s in seats
+        ],
+        right=5,
+    )
+    models = [s for s in seats if s["kind"] != "bot"]
+    if not models:
+        return
+    print()
+    _table(
+        ["seat", "decisions", "failed", "invalid", "rejects", "chat"]
+        + ["tokens in", "tokens out", "cost", "latency", "p95"],
+        [
+            [
+                str(s["seat"]),
+                str(s["decisions"]),
+                str(s["timeouts"] + s["adapter_errors"]),
+                str(s["invalid_decisions"]),
+                str(s["rejects"]),
+                str(s["chat_messages"]),
+                _maybe(s["prompt_tokens"], "{:,}".format),
+                _maybe(s["completion_tokens"], "{:,}".format),
+                _maybe(s["cost_usd"], _usd),
+                _maybe(s["latency_s_mean"], "{:.1f} s".format),
+                _maybe(s["latency_s_p95"], "{:.1f} s".format),
+            ]
+            for s in models
+        ],
+        right=1,
+    )
+
+
+def _table(headers: list[str], rows: list[list[str]], *, right: int) -> None:
+    """Prints `rows` under `headers` in columns two spaces apart, the columns from index
+    `right` on aligned right and those before it left."""
+    widths = [max(len(cell) for cell in column) for column in zip(headers, *rows, strict=True)]
+    for cells in [headers, *rows]:
+        print(
+            "  ".join(
+                f"{cell:>{w}}" if i >= right else f"{cell:<{w}}"
+                for i, (cell, w) in enumerate(zip(cells, widths, strict=True))
+            ).rstrip()
+        )
+
+
+def _maybe(value: Any, shown: Callable[[Any], str]) -> str:
+    return "-" if value is None else shown(value)
+
+
+def _usd(cost: float) -> str:
+    return "<$0.01" if 0 < cost < 0.005 else f"${cost:,.2f}"
+
+
+def _clock(secs: float) -> str:
+    """Game seconds as minutes and seconds, as `moba` prints them: `33:09`."""
+    whole = int(secs)
+    return f"{whole // 60}:{whole % 60:02d}"
+
+
+def _wall(secs: float) -> str:
+    """Wall-clock seconds as `4.2 s`, `3 min 5 s`, or `1 h 2 min`."""
+    if secs < 60:
+        return f"{secs:.1f} s"
+    whole = int(secs)
+    if whole < 3600:
+        return f"{whole // 60} min {whole % 60} s"
+    return f"{whole // 3600} h {whole % 3600 // 60} min"
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,209 @@
+"""The `moba-env` command line, run as a person would run it: a match into a directory,
+its replay verified, and the exit code and one-line message of each way it can fail."""
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from moba_env.replay import verify_replay
+
+ROOT = Path(__file__).resolve().parents[2]
+MATCHES = ROOT / "matches"
+# The console script `uv sync` installs beside the interpreter.
+MOBA_ENV = shutil.which("moba-env", path=Path(sys.executable).parent)
+# A progress row: the game time on a whole minute, then numbers.
+PROGRESS = re.compile(r"^ *(\d+:\d\d)(?: +\d+)+$")
+
+
+def moba_env(*args: object, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    assert MOBA_ENV is not None, "the moba-env script is not installed"
+    return subprocess.run(
+        [MOBA_ENV, *map(str, args)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env=env,
+    )
+
+
+def short(name: str, tmp_path: Path, secs: int = 300) -> Path:
+    """A copy of `matches/<name>` with its `max_game_secs` set to `secs`."""
+    text, n = re.subn(
+        r"(?m)^max_game_secs = \d+", f"max_game_secs = {secs}", (MATCHES / name).read_text()
+    )
+    assert n == 1
+    path = tmp_path / name
+    path.write_text(text)
+    return path
+
+
+def one_line(text: str) -> str:
+    """`text`, which must be a single line with no traceback."""
+    assert "Traceback" not in text
+    assert text.endswith("\n") and text.count("\n") == 1, text
+    return text.rstrip("\n")
+
+
+@pytest.fixture(scope="module")
+def bots_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
+    """A 5-minute bot match run with `moba-env run`: its directory and what it printed."""
+    tmp_path = tmp_path_factory.mktemp("bots")
+    out = tmp_path / "out"
+    run = moba_env("run", short("bots.toml", tmp_path), "--out", out)
+    assert run.returncode == 0, run.stderr
+    assert run.stderr == ""
+    return out, run.stdout
+
+
+def test_cli_runs_bots_and_verifies(bots_run: tuple[Path, str]) -> None:
+    out, printed = bots_run
+    lines = printed.splitlines()
+    rows = [m[1] for line in lines if (m := PROGRESS.match(line))]
+    assert rows == ["1:00", "2:00", "3:00", "4:00", "5:00"]
+    result = json.loads((out / "result.json").read_text())
+    assert result["end_reason"] == "time_cap"
+    winner = "draw" if result["winner"] is None else f"{result['winner'].title()} wins"
+    assert f"seed 1: {winner} (time cap) at 5:00, balance version" in printed
+    for seat in result["seats"]:
+        kda = f"{seat['kills']}/{seat['deaths']}/{seat['assists']}"
+        row = next(line for line in lines if line.startswith(f"{seat['seat']}  "))
+        assert row.split()[:6] == [
+            str(seat["seat"]),
+            seat["team"].title(),
+            seat["role"].title(),
+            seat["champion"].title(),
+            "bot",
+            kda,
+        ]
+    assert sorted(p.name for p in out.iterdir()) == [
+        "config.toml",
+        "replay.jsonl",
+        "result.json",
+        "transcripts",
+    ]
+
+    verify = moba_env("verify", out / "replay.jsonl")
+    assert verify.returncode == 0, verify.stderr
+    assert verify.stderr == ""
+    assert one_line(verify.stdout) == (
+        f"{out / 'replay.jsonl'}: ok, 6000 ticks (5:00) reproduced, 601 snapshots checked"
+    )
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ('seed = 1\ncolour = "blue"\n', "error: colour: unknown key"),
+        ("seed = 1\n[teams.blue]\nkind = 'bot'\n", "error: teams.red: missing"),
+        ("seed = \n", "error: not valid TOML: Invalid value (at line 1, column 8)"),
+        (None, "error: cannot read {path}: No such file or directory"),
+    ],
+    ids=["unknown key", "missing key", "not TOML", "no file"],
+)
+def test_cli_config_error_exits_1(tmp_path: Path, config: str | None, message: str) -> None:
+    path = tmp_path / "match.toml"
+    if config is not None:
+        path.write_text(config)
+    out = tmp_path / "out"
+    run = moba_env("run", path, "--out", out)
+    assert run.returncode == 1
+    assert one_line(run.stderr) == message.format(path=path)
+    assert run.stdout == ""
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (
+            [],
+            (
+                'error: seats 0, 1, 2, 3, 4: api key env var "QWEN_API_KEY" is not set;'
+                ' seats 5, 6, 7, 8, 9: api key env var "INKLING_API_KEY" is not set'
+            ),
+        ),
+        (["--no-preflight"], 'error: seat 0: api key env var "QWEN_API_KEY" is not set'),
+    ],
+    ids=["preflight", "no preflight"],
+)
+def test_cli_preflight_error_exits_1(tmp_path: Path, flags: list[str], message: str) -> None:
+    """The template, run before its keys are exported, stops before the match starts."""
+    env = {k: v for k, v in os.environ.items() if k not in ("QWEN_API_KEY", "INKLING_API_KEY")}
+    out = tmp_path / "out"
+    run = moba_env("run", MATCHES / "qwen-vs-inkling.toml", "--out", out, *flags, env=env)
+    assert run.returncode == 1
+    assert one_line(run.stderr) == message
+    assert run.stdout == ""
+    assert list(out.iterdir()) == []
+
+
+def test_cli_refuses_non_empty_out_dir(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "notes.txt").write_text("keep me")
+    run = moba_env("run", MATCHES / "bots.toml", "--out", out)
+    assert run.returncode == 1
+    assert one_line(run.stderr) == f"error: {out} is not empty"
+    assert run.stdout == ""
+    assert [p.name for p in out.iterdir()] == ["notes.txt"]
+    assert (out / "notes.txt").read_text() == "keep me"
+
+
+def test_cli_verify_failure_exits_1(bots_run: tuple[Path, str], tmp_path: Path) -> None:
+    lines = [json.loads(line) for line in (bots_run[0] / "replay.jsonl").read_text().splitlines()]
+    n = next(
+        i for i, line in enumerate(lines) if line["type"] == "snapshot" and line["tick"] == 1200
+    )
+    lines[n]["hash"] += 1
+    tampered = tmp_path / "replay.jsonl"
+    tampered.write_text("".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines))
+
+    run = moba_env("verify", tampered)
+    assert run.returncode == 1
+    assert run.stdout == ""
+    assert one_line(run.stderr).startswith(
+        f"{tampered}: does not verify, 1190 ticks (0:59) reproduced, 120 snapshots checked:"
+        f" line {n + 1}: "
+    )
+
+    missing = moba_env("verify", tmp_path / "none.jsonl")
+    assert missing.returncode == 1
+    assert one_line(missing.stderr).startswith(f"error: cannot read {tmp_path / 'none.jsonl'}: ")
+
+
+@pytest.mark.parametrize("name", ["bots.toml", "stub.toml"])
+def test_cli_interrupt_exits_130_and_leaves_a_valid_out_dir(tmp_path: Path, name: str) -> None:
+    """Ctrl-C mid-match aborts it: the files say so and the replay verifies to where it
+    stopped. A bot match never waits on a model, so it must stop just as soon."""
+    assert MOBA_ENV is not None
+    out = tmp_path / "out"
+    with subprocess.Popen(
+        [MOBA_ENV, "run", str(MATCHES / name), "--out", str(out)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as run:
+        assert run.stdout is not None
+        for line in run.stdout:
+            if PROGRESS.match(line):
+                break
+        run.send_signal(signal.SIGINT)
+        rest, stderr = run.communicate(timeout=60)
+    assert run.returncode == 130
+    result = json.loads((out / "result.json").read_text())
+    assert result["end_reason"] == "aborted"
+    assert result["duration_secs"] < 2400
+    assert one_line(stderr).startswith("interrupted: the match was aborted at ")
+    assert f"{out} holds the match so far" in stderr
+    assert "seed 1:" not in rest
+    report = verify_replay(out / "replay.jsonl")
+    assert report.ok, report.mismatches
+    assert report.ticks > 0
