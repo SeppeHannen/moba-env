@@ -4,11 +4,14 @@ Golden files in `golden/` hold the exact text; `UPDATE_GOLDEN=1` rewrites them, 
 rewrite is reviewed by reading it.
 """
 
+import copy
 import difflib
 import inspect
+import itertools
 import math
 import os
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -16,10 +19,9 @@ import pytest
 
 from moba_env import Engine
 from moba_env.catalog import Catalog
-from moba_env.llm import prompt
 from moba_env.llm.actions import ACTION_FORMAT
 from moba_env.llm.prompt import HistoryEntry, TurnInput, system_prompt, user_message
-from moba_env.llm.render import render_observation
+from moba_env.llm.render import NEAR_STRUCTURE, clock, num, render_observation
 
 GOLDEN = Path(__file__).parent / "golden"
 
@@ -272,13 +274,94 @@ def test_other_champions_are_brief(catalog: Catalog) -> None:
             assert f"{head} {cost.split('. ', 1)[1]}" in text.splitlines()
 
 
-def test_rules_are_written_for_this_balance_and_map(catalog: Catalog) -> None:
-    """The rules quote numbers the catalog does not carry (tower range, recall time, gold,
-    wards...): a new balance or map version must have them checked and this bumped."""
-    assert (catalog.raw["balance_version"], catalog.raw["map_version"]) == (
-        prompt.RULES_BALANCE_VERSION,
-        prompt.RULES_MAP_VERSION,
-    )
+NUMBER = re.compile(r"\d+(?:[.:]\d+)?")
+# Words that would quote a count the catalog gives.
+NUMBER_WORDS = re.compile(
+    r"\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|half|twice"
+    r"|double|triple)\b",
+    re.IGNORECASE,
+)
+
+
+def leaves(value: Any) -> list[float]:
+    """Every number in `value`, through nested dicts and lists."""
+    if isinstance(value, dict):
+        return [x for v in value.values() for x in leaves(v)]
+    if isinstance(value, list):
+        return [x for v in value for x in leaves(v)]
+    return [value] if isinstance(value, int | float) and not isinstance(value, bool) else []
+
+
+def moved(value: Any, offsets: Iterator[int]) -> Any:
+    """`value` with every number in it moved by an offset of its own (ints stay ints)."""
+    if isinstance(value, dict):
+        return {k: moved(v, offsets) for k, v in value.items()}
+    if isinstance(value, list):
+        return [moved(v, offsets) for v in value]
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return value + next(offsets)
+    return value
+
+
+def rule_numbers(raw: dict[str, Any]) -> set[str]:
+    """Every number the rules may print, from the catalog `raw`: each rules value, the map
+    size, the time cap, and the structure distance as printed, as a percentage, and as
+    m:ss of seconds or of minutes; the two products the text states (the tower ramp's
+    full step, step times steps, and the blessed recall, recall time times the titan
+    factor); and the ranks each slot's `rank_levels` counts."""
+    rules = raw["rules"]
+    printed = set()
+    for v in [*leaves(rules), raw["map_size"], raw["max_game_secs"], NEAR_STRUCTURE]:
+        printed |= {num(v), num(abs(v) * 100), clock(v), clock(v * 60)}
+    st, co, ju = rules["structures"], rules["controller"], rules["jungle"]
+    printed.add(num(st["tower_ramp_step"] * st["tower_ramp_max"] * 100))
+    printed.add(num(co["recall_secs"] * ju["titan_recall_factor"]))
+    return printed | rank_numbers(raw)
+
+
+def rank_numbers(raw: dict[str, Any]) -> set[str]:
+    levels = raw["rules"]["levels"]["rank_levels"]
+    return {str(rank) for ranks in levels for rank in range(1, len(ranks) + 1)}
+
+
+def rules_text(raw: dict[str, Any]) -> str:
+    text = system_prompt(0, Catalog(raw), decision_interval=4.0, chat_enabled=True)
+    return text.split("\nRules:\n")[1].split("\nYour champion:")[0]
+
+
+def test_every_rule_number_comes_from_the_catalog(catalog: Catalog) -> None:
+    """Every number the rules print is a catalog value or one the text derives from them,
+    and none is typed in: with every catalog number moved, the only numbers left as they
+    were are the ranks, which count list entries, and the structure distance the
+    renderer sets."""
+    offsets = itertools.count(100_001, 2)
+    shifted = copy.deepcopy(catalog.raw)
+    shifted["rules"] = moved(shifted["rules"], offsets)
+    shifted["map_size"] += next(offsets)
+    shifted["max_game_secs"] += next(offsets)
+    texts = [rules_text(raw) for raw in (catalog.raw, shifted)]
+    for raw, text in zip((catalog.raw, shifted), texts, strict=True):
+        assert NUMBER_WORDS.search(text) is None, text
+        assert set(NUMBER.findall(text)) <= rule_numbers(raw), set(NUMBER.findall(text)) - (
+            rule_numbers(raw)
+        )
+    kept = set(NUMBER.findall(texts[0])) & set(NUMBER.findall(texts[1]))
+    assert kept <= rank_numbers(catalog.raw) | {num(NEAR_STRUCTURE)}, kept
+
+
+def test_system_prompt_counts_the_seats(catalog: Catalog) -> None:
+    """The team size, the seat count, and the teammates come from the catalog's seats."""
+    text = system_prompt(3, catalog, decision_interval=4.0, chat_enabled=True)
+    assert text.startswith("You are seat 3 in a 5v5 MOBA: blue bot, playing quill.\n")
+    assert "all 10 seats decide at once" in text
+    assert "read by your 4 teammates" in text
+    assert NUMBER_WORDS.search(text.split("\nYour champion:")[0]) is None
+
+
+def test_system_prompt_states_the_time_cap() -> None:
+    catalog = Catalog(Engine(1, max_game_secs=1530).catalog())
+    text = system_prompt(0, catalog, decision_interval=4.0, chat_enabled=True)
+    assert "At the time cap, 25:30, more structures destroyed wins" in text
 
 
 def full_turn(obs: dict[str, Any]) -> TurnInput:

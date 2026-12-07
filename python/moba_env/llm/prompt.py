@@ -21,136 +21,225 @@ from moba_env.llm.render import (
     render_observation,
 )
 
-# The rules below quote numbers the catalog does not carry (tower range, gold, recall,
-# wards, respawn, camps...), as balance and map these versions define them.
-# `test_rules_are_written_for_this_balance_and_map` fails when either changes: check the
-# rules against the new numbers, then bump these.
-RULES_BALANCE_VERSION = 5
-RULES_MAP_VERSION = 1
 
-_RULES = [
-    (
-        "Map: {size} by {size}, x to the right and y up. Blue's base is bottom-left, red's"
-        " top-right. Top lane runs up the left edge and along the top edge, mid lane along"
-        " the diagonal between the bases, bot lane along the bottom edge and up the right"
-        " edge. The river crosses from top-left to bottom-right through the map center, the"
-        " titan pit in its upper half and the ember pit in its lower half. Each team's jungle"
-        " is the two quadrants between its lanes and the river."
-    ),
-    (
-        "Structures: each lane has three towers per team (outer, inner, base), then a"
-        " barracks; behind them stand two core towers and the core. A structure takes damage"
-        " only while vulnerable: a tower once the one before it in its lane is down, a"
-        " barracks once its lane's base tower is down, the core towers while any barracks of"
-        " their team is down, the core once both core towers are down. Destroy the enemy core"
-        " to win. A destroyed barracks comes back 4:00 later; while it is down, the other"
-        " team's waves in its lane each bring a super minion. At the time cap, more"
-        " structures destroyed wins, then more gold earned."
-    ),
-    (
-        "Towers shoot enemies within 775: first an enemy champion in range that hit a"
-        " champion of the tower's team in range in the last 2 s, else the tower's current"
-        " target, else the nearest enemy minion, else the nearest enemy champion. Each"
-        " further shot in a row at a champion deals 40% more, up to +120%."
-    ),
-    (
-        "Your fountain restores 10% of max HP and mana per second within 600 of it; the enemy"
-        " fountain kills within about a second. You buy and sell only in your fountain or"
-        " while dead; selling refunds 70%."
-    ),
-    (
-        "Minions: every 30 s from 0:45 a wave leaves each base in every lane: 3 melee and 2"
-        " casters, and a siege minion every 3rd wave (every 2nd from 20:00). They walk their"
-        " lane and attack enemies near them, first an enemy champion that hit a champion of"
-        " their team nearby in the last 2 s."
-    ),
-    (
-        "Gold: 500 at the start, 3 per second from 1:00, the last hit on an enemy minion"
-        " (melee 26, caster 16, siege 75, super 80), 500 for a champion kill and 150 split"
-        " among its assists, and 150 for a tower and 50 for a barracks to every member of the"
-        " team. Experience comes from enemy minions dying within 1400 of you (65% each when"
-        " two or more champions share it) and from kills."
-    ),
-    (
-        "Levels: each level up to 18 gives a skill point. Q, W, and E rank up to 5, never"
-        " above half your level rounded up; R ranks up at levels 6, 11, and 16."
-    ),
-    (
-        "Death: a champion respawns in its fountain after 4 + 2.5 x level seconds, 1% longer"
-        " per minute after 15:00. While dead you can only buy, sell, level up, and ping."
-    ),
-    (
-        "Recall: 8 s of standing still (4 s with the titan blessing), then you are in your"
-        " fountain. Damage, a cast or summoner spell, or any new standing order but hold"
-        " cancels it, so while recalling leave standing_order out or send hold."
-    ),
-    (
-        "Vision: you see what your team sees. Champions see 1100, minions 800, towers 1200,"
-        " wards 900; walls block sight and monsters give none. A unit in a bush is seen only"
-        " from inside that bush; a champion in a bush that hits an enemy champion is revealed"
-        " for 1 s."
-    ),
-    (
-        "Wards are placed within 600 of you and die to 3 basic attacks. Stealth wards come"
-        " from your trinket: 2 charges, one back every 120 s; each lasts 90 s, at most 3 of"
-        " yours stand (another removes the oldest), and the enemy sees them only within 900"
-        " of its sentry wards. Sentry wards are bought: the enemy sees them, they last until"
-        " killed, one of yours stands at a time, and they reveal enemy stealth wards within"
-        " 900."
-    ),
-    (
-        "Jungle camps spawn at 1:15; a small camp respawns 2:15 after it is cleared, a buff"
-        " camp 5:00. The haste camp's killer gets +20 ability haste and +50% mana regen for"
-        " 120 s; the fury camp's killer gets basic attacks that burn (12 true damage per"
-        " second for 3 s) and slow 10%, for 120 s. Each monster pays its killer gold and"
-        " experience. Monsters fight back, and go home fully healed when drawn 700 from it."
-    ),
-    (
-        "Ember (ember pit) spawns at 5:00 and 5:00 after each death; each kill gives the"
-        " killing team a lasting +5% damage dealt, up to 4 stacks, and 50 gold to each member."
-        " Titan (titan pit) spawns at 20:00 and 6:00 after each death; its kill gives each"
-        " member 300 gold and each living member the titan blessing for 180 s: +30 ad, +45 ap,"
-        " recall halved, and allied minions within 900 deal 50% more damage and take 40% less."
-        " Both are strong enough to need several champions."
-    ),
-    (
-        "Damage: armor reduces physical damage and mr magic damage, by the factor"
-        " 100 / (100 + resist); true damage is not reduced. Ability haste multiplies"
-        " cooldowns by 100 / (100 + haste). Cooldowns in the kit text are before ability"
-        " haste; summoner spells (Flash, Smite, Heal) ignore haste."
-    ),
-    (
-        "Range: an ability or Flash aimed at a point beyond its range is pulled back to its"
-        " range in that direction (then into the map) and still cast; an ability or Smite"
-        " aimed at a unit beyond its range is refused (out_of_range). Range to a unit counts"
-        " from edge to edge, so it reaches a little past the centre distance d you are shown."
-    ),
-    (
-        "Orders: hold stays and attacks enemies in attack range. farm goes to the lane's"
-        " front, last-hits enemy minions, stays behind your minions, and keeps out of tower"
-        " shots while no allied minion takes them; it never retreats on its own. push does"
-        " the same and also attacks enemy structures while your minions take the tower's"
-        " shots. clear_camp fights a camp until it is cleared. take_objective fights the"
-        " ember or titan, with Smite when it is in range if you have it. attack_unit chases"
-        " a visible enemy until it dies or is out of sight 1 s, casting its listed abilities"
-        " as they come up. attack_move moves, fighting enemies within 700 on the way. follow"
-        " stays near an ally and attacks what it attacks. retreat goes to the nearest allied"
-        " tower nearer your fountain, then to the fountain."
-    ),
-    (
-        "A refused order or action changes nothing (your standing order stays) and its"
-        " reason is reported next turn."
-    ),
-    (
-        "The observation: positions are (x, y) with the nearest landmark, d is the distance"
-        " from you (for structures, shown within {near}), units are #id, times are game time."
-        " Minions and monsters come in groups by place, each with one position and distance."
-    ),
-]
+def _pct(fraction: float) -> str:
+    """A fraction as a percentage: `0.4` reads `40%`."""
+    return f"{num(fraction * 100)}%"
 
-# Consumables give no stats; what each does.
+
+def _more_or_less(fraction: float) -> str:
+    """A signed fraction as a change: `0.5` reads `50% more`, `-0.4` reads `40% less`."""
+    return f"{_pct(abs(fraction))} {'more' if fraction >= 0 else 'less'}"
+
+
+def _secs(secs: float) -> str:
+    """Seconds, as in `1.5 s`."""
+    return f"{num(secs)} s"
+
+
+def _ordinal(n: int) -> str:
+    """`3rd`, `2nd`, `11th`."""
+    suffix = "th" if n % 100 in (11, 12, 13) else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def _listed(words: list[str]) -> str:
+    """`Q`, `Q and W`, `Q, W, and E`."""
+    if len(words) < 3:
+        return " and ".join(words)
+    return ", ".join(words[:-1]) + f", and {words[-1]}"
+
+
+def _ranks(rank_levels: list[list[int]]) -> str:
+    """The level each rank needs, slots that need alike named together."""
+    slots: dict[tuple[int, ...], list[str]] = {}
+    for slot, levels in zip("QWER", rank_levels, strict=True):
+        slots.setdefault(tuple(levels), []).append(slot)
+    return ", ".join(
+        f"{_listed(names)} ranks {'/'.join(str(r + 1) for r in range(len(levels)))} need"
+        f" levels {'/'.join(map(str, levels))}"
+        for levels, names in slots.items()
+    )
+
+
+def _rules(catalog: Catalog) -> list[str]:
+    """The rules of the game, every number in them read from the catalog."""
+    r = catalog.raw["rules"]
+    combat, levels, st, mi, ec = (
+        r[k] for k in ("combat", "levels", "structures", "minions", "economy")
+    )
+    shop, vi, ju, co = (r[k] for k in ("shop", "vision", "jungle", "controller"))
+    size = num(catalog.raw["map_size"])
+    gold = ", ".join(f"{kind} {num(g)}" for kind, g in ec["minion_gold"].items())
+    tower, core_tower = num(st["tower_range"]), num(st["core_tower_range"])
+    reach = (
+        f"Towers shoot enemies within {tower}"
+        if tower == core_tower
+        else f"Lane towers shoot enemies within {tower}, core towers within {core_tower}"
+    )
+    resist, haste = num(combat["resist_scale"]), num(combat["haste_scale"])
+    return [
+        (
+            f"Map: {size} by {size}, x to the right and y up. Blue's base is bottom-left, red's"
+            " top-right. Top lane runs up the left edge and along the top edge, mid lane along"
+            " the diagonal between the bases, bot lane along the bottom edge and up the right"
+            " edge. The river crosses from top-left to bottom-right through the map center, the"
+            " titan pit on its top-left stretch and the ember pit on its bottom-right one. Each"
+            " team's jungle lies between its lanes and the river, split by mid lane."
+        ),
+        (
+            "Structures: in each lane each team has an outer, an inner, and a base tower, then"
+            " a barracks; behind them stand its core towers and its core. A structure takes"
+            " damage only while vulnerable: a tower once the one before it in its lane is"
+            " down, a barracks once its lane's base tower is down, the core towers while any"
+            " barracks of their team is down, the core once its core towers are all down."
+            " Destroy the enemy core to win. A destroyed barracks comes back"
+            f" {clock(st['barracks_respawn_secs'])} later; while it is down, the other team's"
+            " waves in its lane each bring a super minion. At the time cap,"
+            f" {clock(catalog.raw['max_game_secs'])}, more structures destroyed wins, then more"
+            " gold earned."
+        ),
+        (
+            f"{reach}: first an enemy champion in range that hit a champion of the tower's team"
+            f" in range in the last {_secs(st['tower_aggro_secs'])}, else the tower's current"
+            " target, else the nearest enemy minion, else the nearest enemy champion. Each"
+            f" further shot in a row at a champion deals {_pct(st['tower_ramp_step'])} more, up"
+            f" to +{_pct(st['tower_ramp_step'] * st['tower_ramp_max'])}."
+        ),
+        (
+            f"Your fountain restores {_pct(st['fountain_regen_frac'])} of max HP and mana per"
+            f" second within {num(st['fountain_radius'])} of it; the enemy fountain deals"
+            f" {num(st['fountain_dps'])} true damage per second there. You buy and sell only in"
+            f" your fountain or while dead; selling refunds {_pct(shop['sell_refund_frac'])}."
+            f" You have {shop['item_slots']} item slots, and Boots can't be bought while you"
+            f" own Boots. A Health Potion restores {num(shop['potion_heal'])} HP over"
+            f" {_secs(shop['potion_secs'])}."
+        ),
+        (
+            f"Minions: every {_secs(mi['wave_interval_secs'])} from"
+            f" {clock(mi['first_wave_secs'])} a wave leaves each base in every lane:"
+            f" {mi['melee_per_wave']} melee and {mi['casters_per_wave']} casters, and a siege"
+            f" minion every {_ordinal(mi['siege_early_every'])} wave (every"
+            f" {_ordinal(mi['siege_late_every'])} from {clock(mi['siege_late_start_secs'])})."
+            " They walk their lane and attack enemies near them, first an enemy champion that"
+            " hit a champion of their team nearby in the last"
+            f" {_secs(mi['aggro_window_secs'])}."
+        ),
+        (
+            f"Gold: {num(ec['starting_gold'])} at the start, {num(ec['passive_gold_per_sec'])}"
+            f" per second from {clock(ec['passive_gold_start_secs'])}, the last hit on an enemy"
+            f" minion ({gold}), {num(ec['kill_gold'])} for a champion kill and"
+            f" {num(ec['assist_pool'])} split among its assists, and"
+            f" {num(ec['tower_gold_each'])} for a tower and {num(ec['barracks_gold_each'])} for"
+            " a barracks to every member of the team. Experience comes from enemy minions dying"
+            f" within {num(ec['xp_share_radius'])} of you ({_pct(ec['xp_share_factor'])} each"
+            " when champions share it) and from kills."
+        ),
+        (
+            f"Levels: each level up to {levels['max_level']} gives a skill point. A rank needs a"
+            f" level: {_ranks(levels['rank_levels'])}."
+        ),
+        (
+            "Death: a champion respawns in its fountain after"
+            f" {num(ec['respawn_base_secs'])} + {num(ec['respawn_per_level_secs'])} x level"
+            f" seconds, {_pct(ec['respawn_late_per_min'])} longer per minute after"
+            f" {clock(ec['respawn_late_start_mins'] * 60)}. While dead you can only buy, sell,"
+            " level up, and ping."
+        ),
+        (
+            f"Recall: {_secs(co['recall_secs'])} of standing still"
+            f" ({_secs(co['recall_secs'] * ju['titan_recall_factor'])} with the titan"
+            " blessing), then you are in your fountain. Damage, a cast or summoner spell, or"
+            " any new standing order but hold cancels it, so while recalling leave"
+            " standing_order out or send hold."
+        ),
+        (
+            f"Vision: you see what your team sees. Champions see {num(vi['champion_sight'])},"
+            f" minions {num(vi['minion_sight'])}, towers {num(vi['tower_sight'])}, stealth"
+            f" wards {num(vi['stealth_ward_sight'])}, sentry wards"
+            f" {num(vi['sentry_ward_sight'])}; walls block sight and monsters give none. A unit"
+            " in a bush is seen only from inside that bush; a champion in a bush that hits an"
+            f" enemy champion is revealed for {_secs(vi['reveal_secs'])}."
+        ),
+        (
+            f"Wards are placed within {num(vi['ward_place_range'])} of you and die to"
+            f" {num(vi['ward_hp'])} basic attacks. Stealth wards come from your trinket:"
+            f" {vi['ward_charges']} charges, a charge back every"
+            f" {_secs(vi['ward_recharge_secs'])}; each lasts {_secs(vi['stealth_ward_secs'])},"
+            f" you keep at most {vi['max_stealth_wards']} (another removes the oldest), and the"
+            f" enemy sees them only within {num(vi['sentry_ward_sight'])} of its sentry wards."
+            " Sentry wards are bought: the enemy sees them, they last until killed, you keep at"
+            f" most {vi['max_sentry_wards']} (another removes the oldest), and they reveal enemy"
+            f" stealth wards within {num(vi['sentry_ward_sight'])}."
+        ),
+        (
+            f"Jungle camps spawn at {clock(ju['camp_first_spawn_secs'])}; a small camp respawns"
+            f" {clock(ju['small_camp_respawn_secs'])} after it is cleared, a buff camp"
+            f" {clock(ju['buff_camp_respawn_secs'])}. The haste camp's killer gets"
+            f" +{num(ju['haste_ability_haste'])} ability haste and"
+            f" +{_pct(ju['haste_mana_regen_pct'])} mana regen for {_secs(ju['camp_buff_secs'])};"
+            f" the fury camp's killer gets, for {_secs(ju['camp_buff_secs'])}, basic attacks"
+            f" that burn for {num(ju['fury_burn_dps'])} true damage per second and slow by"
+            f" {_pct(ju['fury_slow'])}, each for {_secs(ju['fury_effect_secs'])}. Each monster"
+            " pays its killer gold and experience. Monsters fight back, and go home fully"
+            f" healed when drawn {num(ju['leash_range'])} from it."
+        ),
+        (
+            f"Ember (ember pit) spawns at {clock(ju['ember_first_spawn_secs'])} and"
+            f" {clock(ju['ember_respawn_secs'])} after each death; each kill gives the killing"
+            f" team a lasting +{_pct(ju['ember_damage_per_stack'])} damage dealt, up to"
+            f" {ju['ember_max_stacks']} stacks, and {num(ju['ember_gold'])} gold to each member."
+            f" Titan (titan pit) spawns at {clock(ju['titan_first_spawn_secs'])} and"
+            f" {clock(ju['titan_respawn_secs'])} after each death; its kill gives each member"
+            f" {num(ju['titan_gold'])} gold and each living member the titan blessing for"
+            f" {_secs(ju['titan_blessing_secs'])}: +{num(ju['titan_ad'])} ad,"
+            f" +{num(ju['titan_ap'])} ap, and allied minions within"
+            f" {num(ju['titan_aura_range'])} deal"
+            f" {_more_or_less(ju['titan_minion_damage_dealt_pct'])} damage and take"
+            f" {_more_or_less(ju['titan_minion_damage_taken_pct'])}. Ember and Titan are"
+            " strong enough to need several champions."
+        ),
+        (
+            "Damage: armor reduces physical damage and mr magic damage, by the factor"
+            f" {resist} / ({resist} + resist); true damage is not reduced. Ability haste"
+            f" multiplies cooldowns by {haste} / ({haste} + haste). Cooldowns in the kit text"
+            " are before ability haste; summoner spells (Flash, Smite, Heal) ignore haste."
+        ),
+        (
+            "Range: an ability or Flash aimed at a point beyond its range is pulled back to its"
+            " range in that direction (then into the map) and still cast; an ability or Smite"
+            " aimed at a unit beyond its range is refused (out_of_range). Range to a unit counts"
+            " from edge to edge, so it reaches a little past the centre distance d you are shown."
+        ),
+        (
+            "Orders: hold stays and attacks enemies in attack range. farm goes to the lane's"
+            " front, last-hits enemy minions, stays behind your minions, and keeps out of tower"
+            " shots while no allied minion takes them; it never retreats on its own. push does"
+            " the same and also attacks enemy structures while your minions take the tower's"
+            " shots. clear_camp fights a camp until it is cleared. take_objective fights the"
+            " ember or titan, with Smite when it is in range if you have it. attack_unit chases"
+            " a visible enemy until it dies or is out of sight"
+            f" {_secs(vi['lose_target_secs'])}, casting its listed abilities as they come up."
+            f" attack_move moves, fighting enemies within {num(co['attack_move_radius'])} on the"
+            " way. follow stays near an ally and attacks what it attacks. retreat goes to the"
+            " nearest allied tower nearer your fountain, then to the fountain."
+        ),
+        (
+            "A refused order or action changes nothing (your standing order stays) and its"
+            " reason is reported next turn."
+        ),
+        (
+            "The observation: positions are (x, y) with the nearest landmark, d is the distance"
+            f" from you (for structures, shown within {num(NEAR_STRUCTURE)}), units are #id,"
+            " times are game time. Minions and monsters come in groups by place, each with one"
+            " position and distance."
+        ),
+    ]
+
+
+# Consumables give no stats; how each is used.
 _CONSUMABLES = {
-    "health_potion": "use_potion restores 120 HP over 15 s",
+    "health_potion": "drunk with use_potion",
     "sentry_ward": "placed with place_ward kind sentry",
 }
 
@@ -204,24 +293,30 @@ def system_prompt(
     aliases: dict[str, list[str]] = {}
     for alias, name in catalog.raw["landmark_aliases"].items():
         aliases.setdefault(name, []).append(alias)
+    seats = catalog.raw["seats"]
+    per_team = sum(s["team"] == me["team"] for s in seats)
     if chat_enabled:
         chat = (
-            f"Team chat: one message a decision, up to {MAX_CHAT_CHARS} characters, read by"
-            " your four teammates at their next decision and never by the enemy. Teammates do"
-            " not see your standing order or notes: chat and pings are how plans are shared."
+            f"Team chat: a message of up to {MAX_CHAT_CHARS} characters with each decision,"
+            f" read by your {per_team - 1} teammates at their next decision and never by the"
+            " enemy. Teammates do not see your standing order or notes: chat and pings are how"
+            " plans are shared."
         )
     else:
         chat = "Team chat is off for this match: a chat you write is dropped."
-    size = num(catalog.raw["map_size"])
     lines = [
-        f"You are seat {seat} in a 5v5 MOBA: {me['team']} {me['role']}, playing {me['champion']}.",
         (
-            f"The game pauses while all ten seats decide at once, every {num(decision_interval)}"
-            " game seconds; in between, your champion carries out its standing order."
+            f"You are seat {seat} in a {per_team}v{per_team} MOBA: {me['team']} {me['role']},"
+            f" playing {me['champion']}."
+        ),
+        (
+            f"The game pauses while all {len(seats)} seats decide at once, every"
+            f" {num(decision_interval)} game seconds; in between, your champion carries out its"
+            " standing order."
         ),
         _seats(catalog),
         "Rules:",
-        *(rule.format(size=size, near=num(NEAR_STRUCTURE)) for rule in _RULES),
+        *_rules(catalog),
         f"Your champion: {_champion_header(mine)}. Numbers by rank:",
         *(ability["text"] for ability in mine["abilities"]),
         summoners["flash"],
@@ -233,7 +328,7 @@ def system_prompt(
             lines.append(f"{_champion_header(champion)}:")
             lines += [_COST.sub("", ability["text"]) for ability in champion["abilities"]]
     lines += [
-        "Items (six slots; Boots at most one pair), with cost and what each gives:",
+        "Items, with cost and what each gives:",
         *(_item(item) for item in catalog.raw["items"]),
         "Landmarks (a name works wherever a point does; camp names end in camp):",
         *(_landmark(lm, aliases) for lm in catalog.raw["landmarks"]),
