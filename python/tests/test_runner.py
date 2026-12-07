@@ -284,6 +284,26 @@ def test_chat_off_team_delivers_nothing() -> None:
     assert not any("Team chat is off" in systems[n] for n in range(5, 10))
 
 
+def test_chat_is_read_only_by_teammates_a_model_plays() -> None:
+    """Bots do not read chat: a seat whose only teammates are bots has chat off, and
+    the others are told how many teammates read theirs."""
+    seats = [SeatConfig(kind="bot", label="bot") for _ in range(10)]
+    for n in (0, 1, 2, 5):
+        seats[n] = SeatConfig(kind="stub", label="stub", response="{}")
+    config = MatchConfig(seed=1, max_game_secs=8, seats=seats)
+    long = json.dumps({"chat": "x" * (MAX_CHAT_CHARS + 50)})
+    models = {n: Scripted(f'{{"chat": "from seat {n}"}}') for n in (0, 1, 2)}
+    models[5] = Scripted(long)
+    result, rec = play(config, adapters=models)
+    systems = {seat: record.system_prompt for seat, record in rec.calls}
+    assert all("read by 2 of your 4 teammates" in systems[n] for n in (0, 1, 2))
+    assert "Team chat is off for this match" in systems[5]
+    assert all(f'"from seat {m}"' in models[0].users[1] for m in (1, 2))
+    assert [s["chat_messages"] for s in result["seats"]] == [2, 2, 2] + [0] * 7
+    # The lone model seat's chat is dropped, so nothing was cut.
+    assert history(models[5].users[1]) == [f'0:00 {{"chat": "{"x" * MAX_CHAT_CHARS}"}}']
+
+
 def test_invalid_output_keeps_order_and_counts() -> None:
     cut = '{"standing_order": {"type": "hold"}, "actions": [{"type": "rec'
     models = scripted(s0=Scripted(push("top"), "I will keep pushing top.", cut))

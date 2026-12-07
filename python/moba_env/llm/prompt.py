@@ -287,10 +287,11 @@ def _landmark(landmark: dict[str, Any], aliases: dict[str, list[str]]) -> str:
 
 
 def system_prompt(
-    seat: int, catalog: Catalog, *, decision_interval: float, chat_enabled: bool
+    seat: int, catalog: Catalog, *, decision_interval: float, chat_readers: int
 ) -> str:
     """The rules, `seat`'s team, role, champion and full kit, the other champions in
-    brief, the items, seats, and landmarks, the chat rules (or that chat is off), and
+    brief, the items, seats, and landmarks, the chat rules for the `chat_readers`
+    teammates who read the seat's chat (or, when none do, that chat is off), and
     `ACTION_FORMAT`."""
     me = catalog.seat(seat)
     mine = catalog.champion(me["champion"])
@@ -300,12 +301,13 @@ def system_prompt(
         aliases.setdefault(name, []).append(alias)
     seats = catalog.raw["seats"]
     per_team = sum(s["team"] == me["team"] for s in seats)
-    if chat_enabled:
+    if chat_readers:
+        mates = f"your {per_team - 1} teammates"
+        readers = mates if chat_readers == per_team - 1 else f"{chat_readers} of {mates}"
         chat = (
             f"Team chat: a message of up to {MAX_CHAT_CHARS} characters with each decision,"
-            f" read by your {per_team - 1} teammates at their next decision and never by the"
-            " enemy. Teammates do not see your standing order or notes: chat and pings are how"
-            " plans are shared."
+            f" read by {readers} at their next decision and never by the enemy. Teammates do"
+            " not see your standing order or notes: chat and pings are how plans are shared."
         )
     else:
         chat = (

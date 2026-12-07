@@ -144,7 +144,8 @@ async def run_match(
     by the champion's level order. An invalid reply, a timeout, or a failed call issues
     nothing from the model. The seat's next user message shows its notes (the last it
     wrote), its last `history_decisions` decisions with what came of each, and, when its
-    team has chat on, the chat its teammates sent with their previous decisions.
+    team has chat on, the chat its teammates sent with their previous decisions. Only
+    the teammates a model plays read chat: a seat with none has chat off.
 
     The result: `winner`, `end_reason` (`"core_destroyed"`, `"time_cap"`, or
     `"aborted"`), `duration_secs` (game time), `seed`, `balance_version`, `map_version`,
@@ -258,13 +259,15 @@ def _plus(total: int | None, n: int | None) -> int | None:
 
 @dataclass
 class _Seat:
-    """A seat a model plays: its adapter and system prompt, what it carries from one
+    """A seat a model plays: its adapter and system prompt, the teammates who read its
+    chat (those a model plays, when the team has chat on), what it carries from one
     round to the next, and its counts."""
 
     seat: int
     team: str
     adapter: Adapter
     system: str
+    chat_readers: int
     level_order: list[str]
     history: deque[HistoryEntry]
     notes: str | None = None
@@ -291,8 +294,11 @@ class _Match:
         )
         self.catalog = Catalog(self.engine.catalog())
         self.seats: dict[int, _Seat] = {}
+        teams = {n: self.catalog.seat(n)["team"] for n in players}
         for n in sorted(players):
             info = self.catalog.seat(n)
+            mates = sum(teams[m] == info["team"] for m in players) - 1
+            readers = mates if config.chat[info["team"]] else 0
             self.seats[n] = _Seat(
                 seat=n,
                 team=info["team"],
@@ -301,8 +307,9 @@ class _Match:
                     n,
                     self.catalog,
                     decision_interval=config.decision_interval,
-                    chat_enabled=config.chat[info["team"]],
+                    chat_readers=readers,
                 ),
+                chat_readers=readers,
                 level_order=self.catalog.champion(info["champion"])["level_order"],
                 history=deque(maxlen=config.history_decisions),
             )
@@ -383,7 +390,7 @@ class _Match:
         results += decision.errors
         if decision.notes is not None:
             seat.notes = decision.notes
-        if decision.chat and self.config.chat[seat.team]:
+        if decision.chat and seat.chat_readers:
             counts.chat_messages += 1
             for mate in self.seats.values():
                 if mate.team == seat.team and mate is not seat:

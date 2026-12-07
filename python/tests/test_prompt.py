@@ -171,7 +171,7 @@ def test_render_reads_every_state_of_a_game(catalog: Catalog) -> None:
 
 @pytest.mark.parametrize("seat", [0, 7])
 def test_system_prompt_matches_golden(catalog: Catalog, seat: int) -> None:
-    text = system_prompt(seat, catalog, decision_interval=4.0, chat_enabled=True)
+    text = system_prompt(seat, catalog, decision_interval=4.0, chat_readers=4)
     assert_golden(f"system_prompt_seat{seat}.txt", text)
 
 
@@ -186,12 +186,12 @@ def test_prompt_identical_for_any_model(catalog: Catalog) -> None:
         "seat",
         "catalog",
         "decision_interval",
-        "chat_enabled",
+        "chat_readers",
     ]
     assert list(inspect.signature(render_observation).parameters) == ["obs", "catalog"]
     assert list(inspect.signature(user_message).parameters) == ["turn", "catalog"]
     blue, red = (
-        words(system_prompt(seat, catalog, decision_interval=4.0, chat_enabled=True))
+        words(system_prompt(seat, catalog, decision_interval=4.0, chat_readers=4))
         for seat in (0, 5)
     )
     changes = [
@@ -203,10 +203,11 @@ def test_prompt_identical_for_any_model(catalog: Catalog) -> None:
 
 
 def test_system_prompt_with_chat_off(catalog: Catalog) -> None:
-    """With chat off the prompt says so in one line, in place of the chat rules."""
+    """With no teammate to read it chat is off, and the prompt says so in one line, in
+    place of the chat rules."""
     on, off = (
-        system_prompt(3, catalog, decision_interval=4.0, chat_enabled=chat).splitlines()
-        for chat in (True, False)
+        system_prompt(3, catalog, decision_interval=4.0, chat_readers=readers).splitlines()
+        for readers in (4, 0)
     )
     removed = [line for line in on if line not in off]
     added = [line for line in off if line not in on]
@@ -221,14 +222,14 @@ def test_system_prompt_with_chat_off(catalog: Catalog) -> None:
 
 def test_system_prompt_names_the_decision_interval(catalog: Catalog) -> None:
     for interval, shown in [(4.0, "every 4 game seconds"), (2.5, "every 2.5 game seconds")]:
-        text = system_prompt(0, catalog, decision_interval=interval, chat_enabled=True)
+        text = system_prompt(0, catalog, decision_interval=interval, chat_readers=4)
         assert shown in text
 
 
 def test_system_prompt_shows_what_the_format_refers_to(catalog: Catalog) -> None:
     """ACTION_FORMAT names landmarks, camps, items, seats, and roles without listing
     them: the system prompt lists them all, and ends with the format itself."""
-    text = system_prompt(9, catalog, decision_interval=4.0, chat_enabled=True)
+    text = system_prompt(9, catalog, decision_interval=4.0, chat_readers=4)
     lines = text.splitlines()
     assert text.endswith("\n" + ACTION_FORMAT)
     for lm in catalog.raw["landmarks"]:
@@ -250,7 +251,7 @@ def test_system_prompt_shows_what_the_format_refers_to(catalog: Catalog) -> None
 
 
 def test_system_prompt_states_the_rules_kit_text_leaves_out(catalog: Catalog) -> None:
-    text = system_prompt(2, catalog, decision_interval=4.0, chat_enabled=True)
+    text = system_prompt(2, catalog, decision_interval=4.0, chat_readers=4)
     for rule in [
         (
             "aimed at a point beyond its range is pulled back to its range in that direction"
@@ -273,7 +274,7 @@ def test_orders_say_what_the_controller_does(catalog: Catalog) -> None:
     only a kill (smite_if_lethal), push hits the wave between last hits (wave_target),
     farm steps out of tower reach but never away from champions, and clear_camp ends
     once the team sees the camp empty."""
-    text = system_prompt(1, catalog, decision_interval=4.0, chat_enabled=True)
+    text = system_prompt(1, catalog, decision_interval=4.0, chat_readers=4)
     for rule in [
         (
             "take_objective heads for the ember or titan pit and fights the objective once"
@@ -297,7 +298,7 @@ def test_orders_say_what_the_controller_does(catalog: Catalog) -> None:
 
 def test_other_champions_are_brief(catalog: Catalog) -> None:
     """Every other champion's abilities are shown without their cost sentence."""
-    text = system_prompt(0, catalog, decision_interval=4.0, chat_enabled=True)
+    text = system_prompt(0, catalog, decision_interval=4.0, chat_readers=4)
     for champion in catalog.raw["champions"]:
         for ability in champion["abilities"]:
             if champion["name"] == "gravel":
@@ -361,7 +362,7 @@ def rank_numbers(raw: dict[str, Any]) -> set[str]:
 
 
 def rules_text(raw: dict[str, Any]) -> str:
-    text = system_prompt(0, Catalog(raw), decision_interval=4.0, chat_enabled=True)
+    text = system_prompt(0, Catalog(raw), decision_interval=4.0, chat_readers=4)
     return text.split("\nRules:\n")[1].split("\nYour champion:")[0]
 
 
@@ -393,16 +394,27 @@ def test_every_rule_number_comes_from_the_catalog(catalog: Catalog) -> None:
 
 def test_system_prompt_counts_the_seats(catalog: Catalog) -> None:
     """The team size, the seat count, and the teammates come from the catalog's seats."""
-    text = system_prompt(3, catalog, decision_interval=4.0, chat_enabled=True)
+    text = system_prompt(3, catalog, decision_interval=4.0, chat_readers=4)
     assert text.startswith("You are seat 3 in a 5v5 MOBA: blue bot, playing quill.\n")
     assert "all 10 seats decide at once" in text
-    assert "read by your 4 teammates" in text
+    assert "read by your 4 teammates at their next decision" in text
     assert NUMBER_WORDS.search(text.split("\nYour champion:")[0]) is None
+
+
+@pytest.mark.parametrize("readers", [1, 3])
+def test_system_prompt_counts_the_chat_readers(catalog: Catalog, readers: int) -> None:
+    """Fewer teammates than all read chat when the others are bots, and the prompt says
+    how many; only that line changes."""
+    text = system_prompt(3, catalog, decision_interval=4.0, chat_readers=readers)
+    every = system_prompt(3, catalog, decision_interval=4.0, chat_readers=4)
+    assert f"read by {readers} of your 4 teammates at their next decision" in text
+    changed = [line for line in text.splitlines() if line not in every.splitlines()]
+    assert len(changed) == 1 and changed[0].startswith("Team chat:")
 
 
 def test_system_prompt_states_the_time_cap() -> None:
     catalog = Catalog(Engine(1, max_game_secs=1530).catalog())
-    text = system_prompt(0, catalog, decision_interval=4.0, chat_enabled=True)
+    text = system_prompt(0, catalog, decision_interval=4.0, chat_readers=4)
     assert "At the time cap, 25:30, more structures destroyed wins" in text
 
 
@@ -531,7 +543,7 @@ def test_epic_lines_name_the_gold_and_xp_each_member_gets(catalog: Catalog) -> N
 def test_rules_wording_matches_the_engine(catalog: Catalog) -> None:
     """The leash is measured from the monsters' camp; farm waits behind the front minion;
     wards, the fountain, and shared experience count from the center; spelling is American."""
-    text = system_prompt(0, catalog, decision_interval=4.0, chat_enabled=True)
+    text = system_prompt(0, catalog, decision_interval=4.0, chat_readers=4)
     assert f"drawn {num(catalog.raw['rules']['jungle']['leash_range'])} from their camp." in text
     assert "farm waits in the lane a little behind your front minion" in text
     assert "farm goes to the lane's front" not in text
@@ -550,7 +562,7 @@ def test_range_rule_says_a_far_ward_point_is_refused(catalog: Catalog) -> None:
     assert engine.issue(0, {**place, "point": far}) == "out_of_range"
     rule = next(
         line
-        for line in system_prompt(0, catalog, decision_interval=4.0, chat_enabled=True).splitlines()
+        for line in system_prompt(0, catalog, decision_interval=4.0, chat_readers=4).splitlines()
         if line.startswith("Range:")
     )
     assert "a ward point beyond its placement range" in rule
