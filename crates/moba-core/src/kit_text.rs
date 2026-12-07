@@ -199,8 +199,8 @@ pub fn summoner_text(balance: &Balance, summoner: Summoner) -> String {
             duration(b.flash_cooldown_secs),
         ),
         Summoner::Smite => format!(
-            "Smite: enemy minion or monster within {}. Cooldown {}. Deals {} true damage at \
-             level 1, plus {} for each level after. Only the jungle seat has it.",
+            "Smite: enemy minion or monster within {}. Cooldown {}. Deals {} true damage, \
+             plus {} for each level after the first. Only the jungle seat has it.",
             num(b.smite_range),
             duration(b.smite_cooldown_secs),
             num(b.smite_damage),
@@ -208,8 +208,8 @@ pub fn summoner_text(balance: &Balance, summoner: Summoner) -> String {
         ),
         Summoner::Heal => format!(
             "Heal: no target. Cooldown {}. Heals the caster and the other allied champion \
-             within {} with the lowest HP fraction by {} each at level 1, plus {} for each \
-             level after. Every seat but the jungle has it.",
+             within {} with the lowest HP fraction by {} each, plus {} for each level after \
+             the first. Every seat but the jungle has it.",
             duration(b.heal_cooldown_secs),
             num(b.heal_range),
             num(b.heal_amount),
@@ -218,10 +218,11 @@ pub fn summoner_text(balance: &Balance, summoner: Summoner) -> String {
     }
 }
 
-/// `x` rounded to at most two decimals, printed without trailing zeros: `8`, `7.5`,
-/// `0.35`. Every number in the text goes through here.
+/// `x` rounded to at most three decimals, printed without trailing zeros: `8`, `7.5`,
+/// `0.225`. Every number in the text goes through here; `Balance` values have at most
+/// three decimals, so each prints exactly (see `printed_numbers_match_balance`).
 fn num(x: f32) -> String {
-    let rounded = (x * 100.0 + 0.5).floor() / 100.0;
+    let rounded = (x * 1000.0 + 0.5).floor() / 1000.0;
     format!("{rounded}")
 }
 
@@ -316,10 +317,81 @@ mod tests {
         );
     }
 
+    /// The numbers in `s`: every run of digits and points that starts with a digit,
+    /// less a closing point that ends a sentence.
+    fn numbers(s: &str) -> Vec<f32> {
+        let mut out = Vec::new();
+        let mut run = String::new();
+        for c in s.chars().chain([' ']) {
+            if c.is_ascii_digit() || (c == '.' && !run.is_empty()) {
+                run.push(c);
+            } else if !run.is_empty() {
+                out.push(run.trim_end_matches('.').parse().expect("a number"));
+                run.clear();
+            }
+        }
+        out
+    }
+
+    /// The numbers `text` prints that are none of the numbers of `source` (a `Debug`
+    /// print of what it describes), as a value or as a percentage, within the f32
+    /// rounding of the printed decimal.
+    fn unmatched(text: &str, source: &str) -> Vec<f32> {
+        let values = numbers(source);
+        let near = |a: f32, b: f32| (a - b).abs() <= f32::EPSILON * a.abs().max(b.abs());
+        let printed_exactly = |p: f32| values.iter().any(|&v| near(p, v) || near(p / 100.0, v));
+        numbers(text)
+            .into_iter()
+            .filter(|&p| !printed_exactly(p))
+            .collect()
+    }
+
+    /// Every ability and summoner text under `b` with the `Debug` print of what it
+    /// describes: the ability's `AbilityDef`, or the `SummonerBalance`.
+    fn texts_and_sources(b: &Balance) -> Vec<(String, String)> {
+        let mut all = Vec::new();
+        for kind in ChampionKind::ALL {
+            for slot in SLOTS {
+                let def = &b.champion(kind).abilities[slot.index()];
+                all.push((ability_text(b, kind, slot), format!("{def:?}")));
+            }
+        }
+        for spell in [Summoner::Flash, Summoner::Smite, Summoner::Heal] {
+            all.push((summoner_text(b, spell), format!("{:?}", b.summoners)));
+        }
+        all
+    }
+
+    /// Models read the text as the rules, so every number it prints is a number of
+    /// the `Balance` exactly, never rounded away from it, and it prints no number of
+    /// its own. A ratio with a fourth decimal, which no printed form under three
+    /// decimals can give exactly, is caught.
+    #[test]
+    fn printed_numbers_match_balance() {
+        let lossy = |b: &Balance| -> Vec<f32> {
+            (texts_and_sources(b).iter())
+                .flat_map(|(text, source)| unmatched(text, source))
+                .collect()
+        };
+        let b = Balance::default();
+        assert_eq!(lossy(&b), Vec::<f32>::new());
+        let mut finer = b.clone();
+        let thorn = &mut finer.champions[ChampionKind::Thorn.index()];
+        let AbilityEffect::Hunt(hunt) = &mut thorn.abilities[Slot::R.index()].effect else {
+            panic!("Thorn's R is Hunt");
+        };
+        hunt.ad_ratio = 0.2255;
+        let printed: f32 = num(0.2255).parse().expect("a number");
+        assert_eq!(lossy(&finer), [printed]);
+    }
+
     #[test]
     fn numbers_print_rounded_without_trailing_zeros() {
         let printed = [8.0, 7.5, 0.35, 0.3 * 100.0, 1130.0, 0.225, 2.0 / 3.0].map(num);
-        assert_eq!(printed, ["8", "7.5", "0.35", "30", "1130", "0.23", "0.67"]);
+        assert_eq!(
+            printed,
+            ["8", "7.5", "0.35", "30", "1130", "0.225", "0.667"]
+        );
         assert_eq!(per_rank(&[30.0; 5]), "30");
         assert_eq!(per_rank(&[8.0, 7.5, 7.0]), "8/7.5/7");
     }
