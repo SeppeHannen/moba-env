@@ -16,7 +16,7 @@ use crate::abilities::{self, Summoner, Targeting, smite_damage};
 use crate::combat::begin_attack;
 use crate::game::{Game, spawn_point};
 use crate::jungle;
-use crate::map::{CampId, Objective, StructureKind, find_path};
+use crate::map::{CampId, CampSpec, Objective, StructureKind, find_path};
 use crate::math::Vec2;
 use crate::orders::{CastTarget, Reject, StandingOrder};
 use crate::structures;
@@ -441,12 +441,18 @@ fn clear_camp(game: &mut Game, i: usize, camp: CampId) {
             && u.monster().is_some_and(|m| m.camp == Some(camp))
     };
     let target = target_or_nearest(game, me, of_camp);
-    let mut spots = spec.monster_offsets.iter().map(|&o| spec.pos + o);
     match target {
         Some(t) => engage(game, i, t),
-        None if spots.all(|p| crate::vision::sees_point(game, team, p)) => finish(game, i),
+        None if sees_camp_spots(game, team, spec) => finish(game, i),
         None => go_to(game, i, spec.pos),
     }
+}
+
+/// Whether `team` sees every spot where a monster of the camp `spec` stands when it
+/// spawns; with none of the camp's monsters in sight, the team sees it empty (see
+/// `clear_camp`).
+fn sees_camp_spots(game: &Game, team: Team, spec: &CampSpec) -> bool {
+    (spec.monster_offsets.iter()).all(|&o| crate::vision::sees_point(game, team, spec.pos + o))
 }
 
 /// `TakeObjective`: fights the epic monster once the team sees it, smiting it when it
@@ -1331,9 +1337,7 @@ mod tests {
 
     /// Whether `team` sees every spot where a monster of `camp` stands when it spawns.
     fn sees_camp(g: &Game, team: Team, camp: CampId) -> bool {
-        let spec = &g.map.camps[camp.0 as usize];
-        let spots = spec.monster_offsets.iter().map(|&o| spec.pos + o);
-        spots.into_iter().all(|p| vision::sees_point(g, team, p))
+        sees_camp_spots(g, team, &g.map.camps[camp.0 as usize])
     }
 
     #[test]
