@@ -1,6 +1,7 @@
 """The wire format: observations, commands, events, the command log, the catalog,
 snapshots, and stats as plain Python data."""
 
+import json
 from collections.abc import Iterator
 from typing import Any
 
@@ -843,3 +844,20 @@ def test_seat_stats_count_every_command() -> None:
     assert stats[5]["issued"] == len(bot) > 0
     assert stats[5]["rejected"] == sum(e["result"] is not None for e in bot)
     assert all(s["issued"] == 0 for i, s in enumerate(stats) if i not in (0, 5))
+
+
+def test_every_output_is_plain_json(samples: list[dict[str, Any]], finished: Engine) -> None:
+    """Lists and never tuples, string keys, finite floats: each output survives JSON as is."""
+    log = played(2000).drain_command_log()
+    outputs = [
+        *samples,
+        log,
+        finished.events(),
+        finished.outcome,
+        finished.catalog(),
+        finished.snapshot(),
+        finished.team_stats(),
+        finished.seat_stats(),
+    ]
+    for output in outputs:
+        assert json.loads(json.dumps(output, allow_nan=False)) == output
