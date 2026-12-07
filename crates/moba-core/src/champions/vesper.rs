@@ -158,7 +158,7 @@ mod tests {
     use crate::math::Vec2;
     use crate::orders::{Action, CastTarget, Command, Reject};
     use crate::testkit::*;
-    use crate::types::{Seat, Slot, Team, UnitId};
+    use crate::types::{Seat, Slot, Team};
     use std::sync::Arc;
 
     const VESPER: Seat = Seat(2);
@@ -184,14 +184,6 @@ mod tests {
 
     fn def(g: &Game, slot: Slot) -> AbilityDef {
         g.balance().champion(ChampionKind::Vesper).abilities[slot.index()].clone()
-    }
-
-    fn hp(g: &Game, id: UnitId) -> f32 {
-        g.unit(id).unwrap().hp
-    }
-
-    fn east(d: f32) -> Vec2 {
-        Vec2::new(d, 0.0)
     }
 
     fn center(z: &Zone) -> Vec2 {

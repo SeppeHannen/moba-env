@@ -127,6 +127,16 @@ pub fn hold_fire(g: &mut Game, seat: Seat) {
     u.attack.next_attack_at = Tick::MAX;
 }
 
+/// The offset `d` units east (along +x).
+pub fn east(d: f32) -> Vec2 {
+    Vec2::new(d, 0.0)
+}
+
+/// The HP of unit `id`, which must be on the map.
+pub fn hp(g: &Game, id: UnitId) -> f32 {
+    g.unit(id).unwrap().hp
+}
+
 /// HP a unit regenerates over `ticks` ticks at its current regeneration.
 pub fn regen(g: &Game, id: UnitId, ticks: u32) -> f32 {
     g.unit(id).unwrap().stats.hp_regen * DT * ticks as f32

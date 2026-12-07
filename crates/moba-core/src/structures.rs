@@ -353,10 +353,6 @@ mod tests {
         structure_id(g, team, kind).expect("structure exists")
     }
 
-    fn hp(g: &Game, id: UnitId) -> f32 {
-        g.unit(id).unwrap().hp
-    }
-
     fn alive(g: &Game, id: UnitId) -> bool {
         g.unit(id).unwrap().alive
     }

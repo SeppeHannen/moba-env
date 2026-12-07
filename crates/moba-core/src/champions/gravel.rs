@@ -173,7 +173,7 @@ mod tests {
     use crate::orders::{CastTarget, Command, StandingOrder};
     use crate::stats::{DamageType, mitigate};
     use crate::testkit::*;
-    use crate::types::{Seat, Slot, Team, UnitId, secs};
+    use crate::types::{Seat, Slot, Team, secs};
     use crate::unit::{Status, StatusKind};
 
     const GRAVEL: Seat = Seat(0);
@@ -192,14 +192,6 @@ mod tests {
 
     fn def(g: &Game, slot: Slot) -> AbilityDef {
         g.balance().champion(ChampionKind::Gravel).abilities[slot.index()].clone()
-    }
-
-    fn hp(g: &Game, id: UnitId) -> f32 {
-        g.unit(id).unwrap().hp
-    }
-
-    fn east(d: f32) -> Vec2 {
-        Vec2::new(d, 0.0)
     }
 
     fn physical(g: &Game, seat: Seat, amount: f32) -> f32 {

@@ -584,10 +584,6 @@ mod tests {
         (g, d)
     }
 
-    fn hp(g: &Game, id: UnitId) -> f32 {
-        g.unit(id).unwrap().hp
-    }
-
     fn add_status(g: &mut Game, id: UnitId, kind: StatusKind) {
         let expires_at = g.tick + secs(10.0);
         g.unit_mut(id).unwrap().statuses.push(Status {

@@ -767,14 +767,6 @@ mod tests {
         g.issue(seat, Command::Act(Action::Heal))
     }
 
-    fn east(d: f32) -> Vec2 {
-        Vec2::new(d, 0.0)
-    }
-
-    fn hp(g: &Game, id: UnitId) -> f32 {
-        g.unit(id).unwrap().hp
-    }
-
     /// A point too far to square in `f32` still gives the direction.
     #[test]
     fn flash_toward_a_huge_point_moves_400() {

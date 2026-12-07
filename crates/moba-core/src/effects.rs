@@ -561,10 +561,6 @@ mod tests {
     use crate::testkit::*;
     use crate::types::Seat;
 
-    fn east(d: f32) -> Vec2 {
-        Vec2::new(d, 0.0)
-    }
-
     /// Walkable, west of a wall block in Blue's west jungle that spans x 2450 to 3150.
     fn west_of_block(g: &Game) -> Vec2 {
         let p = Vec2::new(2150.0, 5800.0);
@@ -572,10 +568,6 @@ mod tests {
         assert!(grid.is_walkable(p) && !grid.is_walkable(p + east(400.0)));
         assert!(grid.is_walkable(p + east(1150.0)));
         p
-    }
-
-    fn hp(g: &Game, id: UnitId) -> f32 {
-        g.unit(id).unwrap().hp
     }
 
     fn line(g: &mut Game, owner: Seat, from: Vec2, hits: LineHits, damage: f32) {

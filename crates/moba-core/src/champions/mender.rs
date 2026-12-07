@@ -178,14 +178,6 @@ mod tests {
         g.balance().champion(ChampionKind::Mender).abilities[slot.index()].clone()
     }
 
-    fn hp(g: &Game, id: UnitId) -> f32 {
-        g.unit(id).unwrap().hp
-    }
-
-    fn east(d: f32) -> Vec2 {
-        Vec2::new(d, 0.0)
-    }
-
     /// Ticks until `id` has lost HP; returns the tick it was hit on.
     fn hit_tick(g: &mut Game, id: UnitId) -> Tick {
         let full = hp(g, id);

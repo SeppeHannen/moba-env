@@ -438,10 +438,6 @@ mod tests {
         g.units.iter().filter(|u| u.monster().is_some()).count()
     }
 
-    fn hp(g: &Game, id: UnitId) -> f32 {
-        g.unit(id).unwrap().hp
-    }
-
     /// Lethal true damage from `seat`'s champion.
     fn kill(g: &mut Game, id: UnitId, seat: Seat) {
         let source = g.champion_id(seat);
