@@ -1243,7 +1243,7 @@ mod tests {
                 ("status source", &|g| {
                     unit(g, d).statuses[0].source = Some(d)
                 }),
-                ("status order", &|g| {
+                ("another status", &|g| {
                     let u = unit(g, d);
                     u.statuses.insert(
                         0,
@@ -1254,6 +1254,16 @@ mod tests {
                     );
                 }),
             ],
+        );
+        let mut two = g.clone();
+        unit(&mut two, d).statuses.push(Status {
+            kind: StatusKind::Root,
+            expires_at: 41,
+            source: None,
+        });
+        assert_sees(
+            &two,
+            &[("status order", &|g| unit(g, d).statuses.swap(0, 1))],
         );
         let mods = |pct: f32| StatMods {
             damage_taken_pct: pct,
