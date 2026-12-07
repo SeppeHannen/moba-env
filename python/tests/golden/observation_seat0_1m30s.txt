@@ -1,0 +1,30 @@
+time 1:30; score blue: 0 kills, 0 structures destroyed, 0 ember stacks; red: 0 kills, 0 structures destroyed, 0 ember stacks
+objectives: ember spawns 5:00, titan spawns 20:00
+you: seat 0 blue top gravel #4104461872 (998, 10394) top lane, hp 1400/1400, mana 300/300, level 1, xp 180, gold 116, ward charges 1
+abilities: Q rank 1 ready, W not learned, E not learned, R not learned; flash ready, heal ready
+stats: hp regen 1.8, mana regen 1.4, ad 64, ap 0, armor 34, mr 32, attack speed 0.65, attack range 175, move speed 345, ability haste 0
+items: Vitality Gem, Health Potion x2
+order: push top
+allies:
+seat 1 blue jungle thorn #4128749518 (5309, 3355) blue boars camp d 8254, hp 1210/1370, mana 210, level 1, R not learned, flash ready, smite in 56s, items Vitality Gem, Health Potion x2
+seat 2 blue mid vesper #2435917721 (5373, 5373) blue mid lane d 6659, hp 1310/1310, mana 500, level 1, R not learned, flash ready, heal ready, items Vitality Gem, Health Potion x2
+seat 3 blue bot quill #3302869400 (10409, 1040) bot lane d 13269, hp 1340/1340, mana 300, level 1, R not learned, flash ready, heal ready, items Vitality Gem, Health Potion x2
+seat 4 blue support mender #3616559569 (10284, 1418) bot lane d 12915, hp 1320/1320, mana 400, level 1, R not learned, flash ready, heal ready, items Vitality Gem, Health Potion x2
+enemies:
+seat 5 red top gravel #1673850534 (1606, 11002) top lane d 859, hp 1400/1400, mana 300, level 1, items Vitality Gem, Health Potion x2
+seat 8 red bot quill #1239472827 (10960, 1591) bot lane d 13294, hp 1340/1340, mana 300, level 1, items Vitality Gem, Health Potion x2
+seat 9 red support mender #2309705435 (10582, 1716) bot lane d 12929, hp 1320/1320, mana 400, level 1, items Vitality Gem, Health Potion x2
+not in sight: seat 6 red jungle thorn, seat 7 red mid vesper
+minions:
+blue top: (1126, 10496) top lane d 163: #1954493564 caster hp 300/300, #3247467829 caster hp 252/300; (807, 6824) blue top inner tower d 3575: #26158070 melee hp 480/480, #1005844189 caster hp 300/300, #1738865629 caster hp 300/300, #1797067337 melee hp 480/480, #3028541025 melee hp 480/480
+red top: (1504, 10874) top lane d 697: #364553095 caster hp 300/300, #1204352434 caster hp 252/300
+blue mid: (5459, 5459) blue mid lane d 6652: #606893861 melee hp 480/480, #1159826370 caster hp 300/300, #1554073682 melee hp 480/480, #2325244096 melee hp 480/480, #3701983758 caster hp 300/300
+blue bot: (6824, 807) blue bot inner tower d 11218: #993297104 melee hp 480/480, #1598644845 melee hp 480/480, #2295563638 melee hp 480/480, #3339076579 caster hp 300/300, #3905544687 caster hp 300/300; (10496, 1126) bot lane d 13270: #2002834846 caster hp 190/300
+red bot: (10874, 1504) bot lane d 13287: #2086755999 caster hp 190/300
+monsters:
+(5412, 3508) blue boars camp d 8179: #1466378745 boar hp 326/400, #2627056795 boar hp 400/400, #2790074199 boar hp 400/400
+wards:
+blue: stealth (10125, 1825) bot lane d 12519, stealth (7675, 1325) blue bot outer tower d 11261, stealth (1325, 7675) blue top outer tower d 2738
+structures:
+blue: top outer tower hp 2700/2700 vulnerable d 2302, top inner tower hp 2700/2700, top base tower hp 2700/2700, top barracks hp 3750/3750, mid outer tower hp 2700/2700 vulnerable, mid inner tower hp 2700/2700, mid base tower hp 2700/2700, mid barracks hp 3750/3750, bot outer tower hp 2700/2700 vulnerable, bot inner tower hp 2700/2700, bot base tower hp 2700/2700, bot barracks hp 3750/3750, core tower 1 hp 3750/3750, core tower 2 hp 3750/3750, core hp 6000/6000
+red: #2310893860 top outer tower hp 2700/2700 vulnerable, #301084017 top inner tower hp 2700/2700, #3375941660 top base tower hp 2700/2700, #4160388217 top barracks hp 3750/3750, #2723621756 mid outer tower hp 2700/2700 vulnerable, #871912065 mid inner tower hp 2700/2700, #2363271710 mid base tower hp 2700/2700, #3580323832 mid barracks hp 3750/3750, #1994819307 bot outer tower hp 2700/2700 vulnerable, #2051231944 bot inner tower hp 2700/2700, #2497256261 bot base tower hp 2700/2700, #3030803571 bot barracks hp 3750/3750, #1162658501 core tower 1 hp 3750/3750, #1450227251 core tower 2 hp 3750/3750, #593468673 core hp 6000/6000
