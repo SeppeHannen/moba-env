@@ -1,0 +1,13 @@
+# Ten scripted bots: the baseline match, which needs no model and no key.
+# It plays the same game as `moba run --seed 1`.
+#
+#   uv run moba-env run matches/bots.toml --out runs/bots
+
+seed = 1
+max_game_secs = 2400        # the time cap, in game seconds
+
+[teams.blue]
+kind = "bot"
+
+[teams.red]
+kind = "bot"

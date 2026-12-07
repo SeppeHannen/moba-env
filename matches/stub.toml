@@ -1,0 +1,26 @@
+# Blue's five seats are stubs: each sends the same reply at every decision, an order to
+# push a lane. Red is bots. It runs the whole harness (prompts, parsing, transcripts)
+# without a model or a key.
+#
+#   uv run moba-env run matches/stub.toml --out runs/stub
+
+seed = 1
+decision_interval = 4.0     # game seconds between decisions
+max_game_secs = 2400        # the time cap, in game seconds
+
+[teams.blue]
+kind = "stub"
+# The jungler and mid push mid; the roles below push their own lanes.
+response = '{"standing_order": {"type": "push", "lane": "mid"}}'
+
+[teams.blue.roles.top]
+response = '{"standing_order": {"type": "push", "lane": "top"}}'
+
+[teams.blue.roles.bot]
+response = '{"standing_order": {"type": "push", "lane": "bot"}}'
+
+[teams.blue.roles.support]
+response = '{"standing_order": {"type": "push", "lane": "bot"}}'
+
+[teams.red]
+kind = "bot"
