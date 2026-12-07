@@ -359,14 +359,27 @@ def test_bot_match_replay_verifies(tmp_path: Path) -> None:
     assert report == VerifyReport(ok=True, ticks=6000, snapshots_checked=601, mismatches=[])
 
 
+def end_line(path: Path) -> dict[str, Any]:
+    """The last line of the replay at `path`, read without parsing the others."""
+    return json.loads(path.read_bytes().rstrip(b"\n").rsplit(b"\n", 1)[-1])
+
+
 def test_core_destroyed_replay_verifies(tmp_path: Path) -> None:
-    """A whole bot match (seed 10, the shortest of seeds 1 to 40) ends by a core
-    destroyed off the 10-tick grid: its last snapshot, at the end, verifies too."""
-    record(bots(10), tmp_path)
-    report = verify_replay(tmp_path / "replay.jsonl")
-    assert report == VerifyReport(ok=True, ticks=28376, snapshots_checked=2839, mismatches=[])
-    end = json.loads((tmp_path / "replay.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-    assert end["outcome"]["reason"] == "core_destroyed"
+    """A whole bot match that ends by a core destroyed off the 10-tick grid, as nearly
+    every decisive match does, verifies, its last snapshot at the end included. It is
+    the first seed from 1 whose match ends so."""
+    for seed in range(1, 11):
+        replay = tmp_path / f"seed-{seed}" / "replay.jsonl"
+        record(bots(seed), replay.parent)
+        outcome = end_line(replay)["outcome"]
+        if outcome["reason"] == "core_destroyed" and outcome["tick"] % 10:
+            break
+    else:
+        pytest.fail("no bot match of seeds 1 to 10 ends by a core destroyed off the grid")
+    end = outcome["tick"]
+    # Snapshots at every multiple of 10 up to the end, then one at the end.
+    expected = VerifyReport(ok=True, ticks=end, snapshots_checked=end // 10 + 2, mismatches=[])
+    assert verify_replay(replay) == expected
 
 
 @pytest.mark.parametrize("interval", [4.0, 2.25])
