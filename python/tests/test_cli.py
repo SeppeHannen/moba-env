@@ -1,6 +1,7 @@
 """The `moba-env` command line, run as a person would run it: a match into a directory,
 its replay verified, and the exit code and one-line message of each way it can fail."""
 
+import itertools
 import json
 import os
 import re
@@ -8,10 +9,14 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
+from moba_env.__main__ import _wall
 from moba_env.replay import verify_replay
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,6 +25,7 @@ MATCHES = ROOT / "matches"
 MOBA_ENV = shutil.which("moba-env", path=Path(sys.executable).parent)
 # A progress row: the game time on a whole minute, then numbers.
 PROGRESS = re.compile(r"^ *(\d+:\d\d)(?: +\d+)+$")
+PUSH_MID = '{"standing_order": {"type": "push", "lane": "mid"}}'
 
 
 def moba_env(*args: object, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -96,6 +102,112 @@ def test_cli_runs_bots_and_verifies(bots_run: tuple[Path, str]) -> None:
     assert one_line(verify.stdout) == (
         f"{out / 'replay.jsonl'}: ok, 6000 ticks (5:00) reproduced, 601 snapshots checked"
     )
+
+
+def model_table(printed: str) -> list[list[str]]:
+    """The cells of each row in the summary's table of model seats, but the latencies."""
+    lines = printed.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("seat  decisions"))
+    rows = [re.split(" {2,}", line.strip()) for line in lines[start:]]
+    header = "seat|decisions|failed|invalid|rejects|chat|tokens in|tokens out|cost|latency|p95"
+    assert rows[0] == header.split("|")
+    return [row[:9] for row in itertools.takewhile(lambda row: row != [""], rows[1:])]
+
+
+def test_cli_counts_failed_calls_and_invalid_replies(tmp_path: Path) -> None:
+    """Blue's llm seats call an endpoint that refuses them and its stub support replies
+    with no JSON: each call fails or is invalid, and the progress rows and the summary
+    say which."""
+    config = tmp_path / "failing.toml"
+    config.write_text(
+        "seed = 1\nmax_game_secs = 60\n\n"
+        '[teams.blue]\nkind = "llm"\nlabel = "nowhere"\n'
+        'base_url = "http://127.0.0.1:9/v1"\nmodel = "m"\nretries = 0\n\n'
+        '[teams.blue.roles.support]\nkind = "stub"\nresponse = "no json here"\n\n'
+        '[teams.red]\nkind = "bot"\n'
+    )
+    out = tmp_path / "out"
+    run = moba_env("run", config, "--out", out, "--no-preflight")
+    assert run.returncode == 0, run.stderr
+    assert run.stderr == ""
+    rows = [line.split() for line in run.stdout.splitlines() if PROGRESS.match(line)]
+    assert [(row[0], row[5:]) for row in rows] == [("1:00", ["75", "60", "15"])]
+    assert re.search(
+        r"\(time cap\) at 1:00, balance version \d+, played in \d+\.\d s\n", run.stdout
+    )
+    failed_calls = [[str(seat), "15", "15", "0", "0", "0", "-", "-", "-"] for seat in range(4)]
+    invalid_replies = ["4", "15", "0", "15", "0", "0", "-", "-", "-"]
+    assert model_table(run.stdout) == [*failed_calls, invalid_replies]
+    first_call = json.loads((out / "transcripts" / "seat-0.jsonl").read_text().splitlines()[0])
+    assert first_call["error"].startswith("gave up after 1 attempt; last error: ConnectError")
+
+
+@pytest.fixture
+def endpoint() -> Iterator[str]:
+    """The base URL of an OpenAI-compatible endpoint on this machine. It answers every
+    request at once with a push mid, 2,000 prompt tokens, and 500 completion tokens."""
+    reply = {
+        "choices": [{"message": {"content": PUSH_MID}}],
+        "usage": {"prompt_tokens": 2000, "completion_tokens": 500},
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/v1"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_cli_sums_tokens_and_cost(tmp_path: Path, endpoint: str) -> None:
+    """Blue's llm seats call an endpoint that answers each with the same tokens; their
+    prices differ, so the summary shows each way of printing a cost."""
+    config = tmp_path / "priced.toml"
+    config.write_text(
+        "seed = 1\nmax_game_secs = 60\n\n"
+        f'[teams.blue]\nkind = "llm"\nlabel = "local"\nbase_url = "{endpoint}"\nmodel = "m"\n'
+        "input_price_per_mtok = 10.0\noutput_price_per_mtok = 40.0\n\n"
+        "[teams.blue.roles.top]\ninput_price_per_mtok = 0.01\noutput_price_per_mtok = 0.01\n\n"
+        "[teams.blue.roles.jungle]\ninput_price_per_mtok = 0\noutput_price_per_mtok = 0\n\n"
+        '[teams.red]\nkind = "bot"\n'
+    )
+    run = moba_env("run", config, "--out", tmp_path / "out")
+    assert run.returncode == 0, run.stderr
+    assert run.stderr == ""
+    assert run.stdout.startswith("preflight: checking 1 endpoint\nBlue local vs Red bot, seed 1,")
+    rows = [line.split() for line in run.stdout.splitlines() if PROGRESS.match(line)]
+    assert [(row[0], row[5:]) for row in rows] == [("1:00", ["75", "0", "0"])]
+    # 15 calls each: 30,000 prompt and 7,500 completion tokens, so $0.60 at 10 and 40
+    # dollars a million, $0.000375 at a cent a million, and nothing at no price.
+    assert model_table(run.stdout) == [
+        [str(seat), "15", "0", "0", "0", "0", "30,000", "7,500", cost]
+        for seat, cost in [(0, "<$0.01"), (1, "$0.00"), (2, "$0.60"), (3, "$0.60"), (4, "$0.60")]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("secs", "shown"),
+    [(4.24, "4.2 s"), (59.94, "59.9 s"), (60, "1 min 0 s"), (185.7, "3 min 5 s")]
+    + [(3599.9, "59 min 59 s"), (3600, "1 h 0 min"), (3725, "1 h 2 min")],
+)
+def test_wall_time_reads_in_seconds_minutes_or_hours(secs: float, shown: str) -> None:
+    """How long a match took to play, which only a long match shows in minutes or hours."""
+    assert _wall(secs) == shown
 
 
 @pytest.mark.parametrize(
