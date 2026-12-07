@@ -178,12 +178,16 @@ class _Replay:
         return engine
 
     def _commands(self, engine: Engine, tick: int, entries: list[dict[str, Any]]) -> None:
-        self._play_to(engine, tick, f"the commands line at tick {tick}")
+        what = f"the commands line at tick {tick}"
+        if tick < engine.tick:
+            raise _Mismatch(f"{what} comes after tick {engine.tick}")
         if engine.outcome is not None:
             raise _Mismatch(f"commands at tick {tick}, after the game's end")
+        # Checked before playing on, so a commands line plays fewer than 10 ticks.
         due = tick // SNAPSHOT_TICKS * SNAPSHOT_TICKS
         if self.last != due:
             raise _Mismatch(f"no snapshot at tick {due}, before the commands at tick {tick}")
+        self._play_to(engine, tick, what)
         for entry in entries:
             seat, command = entry["seat"], entry["command"]
             what = f"tick {tick}: seat {seat}'s command {_json(command)}"

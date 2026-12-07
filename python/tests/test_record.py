@@ -705,6 +705,44 @@ def test_damaged_aborted_replay_fails(
     assert said in report.mismatches[0], report.mismatches
 
 
+FAR = 10**9
+
+FAR_TICKS: dict[str, Any] = {
+    "intact": lambda replay: replay,
+    "commands": changed("commands", 0, lambda line: line.update(tick=FAR)),
+    "snapshot": changed("snapshot", 50, lambda line: line.update(tick=FAR)),
+    "aborted": lambda replay: replay[:-1] + [{**replay[-1], "type": "aborted", "tick": FAR}],
+}
+
+
+@pytest.mark.parametrize("damage", FAR_TICKS)
+def test_no_line_plays_more_than_ten_ticks(
+    tmp_path: Path, short_replay: list[Any], damage: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A line's tick is checked against the snapshot grid before the engine plays to
+    it, so a corrupt tick fails at once rather than playing on to the time cap."""
+    asked: list[int] = []
+
+    class Counting:
+        """An `Engine` that keeps the ticks each `advance` is asked to play."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self.engine = Engine(*args, **kwargs)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.engine, name)
+
+        def advance(self, ticks: int) -> int:
+            asked.append(ticks)
+            return self.engine.advance(ticks)
+
+    monkeypatch.setattr("moba_env.replay.Engine", Counting)
+    replay = FAR_TICKS[damage](json.loads(json.dumps(short_replay)))
+    report = verify_replay(write(tmp_path / "replay.jsonl", replay))
+    assert report.ok == (damage == "intact"), report.mismatches
+    assert asked and max(asked) <= 10
+
+
 def test_invalid_utf8_fails(tmp_path: Path, short_replay: list[Any]) -> None:
     path = write(tmp_path / "replay.jsonl", short_replay)
     path.write_bytes(path.read_bytes().replace(b'"stub"', b'"\xff"', 1))
