@@ -105,6 +105,7 @@ pub struct Ping {
 #[derive(Clone, Debug)]
 pub struct Game {
     pub tick: Tick,
+    /// Its `seed` must not change after `Game::new`, which keys ties by it.
     pub config: GameConfig,
     pub map: Arc<MapData>,
     /// Sorted by ascending id.
@@ -138,8 +139,10 @@ pub struct Game {
     /// (died, or a ward that expired): in its sight as that tick began, and where its
     /// vision reached them at the end of it. One that left its sight first is not here.
     pub(crate) seen_going: [Vec<UnitId>; 2],
-    /// The key every tie draws from (`ties::tie_key`), derived from `config.seed` once
-    /// here rather than on every tie.
+    /// The key every tie draws from (`ties::tie_key`), derived once in `Game::new`
+    /// rather than on every tie. Ties are keyed by the seed at construction:
+    /// `config.seed` must not change after `Game::new`, or the state hash would show
+    /// a seed the ties no longer follow.
     pub(crate) tie_key: u64,
 }
 

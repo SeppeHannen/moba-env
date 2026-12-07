@@ -82,9 +82,11 @@ impl Game {
     ///
     /// It leaves out only the map, which is always the standard map and never changes;
     /// the tie key, which `Game::new` derives from the hashed seed; and each team's
-    /// sighting index, the inverse of its first-seen order, which is hashed. No field
-    /// is left out as a cache: effective stats, visibility, vision sources, and the
-    /// units seen going are each read by commands or by the next tick before that tick
+    /// sighting index, the inverse of its first-seen order, which is hashed. The tie
+    /// key caches the seed: ties are keyed by the seed at construction, so
+    /// `config.seed` must not change after `Game::new`. Apart from it, no field is
+    /// left out as a cache: effective stats, visibility, vision sources, and the units
+    /// seen going are each read by commands or by the next tick before that tick
     /// recomputes them.
     pub fn state_hash(&self) -> u64 {
         let Game {
