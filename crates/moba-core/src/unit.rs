@@ -194,17 +194,6 @@ pub enum MonsterKind {
 }
 
 impl MonsterKind {
-    pub const ALL: [MonsterKind; 8] = [
-        MonsterKind::HasteGuardian,
-        MonsterKind::FuryGuardian,
-        MonsterKind::Bat,
-        MonsterKind::Golem,
-        MonsterKind::Boar,
-        MonsterKind::Lizard,
-        MonsterKind::Ember,
-        MonsterKind::Titan,
-    ];
-
     pub fn index(self) -> usize {
         self as usize
     }

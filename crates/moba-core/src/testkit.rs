@@ -62,7 +62,13 @@ pub fn spawn_minion(
     id
 }
 
-/// A stationary neutral monster with only HP (no attack, no move speed), at home at `pos`.
+/// A stationary neutral monster with only HP (no attack, no move speed), at home at
+/// `pos`. It runs the monster AI (`jungle::monster_phase`) every tick, which resets a
+/// monster that is hurt or away from home with no champion to answer within its
+/// leash radius: damage from anything else is healed in full on the next tick, and a
+/// monster moved off `pos` turns invulnerable for good, since it cannot walk home. To
+/// keep damage on it, read its HP before the next tick, or deal the damage from a
+/// champion within the leash radius of `pos`, which it then holds as its target.
 pub fn spawn_monster(g: &mut Game, pos: Vec2, hp: f32) -> UnitId {
     let radius = g.balance().combat.small_monster_radius;
     let base = Stats {
