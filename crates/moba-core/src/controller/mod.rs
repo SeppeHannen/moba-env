@@ -551,6 +551,7 @@ pub(crate) fn plan_path(game: &mut Game, i: usize, dest: Vec2) -> bool {
 mod tests {
     use super::*;
     use crate::abilities::smite_damage;
+    use crate::champions::ChampionKind;
     use crate::combat::basic_attack_damage;
     use crate::effects::{Dash, DashDest, start_dash};
     use crate::events::Event;
@@ -1100,9 +1101,28 @@ mod tests {
             c.ready_at[0] > g.tick && c.ready_at[1] > g.tick,
             "both cast at once"
         );
-        assert!(g.champion(vesper).mana < mana);
         assert_eq!(c.ready_at[2..], [0, 0], "unlisted abilities stay unused");
-        // Thorn's Hamstring (range 300) waits until he has closed in.
+        // Both are queued in list order and paid for, the point abilities aimed at
+        // where the enemy stands, and they resolve on the next tick.
+        let abilities = &g.balance().champion(ChampionKind::Vesper).abilities;
+        let cost = abilities[0].mana[0] + abilities[1].mana[0];
+        assert_eq!(g.champion(vesper).mana, mana - cost);
+        let (me, at) = (
+            g.champion_id(vesper),
+            CastTarget::Point(g.champion(Seat(5)).pos),
+        );
+        let queued = |g: &Game| -> Vec<_> {
+            g.casts
+                .iter()
+                .map(|c| (c.caster, c.slot, c.target))
+                .collect()
+        };
+        assert_eq!(queued(&g), [(me, Slot::Q, at), (me, Slot::W, at)]);
+        g.tick();
+        assert!(g.casts.is_empty());
+        assert_eq!((g.projectiles.len(), g.zones.len()), (1, 1));
+        // Thorn's Hamstring (range 300) waits until he has closed in, then goes on
+        // the target itself.
         let mut g = sandbox();
         let thorn = Seat(1);
         place(&mut g, thorn, p);
@@ -1112,8 +1132,89 @@ mod tests {
         order(&mut g, thorn, StandingOrder::AttackUnit { target: d, cast });
         g.tick();
         assert_eq!(g.champion_state(thorn).ready_at[2], 0);
-        run_secs(&mut g, 1.0);
-        assert!(g.champion_state(thorn).ready_at[2] > 0);
+        assert!(g.casts.is_empty());
+        let start = g.tick;
+        while g.champion_state(thorn).ready_at[2] == 0 {
+            assert!(g.tick < start + secs(1.0), "Hamstring never cast");
+            g.tick();
+        }
+        let me = g.champion_id(thorn);
+        assert_eq!(queued(&g), [(me, Slot::E, CastTarget::Unit(d))]);
+        assert!(g.champion(thorn).in_range(g.unit(d).unwrap(), 300.0));
+    }
+
+    /// `Follow` joins in only on an ally's target its team sees: with the ally's
+    /// target in a bush beside the follower, the follower leaves it alone until a
+    /// ward shows it.
+    #[test]
+    fn follow_ignores_an_ally_target_in_fog() {
+        let (ally, me) = (Seat(3), Seat(0));
+        let follower_attacks = |warded: bool| {
+            let mut g = sandbox();
+            place(&mut g, ally, OUTSIDE_BUSH - Vec2::new(0.0, 300.0));
+            // In melee reach of the bush, and within `follow_max` of the ally.
+            place(&mut g, me, OUTSIDE_BUSH + Vec2::new(0.0, 200.0));
+            let d = spawn_dummy(&mut g, Some(Team::Red), OUTSIDE_BUSH, 100_000.0);
+            order(&mut g, ally, attack(d));
+            order(&mut g, me, StandingOrder::Follow(ally));
+            g.tick();
+            assert_eq!(g.champion(ally).attack.target, Some(d));
+            g.unit_mut(d).unwrap().pos = IN_BUSH;
+            if warded {
+                spawn_ward(
+                    &mut g,
+                    Seat(4),
+                    WardKind::Stealth,
+                    IN_BUSH + Vec2::new(50.0, 0.0),
+                );
+            }
+            vision::vision_phase(&mut g);
+            assert_eq!(vision::is_visible(&g, Team::Blue, d), warded);
+            let (m, t) = (g.champion(me), g.unit(d).unwrap());
+            assert!(m.in_range(t, m.stats.attack_range));
+            let mut attacked = false;
+            for _ in 0..10 {
+                g.tick();
+                attacked |= g.champion(me).attack.target == Some(d);
+            }
+            attacked
+        };
+        assert!(!follower_attacks(false), "hidden");
+        assert!(follower_attacks(true), "seen");
+    }
+
+    /// `Farm` last-hits only minions its team sees: an enemy minion in a bush that one
+    /// hit kills is left alone, unless a ward shows it.
+    #[test]
+    fn farm_ignores_fogged_minions() {
+        let gravel = Seat(0);
+        // In the bush beside Blue's bot outer tower, as in
+        // `farm_ignores_auras_of_hidden_champions`.
+        let in_bush = Vec2::new(7450.0, 1300.0);
+        let last_hit = |warded: bool| {
+            let mut g = sandbox();
+            place(&mut g, gravel, Vec2::new(7300.0, 800.0));
+            let hp = 0.8 * basic_attack_damage(g.champion(gravel));
+            let m = spawn_dummy(&mut g, Some(Team::Red), in_bush, hp);
+            if warded {
+                spawn_ward(
+                    &mut g,
+                    Seat(4),
+                    WardKind::Stealth,
+                    in_bush + Vec2::new(50.0, 0.0),
+                );
+            }
+            assert_eq!(vision::is_visible(&g, Team::Blue, m), warded);
+            order(&mut g, gravel, StandingOrder::Farm(Lane::Bot));
+            run_secs(&mut g, 3.0);
+            (
+                g.unit(m).map(|u| u.hp),
+                g.champion_state(gravel).log.minion_kills,
+            )
+        };
+        let hp = 0.8 * basic_attack_damage(sandbox().champion(gravel));
+        assert_eq!(last_hit(false), (Some(hp), 0), "hidden");
+        assert_eq!(last_hit(true), (None, 1), "seen");
     }
 
     #[test]
