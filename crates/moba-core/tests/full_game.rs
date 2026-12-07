@@ -63,7 +63,8 @@ fn different_seeds_diverge() {
 }
 
 /// `BotSeats` for every seat, driven by hand as a harness drives it, plays the same
-/// seed 1 match as `run_bot_match`: hash for hash, to the same final hash.
+/// seed 1 match, capped at `SECS`, as `run_bot_match`: hash for hash, to the same
+/// final hash.
 #[test]
 fn bot_seats_for_all_equals_run_bot_match() {
     let capped = GameConfig {
