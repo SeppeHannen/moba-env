@@ -6,6 +6,7 @@ rewrite is reviewed by reading it.
 
 import difflib
 import inspect
+import math
 import os
 import re
 from pathlib import Path
@@ -74,6 +75,32 @@ def test_allies_show_no_order(catalog: Catalog) -> None:
     assert "order: farm top" in text.splitlines()
     assert "clear_camp" not in text and "push" not in text
     assert "order: clear_camp blue golem camp" in render_observation(engine.observe(1), catalog)
+
+
+def test_enemy_ward_shows_its_id_and_hp(catalog: Catalog) -> None:
+    """An enemy ward the team sees can be attacked, so it shows its id and HP; the
+    team's own wards show where they give vision."""
+    engine = Engine(1)
+    assert engine.issue(5, {"type": "buy", "item": "sentry_ward"}) is None
+    assert engine.issue(5, {"type": "move_to", "point": [6000, 6000]}) is None
+    assert engine.issue(2, {"type": "move_to", "point": [5600, 5600]}) is None
+    engine.advance(30 * 20)
+    assert engine.issue(5, {"type": "place_ward", "point": [6000, 6000], "kind": "sentry"}) is None
+    stealth = {"type": "place_ward", "point": [600, 1100], "kind": "stealth"}
+    assert engine.issue(0, stealth) is None
+    engine.advance(1)
+    obs = engine.observe(0)
+    me = obs["me"]["pos"]
+    (sentry,) = [u for u in obs["units"] if u["team"] == "red" and u["kind"]["type"] == "ward"]
+    lines = render_observation(obs, catalog).splitlines()
+    wards = lines[lines.index("wards:") + 1 : lines.index("structures:")]
+    assert wards == [
+        f"blue: stealth (600, 1100) blue fountain d {round(math.dist(me, [600, 1100]))}",
+        (
+            f"red: #{sentry['id']} sentry hp 3/3 (6000, 6000) map center"
+            f" d {round(math.dist(me, [6000, 6000]))}"
+        ),
+    ]
 
 
 IDS = re.compile(r"#(\d+)")
