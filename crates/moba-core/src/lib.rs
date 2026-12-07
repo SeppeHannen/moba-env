@@ -40,3 +40,8 @@ pub use math::Vec2;
 pub use orders::{Action, Command, Reject, StandingOrder};
 pub use rng::Rng;
 pub use types::*;
+
+/// The README's Rust examples, run as doctests so they cannot fall out of date.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct ReadmeDoctests;

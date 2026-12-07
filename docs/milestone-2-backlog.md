@@ -8,10 +8,6 @@ Numbers in brackets are lines of the milestone 1 progress ledger.
 
 - Minion markers overlap tower markers and each other; the milestone 3 replay viewer should keep them apart.
 
-## Documentation
-
-- Add a Rust API example to the README (GameConfig, `Game::new`, `observe`, `issue_observed`, `tick`) with the milestone 2 docs [245].
-
 ## Open design questions for the user
 
 - Scripted-bot games have about 3.2 kills each (measured on balance version 3 over seeds 1 to 120); is that enough fighting for the environment's purpose?
@@ -32,6 +28,7 @@ These deferred rows needed no further work after the final fix wave.
 
 ## Closed in milestone 2
 
+- No Rust API example in the README (GameConfig, `Game::new`, `observe`, `issue_observed`, `tick`) [245]: the README's Rust API section plays a minute with one seat commanded and bots in the rest, and `cargo test` runs it, as it runs every Rust block in the README.
 - `AttackUnit` ending its order one tick early for a target that left sight in its death tick [197]: the vision phase notes the units each team saw go (`Game::seen_going`), and only those end the order at once.
   Any other target ends it after a full second out of sight.
 - `{ .. }` patterns in the observation-id mapping [197]: every field is bound by name, so a new one fails to compile until it is mapped or listed.

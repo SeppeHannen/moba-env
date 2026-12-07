@@ -5,8 +5,9 @@ It has the strategic shape of the genre (three lanes, two jungles, river objecti
 It tests two things at once: individual play in lane, and team play under fog of war, meaning communication, rotations, objective calls, and vision control.
 The reward is verifiable: a match ends in a win or a loss.
 
-This repository is milestone 1: the deterministic headless engine, scripted bots for every role, and a command-line tool.
-The Python bindings (`MobaEnv` with reset and step), the language-model harness, and match recording are milestone 2 and do not exist yet.
+Milestone 1 built the deterministic headless engine, scripted bots for every role, and the `moba` command-line tool.
+Milestone 2 is done: the Python bindings (`MobaEnv` with reset and step), the language-model harness that plays a match between models behind OpenAI-compatible endpoints, match recording, replay verification, and the `moba-env` command-line tool.
+What is left of the validation the spec asks for is listed under [Validation still to run](#validation-still-to-run).
 The replay viewer and leaderboard are milestone 3.
 The full design is in [docs/superpowers/specs/2026-12-05-moba-env-design.md](docs/superpowers/specs/2026-12-05-moba-env-design.md).
 
@@ -22,6 +23,9 @@ A full 30-minute scripted game takes about 1.6 seconds single-threaded in a rele
 
 - `crates/moba-core`: the simulation as a library, with no file, network, or clock access and no dependencies.
 - `crates/moba-cli`: the `moba` binary, which plays bot matches, measures them against the pacing targets, tunes balance, and renders SVG images.
+- `crates/moba-py`: the Python extension module `moba_env._core`, which wraps the engine.
+- `python/moba_env`: the Python package: `MobaEnv`, the language-model harness (`moba_env.llm`), replay verification (`moba_env.replay`), and the `moba-env` command.
+- `matches/`: example match configs.
 - `docs/balance-log.md`: every balance round, what missed, what changed, and the result.
 
 ## Building and testing
@@ -40,6 +44,8 @@ The full check run before every commit:
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
+`cargo test` also runs the Rust examples in this README, so they cannot fall out of date.
+
 Some tests play many full matches or measure speed, so they are ignored by default and meant for release builds.
 The correctness ones, which CI runs too, check that 400 bot games (seeds 1 to 400) hit every pacing target and that every level 6 mirror duel lands in its target range:
 
@@ -54,6 +60,24 @@ Run them apart from everything else and one at a time, since the 400-game test u
 cargo test --release -- --ignored bench_ --test-threads 1
 ```
 
+### Python
+
+The Python side needs [uv](https://docs.astral.sh/uv/) (CI uses 0.13.13) and the Rust toolchain above.
+`uv sync` installs the Python that `.python-version` names (3.15), creates `.venv`, builds the extension module with maturin, and installs the package with its development tools:
+
+```sh
+uv sync
+```
+
+`uv run` rebuilds the extension whenever a Rust file changes, so there is no separate build step.
+The Python checks, also run before every commit:
+
+```sh
+uv run ruff check python && uv run ruff format --check python && uv run mypy && uv run pytest python/tests -q
+```
+
+The tests run the Python examples in this README too.
+
 ## Command-line tool
 
 Run any command with `cargo run --release -p moba-cli -- <command>`, or build once and call `target/release/moba <command>`.
@@ -64,7 +88,7 @@ Every command takes `--help`.
 Plays one match with a scripted bot in every seat and prints the result and a line per seat.
 `--decide-every` sets the ticks between each bot's decisions (default 10, half a second).
 
-```
+```console
 $ moba run --seed 1
 seed 1: Red wins (core destroyed) at 33:09, balance version 5
 
@@ -87,7 +111,7 @@ Plays one match per seed in parallel, prints every metric against its spec secti
 The duel rows come from a sandbox mirror duel at level 6 with no items.
 The levels at 6, 16, and 35 minutes come from the games that lasted that long, and the Blue win rate needs 40 or more games: with fewer, it reads n/a and misses.
 
-```
+```console
 $ moba stats --games 400
 400 bot games (seeds 1 to 400), bots deciding every 10 ticks, balance version 5
 
@@ -121,7 +145,7 @@ It prints progress to stderr, then the best values and their summary.
 It does not change any file: copy the values you want into `balance.rs`.
 A small run, with only 4 games per evaluation, trimmed:
 
-```
+```console
 $ moba tune --games-per-eval 4 --iters 1
 defaults: objective 5.299
 iteration 1: minion gold (melee) 26.000 -> 28.000, objective 5.000
@@ -139,7 +163,7 @@ Under 40 games per evaluation the Blue win rate has no value, so every evaluatio
 
 Plays default matches one after another on one thread.
 
-```
+```console
 $ moba bench --games 3
 seed 1: 33:09 of game in 1.46 s
 seed 2: 31:11 of game in 1.25 s
@@ -152,7 +176,7 @@ seed 3: 40:00 of game in 1.69 s
 `render-map` draws the map: lanes, walls, bushes, camps, pits, and structures.
 `render-state` plays a bot match to a game time and draws every unit, shading what Blue cannot see.
 
-```
+```console
 $ moba render-map --out map.svg
 wrote map.svg
 $ moba render-state --seed 1 --at 900 --out state.svg
@@ -161,10 +185,268 @@ wrote state.svg
 
 ### `version`
 
-```
+```console
 $ moba version
 moba 0.1.0
 ```
+
+## Python environment
+
+`MobaEnv` is a multi-agent environment in the PettingZoo parallel shape.
+The seats you leave out of `bot_seats` are yours: `step` issues their commands, plays some ticks, and returns observations, rewards, terminations, truncations, and infos, each a dict keyed by seat.
+The reward is 0 until the game ends, then +1 for the winners, -1 for the losers, and 0 for all on a draw.
+Commands and observations are plain dicts; `python/moba_env/_core.pyi` documents every key.
+
+```python
+from moba_env import MobaEnv
+
+# Bots play every seat but Blue top (seat 0); the time cap ends the match at 5:00.
+env = MobaEnv(bot_seats=range(1, 10), max_game_secs=300)
+observations = env.reset(seed=7)
+push = {"type": "push", "lane": "top"}
+done = False
+while not done:
+    me = observations[0]["me"]
+    commands = []
+    # At the start, and after each respawn, which resets the standing order to hold.
+    if me["respawn_secs"] is None and me["order"] != push:
+        commands.append(push)
+    # Issue the commands, then play 20 ticks (one game second).
+    observations, rewards, terminations, truncations, infos = env.step({0: commands}, ticks=20)
+    done = terminations[0]
+me = observations[0]["me"]
+print(f"level {me['level']}, {me['gold']:.0f} gold, reward {rewards[0]}")
+```
+
+## Rust API
+
+The same game from Rust, through `moba-core`: `Game::new` starts a match from a `GameConfig`, `observe` shows a seat what its team sees, `issue_observed` gives its champion a command, and `tick` plays one tick (there are 20 a second).
+Unit ids in observations and in `issue_observed` are the observing team's own, so they say nothing about units the team has not seen.
+`BotSeats` plays any seats you give it with the scripted bots.
+
+```rust
+use moba_core::{BotSeats, Command, Game, GameConfig, Lane, Seat, StandingOrder, TICKS_PER_SEC};
+
+let mut game = Game::new(GameConfig {
+    seed: 7,
+    max_game_secs: 600,
+    ..GameConfig::default()
+});
+// Bots play every seat but Blue top (seat 0), each deciding every 10 ticks.
+let me = Seat(0);
+let mut bots = BotSeats::for_seats(&game, 10, &Seat::ALL[1..]);
+let push = Command::Order(StandingOrder::Push(Lane::Top));
+assert_eq!(game.issue_observed(me, push), Ok(()));
+// Play the first minute.
+while game.tick < 60 * TICKS_PER_SEC {
+    bots.decide(&mut game);
+    game.tick();
+}
+let seen = game.observe(me, 0);
+assert_eq!(seen.me.order, StandingOrder::Push(Lane::Top));
+println!(
+    "{}: level {}, {:.0} gold, near {}",
+    seen.game_secs, seen.me.level, seen.me.gold, seen.me.nearest_landmark
+);
+```
+
+## Language-model matches
+
+The harness plays a match whose seats are models behind OpenAI-compatible chat-completions endpoints (hosted APIs, OpenRouter, or self-hosted vLLM and SGLang), scripted bots, or stubs that send a fixed reply.
+Every model seat gets the same scaffold: a system prompt with the rules, its role and champion kit, the landmarks, and the decision format, and each decision a user message with its observation as text, its notes, its last few decisions with what came of each, and its team's chat.
+The model seats all decide at the same tick, every `decision_interval` game seconds, with their calls running at once while the game is paused, so response time never changes play.
+A reply is plain-text JSON (a standing order, actions, an optional chat line of up to 200 characters, and notes); the last JSON object in it is the decision, and one that cannot be read keeps the previous standing order and counts as invalid.
+
+### Running a match
+
+`moba-env run CONFIG --out DIR` plays the match a config describes and writes it into DIR, which must be new or empty.
+Three examples are in `matches/`:
+
+- `bots.toml`: ten scripted bots, the same game as `moba run --seed 1`; it needs no model or key.
+- `stub.toml`: Blue's five seats are stubs that push their lanes (the jungler mid, the support bot), and Red is bots; it runs the whole harness, prompts and transcripts included, without a model or key.
+- `qwen-vs-inkling.toml`: a template for a match between two models, Qwen as Blue and Inkling as Red.
+
+To set up a match between models, fill in the lines marked `FILL IN` in the template: each team's `base_url`, `model`, and `api_key_env`, the name of the environment variable that holds its key.
+Keys never go in the config: export them in your shell.
+
+```sh
+export QWEN_API_KEY=...
+export INKLING_API_KEY=...
+uv run moba-env run matches/qwen-vs-inkling.toml --out runs/qwen-vs-inkling
+```
+
+Before any game is played, a preflight checks that the key variable of every `llm` seat is set and that each endpoint and model answers one short request; if not, the run stops with a message naming the seats.
+`--no-preflight` skips the request (the key variables must still be set).
+`runs/` is ignored by git.
+
+While the match plays, `run` prints a row every game minute and at the end: the game time, each team's kills and the enemy structures it has destroyed, and the decisions the model seats have made so far, those whose call failed or timed out, and the invalid ones.
+At the end it prints the result, a row per seat, and, when a model plays any seat, a row per model seat with its decisions, failed calls, invalid decisions, refused commands (`rejects`), chat messages, prompt and completion tokens, cost, and mean and 95th-percentile latency.
+The stub example, trimmed:
+
+```console
+$ uv run moba-env run matches/stub.toml --out runs/stub
+Blue stub vs Red bot, seed 1, time cap 40:00
+
+       kills       structures
+ time  blue   red  blue   red  decisions  failed  invalid
+ 1:00     0     0     0     0         75       0        0
+ 2:00     0     5     0     0        150       0        0
+...
+21:00     0    77     0     9       1575       0        0
+21:53     0    80     0    13       1645       0        0
+
+seed 1: Red wins (core destroyed) at 21:53, balance version 5, played in 1.4 s
+
+seat  team  role     champion  player    K/D/A  minions   gold  damage  level
+0     Blue  Top      Gravel    stub     0/17/0       31   4633       0     11
+1     Blue  Jungle   Thorn     stub     0/19/0       47   5053       0      9
+2     Blue  Mid      Vesper    stub     0/13/0       38   4794       0     10
+3     Blue  Bot      Quill     stub     0/15/0       42   4923       0     10
+4     Blue  Support  Mender    stub     0/16/0       54   5150       0     10
+5     Red   Top      Gravel    bot      17/0/0      101  16600   27681     18
+6     Red   Jungle   Thorn     bot       3/0/5        8  10264    4492     11
+7     Red   Mid      Vesper    bot      26/0/4      111  21868   32894     18
+8     Red   Bot      Quill     bot     17/0/14       84  18364   17568     18
+9     Red   Support  Mender    bot     17/0/15       64  18144   19323     17
+
+seat  decisions  failed  invalid  rejects  chat  tokens in  tokens out  cost  latency    p95
+0           329       0        0       79     0          -           -     -    0.0 s  0.0 s
+1           329       0        0       78     0          -           -     -    0.0 s  0.0 s
+2           329       0        0       61     0          -           -     -    0.0 s  0.0 s
+3           329       0        0       62     0          -           -     -    0.0 s  0.0 s
+4           329       0        0       71     0          -           -     -    0.0 s  0.0 s
+
+wrote runs/stub
+```
+
+The stubs' rejects are their push orders sent while dead, which the rules refuse.
+
+`run` exits with 0 when the match is played, and with 1 and a one-line message on stderr for a config that cannot be played, a failed preflight, or an out directory that is not empty.
+Ctrl-C aborts the match and exits with 130; the directory then holds the match so far, `result.json` says `aborted`, and the replay verifies up to where it stopped.
+
+### Both sides of the map
+
+One match is not a fair comparison, because the two sides of the map differ.
+Spec section 2 asks that every model get the same scaffold, the same observation format, and both sides of the map across a series.
+There is no series command yet (it is milestone 3), so play each pairing twice: run the template, then a copy with the bodies of `[teams.blue]` and `[teams.red]` swapped, so that each model plays each side, into another directory.
+
+### Match config
+
+A match config is a TOML file.
+Its top-level keys:
+
+| Key | Default | What it sets |
+| --- | --- | --- |
+| `seed` | required | The game seed, an integer from 0 to 2^64 - 1. |
+| `decision_interval` | `4.0` | Game seconds between the model seats' decisions: above 0 and a whole number of ticks (20 a second), so a multiple of 0.05. |
+| `max_game_secs` | `2400` | The time cap in game seconds, an integer from 1 to 2^32 - 1. At the cap, more structures destroyed wins, then more gold earned. |
+| `history_decisions` | `3` | How many of its past decisions, each with what came of it, a model seat is shown; 0 or more. |
+| `auto_level` | `true` | Whether the skill points a model seat leaves unspent are spent for it, by its champion's level order. |
+| `bot_decide_every_ticks` | `10` | Ticks between a bot seat's decisions, an integer from 1 to 2^32 - 1. |
+| `teams` | required | The tables `[teams.blue]` and `[teams.red]`, both required. |
+
+A team table holds seat keys for its five seats, and two keys of its own:
+
+| Key | Default | What it sets |
+| --- | --- | --- |
+| `chat` | `true` | Team chat for the team: each model seat's chat line reaches its teammates at their next decision. Only teammates a model plays read chat, so a model seat whose teammates are all bots has chat off. |
+| `roles` | none | One table per role, `[teams.blue.roles.support]` and so on (`top`, `jungle`, `mid`, `bot`, `support`), with seat keys for that role's seat, over the team's. |
+
+The seat keys, and the kinds of seat that use each:
+
+| Key | Used by | Default | What it sets |
+| --- | --- | --- | --- |
+| `kind` | all | required | `"llm"`, a model behind an OpenAI-compatible endpoint; `"bot"`, the engine's scripted bot; or `"stub"`, a fixed reply. |
+| `label` | all | the model, `"bot"`, or `"stub"` | The player's name in results and the replay. |
+| `base_url` | llm | required | An http(s) URL with a host; requests go to `<base_url>/chat/completions`. |
+| `model` | llm | required | The model id sent with each request. |
+| `api_key_env` | llm | none | The environment variable that holds the API key, sent as a bearer token. Without it no key is sent. |
+| `temperature` | llm | none | A number of at least 0. Without it the request leaves it out, so the provider's default applies. |
+| `max_tokens` | llm | none | A cap on each reply's tokens, an integer of at least 1. Without it the provider's default applies. |
+| `timeout_s` | llm | `120.0` | Wall-clock seconds a decision's call may take, retries and waits included; above 0. A call that runs out keeps the previous standing order and counts as a timeout. |
+| `retries` | llm | `4` | Retries after HTTP 429, a 5xx, or a connection error, an integer of at least 0. They wait 1, 2, 4, 8 seconds and so on, or the `Retry-After` header up to 60 seconds. |
+| `extra` | llm | none | A table of more request parameters, added to each request last. It may not set `model`, `messages`, or `stream`, and its values must be JSON. |
+| `input_price_per_mtok` | llm | none | USD per million prompt tokens, at least 0, for `cost_usd`. Set both prices or neither. |
+| `output_price_per_mtok` | llm | none | USD per million completion tokens, at least 0. |
+| `response` | stub | required | The reply the stub sends at every decision. |
+
+A role's seat keys apply over its team's.
+A table may set only the keys its kind uses (a role table that sets no `kind` has its team's), but a seat drops the keys it inherits that its kind does not use, so a `bot` support can sit in an `llm` team.
+A role that gives its seat another kind, model, or base URL than its team's does not take the team's label, unless it sets its own.
+An unknown key, a missing one, or a value of the wrong type or out of range stops the run with a message naming the key's path, such as `teams.red.model: missing`.
+
+### Outputs
+
+A match directory holds:
+
+- `config.toml`: the config as it was read.
+- `result.json`: the result, written when the match finishes or aborts.
+  `winner` (`"blue"`, `"red"`, or `null` for a draw), `end_reason` (`"core_destroyed"`, `"time_cap"`, or `"aborted"`), `duration_secs` (game time), `seed`, `balance_version`, `map_version`, `config` (the TOML text), and `teams`, each team's `gold_earned`, `xp` (the experience its champions have gained), `kills`, `structures_destroyed`, `ember_stacks`, and `titans`.
+  Then `seats`, each with its `seat`, `team`, `role`, `champion`, `label`, and `kind`; its `kills`, `deaths`, `assists`, `minion_kills`, `monster_kills`, `damage_to_champions`, `gold_earned`, `objectives` (epic objectives it killed), and the commands `issued` for it and `rejected`; and what its model did: `decisions`, `invalid_decisions`, `invalid_decision_rate` (of the replies received), `timeouts`, `adapter_errors` (failed calls), `rejects` (of the model's own commands), `chat_messages`, the summed `prompt_tokens`, `completion_tokens`, and `reasoning_tokens`, `cost_usd`, and `latency_s_mean` and `latency_s_p95`.
+  A value with nothing to count, such as the tokens of a stub, is `null`.
+- `replay.jsonl`: one JSON object per line, each with a `type`.
+  First the `header` (`format`, `seed`, `max_game_secs`, `map_version`, `balance_version`, `engine_version`, `config`, and each seat's `kind` and `label`); then, in the order they come, `commands` (a `tick` and the commands issued on it, each with its seat, source, and result), `event` (a `tick` and the event), and `snapshot` (the whole state at tick 0, every 10 ticks, and at the end); and last `end` (the outcome) or `aborted` (the reason and the tick), each with every seat's stats.
+- `transcripts/seat-<n>.system.txt`: the system prompt of each seat a model plays.
+- `transcripts/seat-<n>.jsonl`: one line per call of that seat: `tick`, `game_secs`, `user_message`, the reply's `text` and `reasoning`, `usage` (`prompt_tokens`, `completion_tokens`, `reasoning_tokens`), `latency_s`, `attempts`, `error`, `timed_out`, the `decision` as read (`null` without a reply), and `issued`, each command issued from it with its result (`null` when accepted, else why it was refused).
+
+Every line is written and flushed as it comes, so a match stopped midway leaves files that parse line by line.
+A replay is large: its snapshots, every 10 ticks, come to about 1.7 MB a game minute, so about 60 MB for a 35-minute match.
+
+### Verifying a replay
+
+`moba-env verify REPLAY` plays a replay again on a fresh engine, issuing every recorded command at its tick, and checks that each snapshot, event, and command result comes out exactly as recorded, as do the outcome and each seat's stats at the end.
+It exits with 0 when the replay reproduces the match, and with 1 and the first difference on stderr when it does not.
+
+```console
+$ uv run moba-env verify runs/stub/replay.jsonl
+runs/stub/replay.jsonl: ok, 26276 ticks (21:53) reproduced, 2629 snapshots checked
+```
+
+### From Python
+
+The command line is a thin layer over the package: `parse_config` or `load_config` reads a config, `run_match` plays it, `FileRecorder` writes the files above, and `verify_replay` checks a replay.
+
+```python
+import asyncio
+from pathlib import Path
+
+from moba_env.llm.config import parse_config
+from moba_env.llm.record import FileRecorder
+from moba_env.llm.runner import run_match
+from moba_env.replay import verify_replay
+
+config = parse_config("""
+seed = 1
+max_game_secs = 300
+
+[teams.blue]
+kind = "stub"
+response = '{"standing_order": {"type": "push", "lane": "mid"}}'
+
+[teams.red]
+kind = "bot"
+""")
+result = asyncio.run(run_match(config, recorder=FileRecorder(Path("runs/python"))))
+print(result["winner"], result["end_reason"], result["seats"][0]["decisions"])
+report = verify_replay(Path("runs/python/replay.jsonl"))
+assert report.ok, report.mismatches
+```
+
+## Validation still to run
+
+Spec section 10 lists what must hold for the environment to be useful as a benchmark.
+The scripted bots already show two of them, measured with `moba stats --games 400` above:
+
+- Bot games end by core destruction in most seeds, in roughly 20 to 35 minutes: 97.5% do, with a median of 29.1 minutes.
+- Both sides win about equally: Blue wins 52.8% of them.
+
+The other two need matches between models, and are still to run:
+
+- Stronger models beat weaker ones more often than not, across side swaps: play each pairing on both sides of the map, as [above](#both-sides-of-the-map), over several seeds.
+- Disabling chat lowers the win rate against the same opponent by a measurable margin: play the same pairings with `chat = false` on one team.
+  If it does not, the game needs more information spread across roles before results are published.
+
+A series runner with side swaps and ratings is milestone 3; until then each match is one `moba-env run`.
 
 ## Rules in brief
 
