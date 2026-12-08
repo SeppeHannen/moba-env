@@ -1,0 +1,71 @@
+# Qwen (Blue) against Inkling (Red): the first real match, both models through OpenRouter.
+#
+# One OpenRouter key plays both teams, and it never goes in this file.
+# It lives in ~/.config/moba-env/keys.env as an `export OPENROUTER_API_KEY=...` line, mode 600.
+# Source it in the command that runs the match:
+#
+#   source ~/.config/moba-env/keys.env && uv run moba-env run matches/first-match.toml --out runs/first-match
+#
+# Before any game is played, the run sends each endpoint the first request its seats make.
+# It stops with a message if the key is not set or an endpoint does not answer with text.
+#
+# The teams differ only in the model and its prices.
+# Every other setting is the same for both teams, and neither is tuned.
+# Temperature and reasoning effort are left out, so each provider's default applies.
+#
+# One match is not a fair comparison, because the two sides of the map differ.
+# To play the pairing on both sides, copy this file and swap the bodies of the two teams.
+# Then Inkling plays Blue and Qwen plays Red; run the copy into another directory.
+
+seed = 1
+decision_interval = 4.0     # game seconds between decisions; the game pauses while the models answer
+max_game_secs = 2400        # the time cap, in game seconds
+history_decisions = 3       # past decisions each seat is shown, with what came of each
+auto_level = true           # spend the skill points a model leaves unspent
+
+[teams.blue]
+kind = "llm"
+label = "qwen"                              # the name results give this team's seats
+base_url = "https://openrouter.ai/api/v1"
+model = "qwen/qwen4-max"
+api_key_env = "OPENROUTER_API_KEY"          # the variable keys.env sets
+# Both models reason before they answer, at high effort by default.
+# OpenRouter counts reasoning tokens inside max_tokens, so the cap holds reasoning and reply.
+# A reply is at most about 1,000 tokens: 2,000 characters of notes, 200 of chat, 8 actions.
+# So 16,000 leaves some 15,000 tokens to reason about the 6,000-token prompt.
+# Only a reply whose reasoning runs away is cut at the cap.
+max_tokens = 16000
+# At 30 tokens a second, a reply as long as max_tokens finishes with a minute to spare.
+# So the token cap, the same at every provider, ends a long reply before the clock does.
+# How fast a reply comes varies with the provider's load; the cap does not.
+# A round waits for its slowest call, so one such call holds the game for up to 10 minutes.
+timeout_s = 600.0           # wall-clock seconds per decision, retries included
+retries = 4                 # retries after HTTP 429, a 5xx, or a connection error
+# OpenRouter's list prices on 2026-12-08, in USD per million tokens.
+input_price_per_mtok = 1.425
+output_price_per_mtok = 4.275
+cached_input_price_per_mtok = 0.07125
+# Each request goes first to the model's cheapest provider, which charges the list prices.
+# Inkling has three providers on OpenRouter, whose default routing spreads requests over them.
+# The other two cost more, and one of them (Modal) serves an NVFP4 quantization.
+# Qwen4 Max has one provider, Alibaba, so this changes nothing for Qwen.
+# A provider that fails a request still falls back to the next one.
+extra = { provider = { sort = "price" } }
+chat = true                 # team chat between this team's seats
+
+[teams.red]
+# Every setting but the label, the model, and its prices is Blue's.
+kind = "llm"
+label = "inkling"
+base_url = "https://openrouter.ai/api/v1"
+model = "thinkingmachines/inkling"
+api_key_env = "OPENROUTER_API_KEY"
+max_tokens = 16000
+timeout_s = 600.0
+retries = 4
+# OpenRouter's list prices on 2026-12-08, those of Inkling's cheapest provider, Together.
+input_price_per_mtok = 1.00
+output_price_per_mtok = 4.05
+cached_input_price_per_mtok = 0.17
+extra = { provider = { sort = "price" } }
+chat = true

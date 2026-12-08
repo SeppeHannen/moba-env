@@ -262,11 +262,12 @@ A reply the provider cut at the output token cap counts as a cap hit instead, an
 ### Running a match
 
 `moba-env run CONFIG --out DIR` plays the match a config describes and writes it into DIR, which must be new or empty.
-Three examples are in `matches/`:
+Four configs are in `matches/`:
 
 - `bots.toml`: ten scripted bots, the same game as `moba run --seed 1`; it needs no model or key.
 - `stub.toml`: Blue's five seats are stubs that push their lanes (the jungler mid, the support bot), and Red is bots; it runs the whole harness, prompts and transcripts included, without a model or key.
 - `qwen-vs-inkling.toml`: a template for a match between two models, Qwen as Blue and Inkling as Red.
+- `first-match.toml`: the template filled in for the first real match, Qwen4 Max as Blue and Inkling as Red, both through OpenRouter on one key; its header says how to run it.
 
 To set up a match between models, fill in the lines marked `FILL IN` in the template: each team's `base_url`, `model`, and `api_key_env`, the name of the environment variable that holds its key.
 Keys never go in the config: export them in your shell.
