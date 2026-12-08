@@ -119,7 +119,7 @@ def test_rejects_reported_in_info() -> None:
         assert 0 <= index < len(commands)
         assert isinstance(reason, str)
     assert [i for i, _ in rejects] == sorted(i for i, _ in rejects)
-    assert env.engine.seat_stats()[0]["rejected"] == len(rejects)
+    assert env.engine.seat_stats()[0]["commands_rejected"] == len(rejects)
 
 
 def test_info_has_team_components() -> None:
@@ -166,7 +166,7 @@ def test_non_agent_seat_issues_nothing() -> None:
     env.reset(1)
     with pytest.raises(ValueError):
         env.step({0: [{"type": "buy", "item": "iron_blade"}], 1: [HOLD], 42: [HOLD]})
-    assert env.engine.seat_stats()[0]["issued"] == 0
+    assert env.engine.seat_stats()[0]["commands_issued"] == 0
     assert env.engine.tick == 0
 
 

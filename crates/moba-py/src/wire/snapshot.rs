@@ -174,14 +174,14 @@ mirror!(ChampionLog => ChampionLogW {
 });
 
 /// One seat's `ChampionLog`, its epic objective kills, and the commands issued for it
-/// and how many of those were rejected.
+/// from every source and how many of those were rejected.
 #[derive(Serialize)]
 pub(crate) struct SeatStatsW {
     #[serde(flatten)]
     log: ChampionLogW,
     objectives: u32,
-    issued: u64,
-    rejected: u64,
+    commands_issued: u64,
+    commands_rejected: u64,
 }
 
 /// Seats 0 to 9, in order; `issued` and `rejected` are indexed by seat.
@@ -200,8 +200,8 @@ pub(crate) fn seat_stats(
             SeatStatsW {
                 log: game.champion_state(seat).log.wire(map),
                 objectives: count(game, credited),
-                issued: issued[i],
-                rejected: rejected[i],
+                commands_issued: issued[i],
+                commands_rejected: rejected[i],
             }
         })
         .collect()

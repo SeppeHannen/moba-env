@@ -281,7 +281,7 @@ It first prints how many endpoints it checks, as it can wait up to an endpoint's
 `runs/` is ignored by git.
 
 While the match plays, `run` prints a row every game minute and at the end: the game time, each team's kills and the enemy structures it has destroyed, and the decisions the model seats have made so far, those whose call failed or timed out, and the invalid ones.
-At the end it prints the result, a row per seat, and, when a model plays any seat, a row per model seat with its decisions, failed calls, invalid decisions, refused commands (`rejects`), chat messages, prompt and completion tokens, cost, and mean and 95th-percentile latency.
+At the end it prints the result, a row per seat, and, when a model plays any seat, a row per model seat with its decisions, failed calls, invalid decisions, its model's commands the rules refused (`rejected`), chat messages, prompt and completion tokens, cost, and mean and 95th-percentile latency.
 The result line says how long the match took to play by the wall clock and, if the machine slept meanwhile, how long it was awake, as in `played in 2 h 10 min, 1 h 40 min awake`.
 The stub example, trimmed:
 
@@ -311,17 +311,17 @@ seat  team  role     champion  player    K/D/A  minions   gold  damage  level
 8     Red   Bot      Quill     bot     17/0/14       84  18364   17568     18
 9     Red   Support  Mender    bot     17/0/15       64  18144   19323     17
 
-seat  decisions  failed  invalid  rejects  chat  tokens in  tokens out  cost  latency    p95
-0           329       0        0       79     0          -           -     -    0.0 s  0.0 s
-1           329       0        0       78     0          -           -     -    0.0 s  0.0 s
-2           329       0        0       61     0          -           -     -    0.0 s  0.0 s
-3           329       0        0       62     0          -           -     -    0.0 s  0.0 s
-4           329       0        0       71     0          -           -     -    0.0 s  0.0 s
+seat  decisions  failed  invalid  rejected  chat  tokens in  tokens out  cost  latency    p95
+0           329       0        0        79     0          -           -     -    0.0 s  0.0 s
+1           329       0        0        78     0          -           -     -    0.0 s  0.0 s
+2           329       0        0        61     0          -           -     -    0.0 s  0.0 s
+3           329       0        0        62     0          -           -     -    0.0 s  0.0 s
+4           329       0        0        71     0          -           -     -    0.0 s  0.0 s
 
 wrote runs/stub
 ```
 
-The stubs' rejects are their push orders sent while dead, which the rules refuse.
+The stubs' rejected commands are their push orders sent while dead, which the rules refuse.
 
 `run` exits with 0 when the match is played, and with 1 and a one-line message on stderr for a config that cannot be played, a failed preflight, or an out path that is a file or a directory that is not empty.
 Ctrl-C, `kill` (SIGTERM), or a closed terminal (SIGHUP) aborts the match and exits with 128 plus the signal's number, 130, 143, or 129; the directory then holds the match so far, `result.json` says `aborted`, and the replay verifies up to where it stopped.
@@ -395,7 +395,7 @@ A match directory holds:
 - `config.toml`: the config as it was read.
 - `result.json`: the result, written when the match finishes or aborts.
   `winner` (`"blue"`, `"red"`, or `null` for a draw), `end_reason` (`"core_destroyed"`, `"time_cap"`, or `"aborted"`), `duration_secs` (game time), `seed`, `balance_version`, `map_version`, `config` (the TOML text), and `teams`, each team's `gold_earned`, `xp` (the experience its champions have gained), `kills`, `structures_destroyed`, `ember_stacks`, and `titans`.
-  Then `seats`, each with its `seat`, `team`, `role`, `champion`, `label`, and `kind`; its `kills`, `deaths`, `assists`, `minion_kills`, `monster_kills`, `damage_to_champions`, `gold_earned`, `objectives` (epic objectives it killed), and the commands `issued` for it and `rejected`; and what its model did: `decisions`, `invalid_decisions`, `invalid_decision_rate` (of the replies received), `timeouts`, `adapter_errors` (failed calls), `rejects` (of the model's own commands), `chat_messages`, the summed `prompt_tokens`, `completion_tokens`, and `reasoning_tokens`, and `cost_usd`, all four over every attempt, as each was spent, those dropped for a sleep included; and `latency_s_mean` and `latency_s_p95`, of the attempts that count.
+  Then `seats`, each with its `seat`, `team`, `role`, `champion`, `label`, and `kind`; its `kills`, `deaths`, `assists`, `minion_kills`, `monster_kills`, `damage_to_champions`, `gold_earned`, `objectives` (epic objectives it killed), and `commands_issued` and `commands_rejected`, every command issued for the seat, by its model, by `auto_level`, or by its bot, and those the rules refused; and what its model did: `decisions`, `invalid_decisions`, `invalid_decision_rate` (of the replies received), `timeouts`, `adapter_errors` (failed calls), `model_commands_rejected` (of the model's own commands, those the rules refused), `chat_messages`, the summed `prompt_tokens`, `completion_tokens`, and `reasoning_tokens`, and `cost_usd`, all four over every attempt, as each was spent, those dropped for a sleep included; and `latency_s_mean` and `latency_s_p95`, of the attempts that count.
   A value with nothing to count, such as the tokens of a stub, is `null`.
 - `replay.jsonl`: one JSON object per line, each with a `type`.
   First the `header` (`format`, `seed`, `max_game_secs`, `map_version`, `balance_version`, `engine_version`, `config`, and `seats`, each seat's `kind` and `label`); then, in the order they come, `commands` (a `tick` and `entries`, the commands issued on it, each with its `tick`, `seat`, `source`, `command`, and `result`), `event` (a `tick` and the `event`), and `snapshot` (the whole state at tick 0, every 10 ticks, and at the end); and last `end` (the `outcome`) or `aborted` (the `reason` and the `tick`), each with `seat_stats`, every seat's stats.

@@ -186,8 +186,8 @@ def test_replay_has_header_snapshots_commands_events_and_end(tmp_path: Path) -> 
     assert replay[-1]["outcome"] == events[-1]["event"]["outcome"]
     # The end carries each seat's stats, so the commands' count and rejects are checked.
     assert set(replay[-1]) == {"type", "outcome", "seat_stats"}
-    assert [(s["issued"], s["rejected"]) for s in replay[-1]["seat_stats"]] == [
-        (s["issued"], s["rejected"]) for s in result["seats"]
+    assert [(s["commands_issued"], s["commands_rejected"]) for s in replay[-1]["seat_stats"]] == [
+        (s["commands_issued"], s["commands_rejected"]) for s in result["seats"]
     ]
 
 
@@ -329,8 +329,8 @@ def test_aborted_match_leaves_valid_files(tmp_path: Path) -> None:
         "RuntimeError: boom",
         160,
     )
-    assert [(s["issued"], s["rejected"]) for s in aborted["seat_stats"]] == [
-        (s["issued"], s["rejected"]) for s in result["seats"]
+    assert [(s["commands_issued"], s["commands_rejected"]) for s in aborted["seat_stats"]] == [
+        (s["commands_issued"], s["commands_rejected"]) for s in result["seats"]
     ]
     assert [line["tick"] for line in replay if line["type"] == "snapshot"] == list(
         range(0, 161, 10)
@@ -540,7 +540,7 @@ DAMAGES: dict[str, tuple[Any, str]] = {
     ),
     "rejected command dropped": (drop_a_rejected_command, "the end: seat"),
     "seat stats changed": (
-        changed("end", None, lambda line: line["seat_stats"][9].update(issued=0)),
+        changed("end", None, lambda line: line["seat_stats"][9].update(commands_issued=0)),
         "the end: seat 9's stats replay as",
     ),
     "end turned aborted": (
@@ -734,7 +734,7 @@ ABORTED_DAMAGES: dict[str, tuple[Any, str]] = {
     "reason not text": (aborted_line(lambda line: line.update(reason=1)), "reason is 1, not text"),
     "reason missing": (aborted_line(lambda line: line.pop("reason")), "KeyError: 'reason'"),
     "stats changed": (
-        aborted_line(lambda line: line["seat_stats"][0].update(rejected=5)),
+        aborted_line(lambda line: line["seat_stats"][0].update(commands_rejected=5)),
         "the aborted line: seat 0's stats replay as",
     ),
     "trailing event dropped": (

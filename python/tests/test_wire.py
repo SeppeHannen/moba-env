@@ -810,8 +810,8 @@ SEAT_STATS_KEYS = {
     "damage_to_champions",
     "gold_earned",
     "objectives",
-    "issued",
-    "rejected",
+    "commands_issued",
+    "commands_rejected",
 }
 
 
@@ -914,7 +914,7 @@ def test_seat_stats(finished: Engine) -> None:
         if e["event"]["type"] == "objective_killed" and e["event"]["by"] is not None
     ]
     assert [s["objectives"] for s in seats] == [credited.count(seat) for seat in range(10)]
-    assert all(s["issued"] > s["rejected"] >= 0 for s in seats)
+    assert all(s["commands_issued"] > s["commands_rejected"] >= 0 for s in seats)
     assert all(isinstance(s["damage_to_champions"], float) for s in seats)
 
 
@@ -927,11 +927,11 @@ def test_seat_stats_count_every_command() -> None:
     engine.advance(100)
     log = engine.drain_command_log()
     stats = engine.seat_stats()
-    assert (stats[0]["issued"], stats[0]["rejected"]) == (2, 1)
+    assert (stats[0]["commands_issued"], stats[0]["commands_rejected"]) == (2, 1)
     bot = [e for e in log if e["seat"] == 5]
-    assert stats[5]["issued"] == len(bot) > 0
-    assert stats[5]["rejected"] == sum(e["result"] is not None for e in bot)
-    assert all(s["issued"] == 0 for i, s in enumerate(stats) if i not in (0, 5))
+    assert stats[5]["commands_issued"] == len(bot) > 0
+    assert stats[5]["commands_rejected"] == sum(e["result"] is not None for e in bot)
+    assert all(s["commands_issued"] == 0 for i, s in enumerate(stats) if i not in (0, 5))
 
 
 def test_every_output_is_plain_json(samples: list[dict[str, Any]], finished: Engine) -> None:

@@ -357,7 +357,7 @@ def _summary(result: dict[str, Any], progress: _Progress) -> None:
         return
     print()
     _table(
-        ["seat", "decisions", "failed", "invalid", "rejects", "chat"]
+        ["seat", "decisions", "failed", "invalid", "rejected", "chat"]
         + ["tokens in", "tokens out", "cost", "latency", "p95"],
         [
             [
@@ -365,7 +365,7 @@ def _summary(result: dict[str, Any], progress: _Progress) -> None:
                 str(s["decisions"]),
                 str(s["timeouts"] + s["adapter_errors"]),
                 str(s["invalid_decisions"]),
-                str(s["rejects"]),
+                str(s["model_commands_rejected"]),
                 str(s["chat_messages"]),
                 _maybe(s["prompt_tokens"], "{:,}".format),
                 _maybe(s["completion_tokens"], "{:,}".format),

@@ -223,9 +223,10 @@ class Engine:
 
         Each has the champion's `kills`, `deaths`, `assists`, `minion_kills`,
         `monster_kills`, `damage_to_champions`, and `gold_earned`; `objectives` (epic
-        objectives it is credited with killing); and `issued` and `rejected`, the
-        commands issued for the seat over the match (by Python or its bot) and how
-        many of those were refused.
+        objectives it is credited with killing); and `commands_issued` and
+        `commands_rejected`, the commands issued for the seat over the match from every
+        source (Python, under any source name, or its bot) and how many of those were
+        refused.
         """
     def advance(self, ticks: int) -> int:
         """Plays up to `ticks` ticks and returns how many it played.

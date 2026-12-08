@@ -202,7 +202,8 @@ impl Engine {
     }
 
     /// Seats 0 to 9: each champion's match log, its epic objective kills, and the
-    /// commands issued for it (`issued`) and how many of those were rejected.
+    /// commands issued for it from every source (`commands_issued`) and how many of
+    /// those were rejected (`commands_rejected`).
     fn seat_stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let CommandLog {
             issued, rejected, ..

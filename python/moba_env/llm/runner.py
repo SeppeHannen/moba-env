@@ -152,7 +152,8 @@ async def run_match(
     with its seat, team, role, champion, label, and kind, its `seat_stats`, and
     `decisions`, `invalid_decisions`, `invalid_decision_rate` (of the replies received,
     which are the decisions less the timeouts and failed calls; `None` without one),
-    `timeouts`, `adapter_errors`, `rejects` (of the model's own commands),
+    `timeouts`, `adapter_errors`, `model_commands_rejected` (of the model's own
+    commands, those refused; `commands_rejected` counts every source's),
     `chat_messages` (sent to teammates), the summed `prompt_tokens`,
     `completion_tokens`, and `reasoning_tokens` of every attempt (`None` when no call
     reported them),
@@ -186,7 +187,7 @@ class _Counts:
     invalid_decisions: int = 0
     timeouts: int = 0
     adapter_errors: int = 0
-    rejects: int = 0
+    model_commands_rejected: int = 0
     chat_messages: int = 0
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
@@ -218,7 +219,7 @@ class _Counts:
             "invalid_decision_rate": self.invalid_decisions / replies if replies else None,
             "timeouts": self.timeouts,
             "adapter_errors": self.adapter_errors,
-            "rejects": self.rejects,
+            "model_commands_rejected": self.model_commands_rejected,
             "chat_messages": self.chat_messages,
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
@@ -367,7 +368,7 @@ class _Match:
             if reason is None:
                 results.append(f"{_brief(command)}: accepted")
             else:
-                counts.rejects += 1
+                counts.model_commands_rejected += 1
                 results.append(f"{_brief(command)}: rejected, {reason}")
         results += decision.errors
         if decision.notes is not None:

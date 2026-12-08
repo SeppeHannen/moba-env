@@ -110,7 +110,7 @@ def model_table(printed: str) -> list[list[str]]:
     lines = printed.splitlines()
     start = next(i for i, line in enumerate(lines) if line.startswith("seat  decisions"))
     rows = [re.split(" {2,}", line.strip()) for line in lines[start:]]
-    header = "seat|decisions|failed|invalid|rejects|chat|tokens in|tokens out|cost|latency|p95"
+    header = "seat|decisions|failed|invalid|rejected|chat|tokens in|tokens out|cost|latency|p95"
     assert rows[0] == header.split("|")
     return [row[:9] for row in itertools.takewhile(lambda row: row != [""], rows[1:])]
 

@@ -54,14 +54,14 @@ SEAT_KEYS = {
     "damage_to_champions",
     "gold_earned",
     "objectives",
-    "issued",
-    "rejected",
+    "commands_issued",
+    "commands_rejected",
     "decisions",
     "invalid_decisions",
     "invalid_decision_rate",
     "timeouts",
     "adapter_errors",
-    "rejects",
+    "model_commands_rejected",
     "chat_messages",
     "prompt_tokens",
     "completion_tokens",
@@ -344,7 +344,11 @@ def test_timeouts_counted() -> None:
     result, rec = play(stubs(), adapters=models)
     seat = result["seats"][3]
     assert (seat["decisions"], seat["timeouts"]) == (15, 14)
-    assert (seat["invalid_decisions"], seat["adapter_errors"], seat["rejects"]) == (0, 0, 0)
+    assert (seat["invalid_decisions"], seat["adapter_errors"], seat["model_commands_rejected"]) == (
+        0,
+        0,
+        0,
+    )
     assert seat["latency_s_mean"] == pytest.approx(120.0 * 14 / 15)
     assert seat["latency_s_p95"] == 120.0
     assert history(models[3].users[2])[-1] == "0:04 no reply: the call timed out"
@@ -401,7 +405,7 @@ def test_element_errors_fed_back_next_turn() -> None:
             ' standing_order: unknown landmark "Nowhere Land"; actions[1]: unknown item "sword"'
         )
     ]
-    assert result["seats"][0]["rejects"] == 1
+    assert result["seats"][0]["model_commands_rejected"] == 1
 
 
 def test_results_name_each_command_by_its_values() -> None:
@@ -501,7 +505,7 @@ def test_auto_level_spends_points(auto_level: bool) -> None:
     spent = [e for e in rec.entries if e["source"] == "auto_level"]
     assert len(spent) == (sum(levels) if auto_level else 0)
     assert all(e["result"] is None and e["command"]["type"] == "level_up" for e in spent)
-    assert all(seat["rejects"] == 0 for seat in result["seats"])
+    assert all(seat["model_commands_rejected"] == 0 for seat in result["seats"])
     assert not any("level_up" in record.user_message for _, record in rec.calls)
     issued = [entry["command"]["type"] for _, record in rec.calls for entry in record.issued]
     assert set(issued) == {"push"}
@@ -577,7 +581,7 @@ def test_bot_and_llm_seats_mix(provider: "Provider", monkeypatch: pytest.MonkeyP
         )
         assert seat["cost_usd"] == pytest.approx((2000 * 2.0 + 200 * 8.0) / 1e6)
     for seat in seats[4:]:
-        assert seat["decisions"] == 0 and seat["issued"] > 0
+        assert seat["decisions"] == 0 and seat["commands_issued"] > 0
         assert all(seat[k] is None for k in ("invalid_decision_rate", "cost_usd", "latency_s_p95"))
     sources = {(e["seat"] >= 4, e["source"]) for e in rec.entries}
     assert sources == {(False, "agent"), (False, "auto_level"), (True, "bot")}
@@ -944,7 +948,7 @@ def test_recorder_gets_every_step_in_order() -> None:
     assert [snap["tick"] for snap in rec.snaps] == list(range(0, 1201, 10))
     # Each step's commands were issued since the snapshot before them.
     assert handed_over_in_order(rec)
-    assert len(rec.entries) == sum(stats["issued"] for stats in rec.game.seat_stats())
+    assert len(rec.entries) == sum(stats["commands_issued"] for stats in rec.game.seat_stats())
     assert rec.game.drain_command_log() == []
     assert rec.event_list == rec.game.events(0)
     assert rec.event_list[-1]["event"]["type"] == "game_over"
