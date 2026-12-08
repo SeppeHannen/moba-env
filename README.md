@@ -276,13 +276,15 @@ export INKLING_API_KEY=...
 uv run moba-env run matches/qwen-vs-inkling.toml --out runs/qwen-vs-inkling
 ```
 
-Before any game is played, a preflight checks that the key variable of every `llm` seat is set and that each endpoint and model answers one short request; if not, the run stops with a message naming the seats.
+Before any game is played, a preflight checks that the key variable of every `llm` seat is set, then sends each endpoint the request its first seat makes in the first round, with the seat's `temperature`, `max_tokens`, and `extra`, its system prompt, and its first user message, and checks that the reply has text.
+If not, the run stops with a message naming the seats, the endpoint, the HTTP status, and what the endpoint said, so a parameter the model does not take or a key it refuses stops the run before it starts.
+Seats with the same request settings for the same model share an endpoint; a seat that changes any of them is checked apart.
 It first prints how many endpoints it checks, as it can wait up to an endpoint's `timeout_s` for an answer.
 `--no-preflight` skips the request (the key variables must still be set).
 `runs/` is ignored by git.
 
-While the match plays, `run` prints a row every game minute and at the end: the game time, each team's kills and the enemy structures it has destroyed, and the decisions the model seats have made so far, those whose call failed or timed out, and the invalid ones.
-At the end it prints the result, a row per seat, and, when a model plays any seat, a row per model seat with its decisions, failed calls, invalid decisions, its model's commands the rules refused (`rejected`), chat messages, prompt and completion tokens, cost, and mean and 95th-percentile latency.
+While the match plays, `run` prints a row every game minute and at the end: the game time, each team's kills and the enemy structures it has destroyed, and the decisions the model seats have made so far, those whose call timed out, the failed calls made again (`failed`), and the invalid decisions.
+At the end it prints the result, a row per seat, and, when a model plays any seat, a row per model seat with its decisions, timeouts, failed calls made again, invalid decisions, its model's commands the rules refused (`rejected`), chat messages, prompt and completion tokens, cost, and mean and 95th-percentile latency.
 The result line says how long the match took to play by the wall clock and, if the machine slept meanwhile, how long it was awake, as in `played in 2 h 10 min, 1 h 40 min awake`.
 The stub example, trimmed:
 
@@ -291,12 +293,12 @@ $ uv run moba-env run matches/stub.toml --out runs/stub
 Blue stub vs Red bot, seed 1, time cap 40:00
 
        kills       structures
- time  blue   red  blue   red  decisions  failed  invalid
- 1:00     0     0     0     0         75       0        0
- 2:00     0     5     0     0        150       0        0
+ time  blue   red  blue   red  decisions  timeouts  failed  invalid
+ 1:00     0     0     0     0         75         0       0        0
+ 2:00     0     5     0     0        150         0       0        0
 ...
-21:00     0    77     0     9       1575       0        0
-21:53     0    80     0    13       1645       0        0
+21:00     0    77     0     9       1575         0       0        0
+21:53     0    80     0    13       1645         0       0        0
 
 seed 1: Red wins (core destroyed) at 21:53, balance version 5, played in 1.4 s
 
@@ -312,19 +314,19 @@ seat  team  role     champion  player    K/D/A  minions   gold  damage  level
 8     Red   Bot      Quill     bot     17/0/14       84  18364   17568     18
 9     Red   Support  Mender    bot     17/0/15       64  18144   19323     17
 
-seat  decisions  failed  invalid  rejected  chat  tokens in  tokens out  cost  latency    p95
-0           329       0        0        79     0          -           -     -    0.0 s  0.0 s
-1           329       0        0        78     0          -           -     -    0.0 s  0.0 s
-2           329       0        0        61     0          -           -     -    0.0 s  0.0 s
-3           329       0        0        62     0          -           -     -    0.0 s  0.0 s
-4           329       0        0        71     0          -           -     -    0.0 s  0.0 s
+seat  decisions  timeouts  failed  invalid  rejected  chat  tokens in  tokens out  cost  latency    p95
+0           329         0       0        0        79     0          -           -     -    0.0 s  0.0 s
+1           329         0       0        0        78     0          -           -     -    0.0 s  0.0 s
+2           329         0       0        0        61     0          -           -     -    0.0 s  0.0 s
+3           329         0       0        0        62     0          -           -     -    0.0 s  0.0 s
+4           329         0       0        0        71     0          -           -     -    0.0 s  0.0 s
 
 wrote runs/stub
 ```
 
 The stubs' rejected commands are their push orders sent while dead, which the rules refuse.
 
-`run` exits with 0 when the match is played, and with 1 and a one-line message on stderr for a config that cannot be played, a failed preflight, or an out path that is a file or a directory that is not empty.
+`run` exits with 0 when the match is played, and with 1 and a one-line message on stderr for a config that cannot be played, a failed preflight, an out path that is a file or a directory that is not empty, or a match aborted because its model calls were refused or kept failing (see below).
 Ctrl-C, `kill` (SIGTERM), or a closed terminal (SIGHUP) aborts the match and exits with 128 plus the signal's number, 130, 143, or 129; the directory then holds the match so far, `result.json` says `aborted`, and the replay verifies up to where it stopped.
 A signal that comes once the match has ended leaves it ended, and the message says so.
 
@@ -337,6 +339,14 @@ Run it under `tmux` or `screen`, or with `nohup`, where a closed terminal or a d
 A match survives the machine sleeping, as when a laptop's lid is closed: the game does not advance while it sleeps, and a call in flight across a sleep is made again, so it counts as neither a timeout nor a failed call.
 The monotonic clock stops while the machine sleeps and the wall clock does not, so a call over which the wall clock ran more than 10 seconds ahead spanned a sleep; it is made again up to 3 times, and its transcript line lists the attempts dropped in `slept_attempts`.
 After a sleep, whether during a call or between two, an adapter closes its pooled connections before its next call, as one that looks fresh to the pool may have been dropped by a NAT or firewall while the machine slept.
+
+A call its provider fails is not the model's decision, so it is made again within its round while the game waits.
+That is a call that still fails after the adapter's own `retries` with an HTTP 408, 429, or 5xx, a connection error, or a reply that cannot be read.
+The round tries its failed calls again after 1 second, then 2, 4, and so on up to 60 seconds between tries, for up to 15 minutes awake: most provider incidents clear within that, and a longer one aborts the match rather than leave it paused for hours.
+Each failed attempt counts in the seat's `adapter_errors`, its tokens, if any, count in the seat's too, and its transcript line lists it in `failed_attempts`.
+Any other HTTP 4xx, such as 400, 401, 402, 403, 404, or 422, refuses the request itself (a parameter the model does not take, a key it does not accept, credits run out), so making it again cannot help, and the match is aborted at once.
+An aborted match's `result.json` has `end_reason` `"aborted"` and an `abort_reason` that names the seats, the endpoint (its model and base URL, never the key), the HTTP status, and what the endpoint said; the replay verifies up to where it stopped, and `run` exits with 1.
+A call that times out is the model's, as a slow model plays slowly: it counts as a timeout and keeps the previous standing order.
 
 ### Both sides of the map
 
@@ -395,13 +405,13 @@ A match directory holds:
 
 - `config.toml`: the config as it was read.
 - `result.json`: the result, written when the match finishes or aborts.
-  `winner` (`"blue"`, `"red"`, or `null` for a draw), `end_reason` (`"core_destroyed"`, `"time_cap"`, or `"aborted"`), `duration_secs` (game time), `seed`, `rules_version`, `balance_version`, `map_version`, `config` (the TOML text), and `teams`, each team's `gold_earned`, `xp` (the experience its champions have gained), `kills`, `structures_destroyed`, `ember_stacks`, and `titans`.
-  Then `seats`, each with its `seat`, `team`, `role`, `champion`, `label`, and `kind`; its `kills`, `deaths`, `assists`, `minion_kills`, `monster_kills`, `damage_to_champions`, `gold_earned`, `objectives` (epic objectives it killed), and `commands_issued` and `commands_rejected`, every command issued for the seat, by its model, by `auto_level`, or by its bot, and those the rules refused; and what its model did: `decisions`, `invalid_decisions`, `invalid_decision_rate` (of the replies received), `timeouts`, `adapter_errors` (failed calls), `model_commands_rejected` (of the model's own commands, those the rules refused), `chat_messages`, the summed `prompt_tokens`, `completion_tokens`, and `reasoning_tokens`, and `cost_usd`, all four over every attempt, as each was spent, those dropped for a sleep included; and `latency_s_mean` and `latency_s_p95`, of the attempts that count.
+  `winner` (`"blue"`, `"red"`, or `null` for a draw), `end_reason` (`"core_destroyed"`, `"time_cap"`, or `"aborted"`), `abort_reason` (why an aborted match was aborted, else `null`), `duration_secs` (game time), `seed`, `rules_version`, `balance_version`, `map_version`, `config` (the TOML text), and `teams`, each team's `gold_earned`, `xp` (the experience its champions have gained), `kills`, `structures_destroyed`, `ember_stacks`, and `titans`.
+  Then `seats`, each with its `seat`, `team`, `role`, `champion`, `label`, and `kind`; its `kills`, `deaths`, `assists`, `minion_kills`, `monster_kills`, `damage_to_champions`, `gold_earned`, `objectives` (epic objectives it killed), and `commands_issued` and `commands_rejected`, every command issued for the seat, by its model, by `auto_level`, or by its bot, and those the rules refused; and what its model did: `decisions`, `invalid_decisions`, `invalid_decision_rate` (of the replies received), `timeouts`, `adapter_errors` (the attempts its provider failed, each made again), `model_commands_rejected` (of the model's own commands, those the rules refused), `chat_messages`, the summed `prompt_tokens`, `completion_tokens`, and `reasoning_tokens`, and `cost_usd`, all four over every attempt, as each was spent, those dropped for a sleep or a failure included; and `latency_s_mean` and `latency_s_p95`, of the attempts that count.
   A value with nothing to count, such as the tokens of a stub, is `null`.
 - `replay.jsonl`: one JSON object per line, each with a `type`.
   First the `header` (`format`, `seed`, `max_game_secs`, `rules_version`, `map_version`, `balance_version`, `engine_version`, `config`, and `seats`, each seat's `kind` and `label`); then, in the order they come, `commands` (a `tick` and `entries`, the commands issued on it, each with its `tick`, `seat`, `source`, `command`, and `result`), `event` (a `tick` and the `event`), and `snapshot` (the whole state at tick 0, every 10 ticks, and at the end); and last `end` (the `outcome`) or `aborted` (the `reason` and the `tick`), each with `seat_stats`, every seat's stats.
 - `transcripts/seat-<n>.system.txt`: the system prompt of each seat a model plays.
-- `transcripts/seat-<n>.jsonl`: one line per call of that seat: `tick`, `game_secs`, `user_message`, the reply's `text` and `reasoning`, `usage` (`prompt_tokens`, `completion_tokens`, `reasoning_tokens`), `latency_s`, `attempts`, `slept_attempts` (the attempts dropped before it because the machine slept during each, with each one's `usage`, `latency_s`, `attempts`, `error`, and `timed_out`; the rest of the line is the last attempt's), `error`, `timed_out`, the `decision` as read (`null` without a reply), and `issued`, each command issued from it with its result (`null` when accepted, else why it was refused).
+- `transcripts/seat-<n>.jsonl`: one line per call of that seat: `tick`, `game_secs`, `user_message`, the reply's `text` and `reasoning`, `usage` (`prompt_tokens`, `completion_tokens`, `reasoning_tokens`), `latency_s`, `attempts`, `slept_attempts` and `failed_attempts` (the attempts dropped before it, because the machine slept during each or its provider failed each, with each one's `usage`, `latency_s`, `attempts`, `error`, and `timed_out`; the rest of the line is the attempt that counts), `error`, `timed_out`, the `decision` as read (`null` without a reply), and `issued`, each command issued from it with its result (`null` when accepted, else why it was refused).
 
 Every line is written and flushed as it comes, so a match stopped midway leaves files that parse line by line.
 A replay is large: its snapshots, every 10 ticks, come to about 1.7 MB a game minute, so about 60 MB for a 35-minute match.

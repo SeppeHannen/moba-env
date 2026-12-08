@@ -10,7 +10,9 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -110,62 +112,44 @@ def model_table(printed: str) -> list[list[str]]:
     lines = printed.splitlines()
     start = next(i for i, line in enumerate(lines) if line.startswith("seat  decisions"))
     rows = [re.split(" {2,}", line.strip()) for line in lines[start:]]
-    header = "seat|decisions|failed|invalid|rejected|chat|tokens in|tokens out|cost|latency|p95"
+    header = (
+        "seat|decisions|timeouts|failed|invalid|rejected|chat|tokens in|tokens out|cost|latency|p95"
+    )
     assert rows[0] == header.split("|")
-    return [row[:9] for row in itertools.takewhile(lambda row: row != [""], rows[1:])]
+    return [row[:10] for row in itertools.takewhile(lambda row: row != [""], rows[1:])]
 
 
-def test_cli_counts_failed_calls_and_invalid_replies(tmp_path: Path) -> None:
-    """Blue's llm seats call an endpoint that refuses them and its stub support replies
-    with no JSON: each call fails or is invalid, and the progress rows and the summary
-    say which."""
-    config = tmp_path / "failing.toml"
-    config.write_text(
-        "seed = 1\nmax_game_secs = 60\n\n"
-        '[teams.blue]\nkind = "llm"\nlabel = "nowhere"\n'
-        'base_url = "http://127.0.0.1:9/v1"\nmodel = "m"\nretries = 0\n\n'
-        '[teams.blue.roles.support]\nkind = "stub"\nresponse = "no json here"\n\n'
-        '[teams.red]\nkind = "bot"\n'
-    )
-    out = tmp_path / "out"
-    run = moba_env("run", config, "--out", out, "--no-preflight")
-    assert run.returncode == 0, run.stderr
-    assert run.stderr == ""
-    rows = [line.split() for line in run.stdout.splitlines() if PROGRESS.match(line)]
-    assert [(row[0], row[5:]) for row in rows] == [("1:00", ["75", "60", "15"])]
-    assert re.search(
-        r"\(time cap\) at 1:00, balance version \d+, played in \d+\.\d s\n", run.stdout
-    )
-    failed_calls = [[str(seat), "15", "15", "0", "0", "0", "-", "-", "-"] for seat in range(4)]
-    invalid_replies = ["4", "15", "0", "15", "0", "0", "-", "-", "-"]
-    assert model_table(run.stdout) == [*failed_calls, invalid_replies]
-    first_call = json.loads((out / "transcripts" / "seat-0.jsonl").read_text().splitlines()[0])
-    assert first_call["error"].startswith("gave up after 1 attempt; last error: ConnectError")
+# How a local endpoint answers a request, by its JSON body: the status, the JSON reply,
+# and the seconds it waits first.
+Respond = Callable[[dict[str, object]], tuple[int, object, float]]
 
 
-@pytest.fixture
-def endpoint() -> Iterator[str]:
-    """The base URL of an OpenAI-compatible endpoint on this machine. It answers every
-    request at once with a push mid, 2,000 prompt tokens, and 500 completion tokens."""
-    reply = {
-        "choices": [{"message": {"content": PUSH_MID}}],
-        "usage": {"prompt_tokens": 2000, "completion_tokens": 500},
-    }
+@contextmanager
+def serving(respond: Respond) -> Iterator[str]:
+    """The base URL of an OpenAI-compatible endpoint on this machine that answers each
+    request as `respond` says."""
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
-            self.rfile.read(int(self.headers["Content-Length"]))
+            status, reply, delay = respond(
+                json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            )
+            time.sleep(delay)
             body = json.dumps(reply).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                pass  # The client gave up first.
 
         def log_message(self, *args: object) -> None:
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -173,6 +157,133 @@ def endpoint() -> Iterator[str]:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def push_mid(usage: dict[str, int] | None = None) -> dict[str, object]:
+    reply: dict[str, object] = {"choices": [{"message": {"content": PUSH_MID}}]}
+    return reply if usage is None else {**reply, "usage": usage}
+
+
+def seat_of(body: dict[str, object]) -> int:
+    """The seat a request is for, by its system prompt's first words."""
+    messages = body["messages"]
+    assert isinstance(messages, list)
+    m = re.match(r"You are seat (\d)", messages[0]["content"])
+    assert m is not None
+    return int(m[1])
+
+
+def test_cli_counts_timeouts_failed_calls_and_invalid_replies(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Blue's llm seats call an endpoint that fails each one's first request, but for the
+    jungler's, which it answers each time too late, and its stub support replies with no
+    JSON. Each failed call is made again in its round, so it costs no decision; the
+    progress rows and the summary say how many there were apart from the timeouts and
+    the invalid replies."""
+    first = set(range(5))
+    lock = threading.Lock()
+
+    def respond(body: dict[str, object]) -> tuple[int, object, float]:
+        seat = seat_of(body)
+        if seat == 1:
+            return 200, push_mid(), 1.0
+        with lock:
+            again = seat not in first
+            first.discard(seat)
+        return (200, push_mid(), 0.0) if again else (503, {"error": "overloaded"}, 0.0)
+
+    async def instant(secs: float) -> None:
+        pass
+
+    with serving(respond) as base_url:
+        config = tmp_path / "failing.toml"
+        config.write_text(
+            "seed = 1\nmax_game_secs = 60\n\n"
+            f'[teams.blue]\nkind = "llm"\nlabel = "flaky"\nbase_url = "{base_url}"\n'
+            'model = "m"\nretries = 0\n\n[teams.blue.roles.jungle]\ntimeout_s = 0.2\n\n'
+            '[teams.blue.roles.support]\nkind = "stub"\nresponse = "no json here"\n\n'
+            '[teams.red]\nkind = "bot"\n'
+        )
+        out = tmp_path / "out"
+        argv = ["run", str(config), "--out", str(out), "--no-preflight"]
+        code = main(argv, clocks=Clocks(sleep=instant))
+    printed = capsys.readouterr()
+    assert code == 0, printed.err
+    assert printed.err == ""
+    rows = [line.split() for line in printed.out.splitlines() if PROGRESS.match(line)]
+    assert [(row[0], row[5:]) for row in rows] == [("1:00", ["75", "15", "3", "15"])]
+    assert re.search(
+        r"\(time cap\) at 1:00, balance version \d+, played in \d+\.\d s\n", printed.out
+    )
+    seats = {
+        0: ["15", "0", "1", "0"],
+        1: ["15", "15", "0", "0"],
+        2: ["15", "0", "1", "0"],
+        3: ["15", "0", "1", "0"],
+        4: ["15", "0", "0", "15"],
+    }
+    assert model_table(printed.out) == [
+        [str(seat), *counts, "0", "0", "-", "-", "-"] for seat, counts in seats.items()
+    ]
+    first_call = json.loads((out / "transcripts" / "seat-0.jsonl").read_text().splitlines()[0])
+    assert first_call["text"] == PUSH_MID
+    (failed,) = first_call["failed_attempts"]
+    assert (
+        failed["error"] == 'gave up after 1 attempt; last error: HTTP 503: {"error": "overloaded"}'
+    )
+
+
+REFUSED = {"error": {"message": "Unsupported parameter: reasoning_effort"}}
+
+
+def refuses_reasoning_effort(body: dict[str, object]) -> tuple[int, object, float]:
+    """A provider that refuses a parameter it does not support."""
+    return (400, REFUSED, 0.0) if "reasoning_effort" in body else (200, push_mid(), 0.0)
+
+
+@pytest.mark.parametrize("preflight", [True, False], ids=["preflight", "no preflight"])
+def test_cli_refused_calls_exit_1(tmp_path: Path, preflight: bool) -> None:
+    """Blue's llm seats send a parameter their endpoint refuses. The preflight, sending
+    the seats' real request, stops the match before it starts; without it, the first
+    round aborts the match, which `result.json` says, and whose replay verifies."""
+    with serving(refuses_reasoning_effort) as base_url:
+        config = tmp_path / "refused.toml"
+        config.write_text(
+            "seed = 1\nmax_game_secs = 60\n\n"
+            f'[teams.blue]\nkind = "llm"\nbase_url = "{base_url}"\nmodel = "m"\n'
+            'extra = { reasoning_effort = "high" }\n\n[teams.red]\nkind = "bot"\n'
+        )
+        out = tmp_path / "out"
+        run = moba_env("run", config, "--out", out, *([] if preflight else ["--no-preflight"]))
+    refused = f"seats 0, 1, 2, 3, 4 (m at {base_url}): HTTP 400: {json.dumps(REFUSED)}"
+    assert run.returncode == 1
+    if preflight:
+        assert one_line(run.stderr) == f"error: preflight failed: {refused}"
+        assert run.stdout == "preflight: checking 1 endpoint\n"
+        assert list(out.iterdir()) == []
+        return
+    assert one_line(run.stderr) == (
+        f"error: the match was aborted at 0:00: model calls refused: {refused};"
+        f" {out} holds the match so far"
+    )
+    assert "seed 1:" not in run.stdout
+    result = json.loads((out / "result.json").read_text())
+    assert (result["end_reason"], result["abort_reason"]) == (
+        "aborted",
+        f"EndpointError: model calls refused: {refused}",
+    )
+    report = verify_replay(out / "replay.jsonl")
+    assert report.ok, report.mismatches
+
+
+@pytest.fixture
+def endpoint() -> Iterator[str]:
+    """The base URL of an OpenAI-compatible endpoint on this machine. It answers every
+    request at once with a push mid, 2,000 prompt tokens, and 500 completion tokens."""
+    reply = push_mid({"prompt_tokens": 2000, "completion_tokens": 500})
+    with serving(lambda _: (200, reply, 0.0)) as base_url:
+        yield base_url
 
 
 def test_cli_sums_tokens_and_cost(tmp_path: Path, endpoint: str) -> None:
@@ -192,11 +303,11 @@ def test_cli_sums_tokens_and_cost(tmp_path: Path, endpoint: str) -> None:
     assert run.stderr == ""
     assert run.stdout.startswith("preflight: checking 1 endpoint\nBlue local vs Red bot, seed 1,")
     rows = [line.split() for line in run.stdout.splitlines() if PROGRESS.match(line)]
-    assert [(row[0], row[5:]) for row in rows] == [("1:00", ["75", "0", "0"])]
+    assert [(row[0], row[5:]) for row in rows] == [("1:00", ["75", "0", "0", "0"])]
     # 15 calls each: 30,000 prompt and 7,500 completion tokens, so $0.60 at 10 and 40
     # dollars a million, $0.000375 at a cent a million, and nothing at no price.
     assert model_table(run.stdout) == [
-        [str(seat), "15", "0", "0", "0", "0", "30,000", "7,500", cost]
+        [str(seat), "15", "0", "0", "0", "0", "0", "30,000", "7,500", cost]
         for seat, cost in [(0, "<$0.01"), (1, "$0.00"), (2, "$0.60"), (3, "$0.60"), (4, "$0.60")]
     ]
 

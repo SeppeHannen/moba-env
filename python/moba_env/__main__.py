@@ -7,17 +7,19 @@
 it into DIR (`moba_env.llm.record.FileRecorder`). It says first how many endpoints the
 preflight checks, if it checks any, then prints a row every game minute and at the end
 (the game time, each team's kills and enemy structures destroyed, and the decisions
-models have made so far, those whose call failed or timed out, and the invalid ones),
-then the result and a table of the seats. `verify` plays a replay again
-(`moba_env.replay.verify_replay`) and says whether it reproduces the match.
+models have made so far, those whose call timed out, the failed calls made again, and
+the invalid decisions), then the result and a table of the seats. `verify` plays a
+replay again (`moba_env.replay.verify_replay`) and says whether it reproduces the match.
 
 Both exit with 0 when all is well. They exit with 1 and a one-line message on stderr
 for a config that cannot be played, a failed preflight, an out path that is a file or a
-directory that is not empty, or a replay that does not verify. Ctrl-C, SIGTERM, or
-SIGHUP aborts a match, which leaves DIR holding it so far (`result.json` says
-`aborted`, and the replay verifies), and exits with 128 plus the signal's number: 130,
-143, or 129. One that comes once the match has ended leaves it ended, and says so. A
-signal the process was started ignoring, as `nohup` ignores SIGHUP, stays ignored.
+directory that is not empty, a match aborted because its model calls were refused or
+kept failing (DIR then holds it so far, and `result.json` says why), or a replay that
+does not verify. Ctrl-C, SIGTERM, or SIGHUP aborts a match, which leaves DIR holding it
+so far (`result.json` says `aborted`, and the replay verifies), and exits with 128 plus
+the signal's number: 130, 143, or 129. One that comes once the match has ended leaves
+it ended, and says so. A signal the process was started ignoring, as `nohup` ignores
+SIGHUP, stays ignored.
 """
 
 import argparse
@@ -31,7 +33,7 @@ from typing import Any
 from moba_env._core import TICKS_PER_SEC, Engine
 from moba_env.catalog import Catalog
 from moba_env.llm.config import TEAMS, MatchConfig, load_config
-from moba_env.llm.errors import ConfigError, PreflightError
+from moba_env.llm.errors import ConfigError, EndpointError, PreflightError
 from moba_env.llm.players import SLEEP_GAP_S, Clocks, endpoints
 from moba_env.llm.record import FileRecorder
 from moba_env.llm.runner import CallRecord, Recorder, run_match
@@ -152,6 +154,12 @@ def _run(config_path: Path, out: Path, clocks: Clocks, *, preflight: bool) -> in
         result = asyncio.run(_play(config, progress, clocks, stopper, preflight=preflight))
     except (ConfigError, PreflightError) as e:
         raise _Failure(e) from None
+    except EndpointError as e:
+        assert progress.snap is not None
+        raise _Failure(
+            f"the match was aborted at {_clock(progress.snap['game_secs'])}: {e};"
+            f" {out} holds the match so far"
+        ) from None
     except KeyboardInterrupt:
         return _stopped(signal.SIGINT, progress, out)
     except asyncio.CancelledError:
@@ -225,6 +233,7 @@ class _Progress:
         # Whether a model plays any seat: if none does, the runner never waits.
         self.models = False
         self.decisions = 0
+        self.timeouts = 0
         self.failed = 0
         self.invalid = 0
         # The last snapshot, the tick of the last row printed, and the result once the
@@ -249,7 +258,9 @@ class _Progress:
             flush=True,
         )
         print("       kills       structures", flush=True)
-        self._row(["time", "blue", "red", "blue", "red", "decisions", "failed", "invalid"])
+        self._row(
+            ["time", "blue", "red", "blue", "red", "decisions", "timeouts", "failed", "invalid"]
+        )
 
     def commands(self, entries: list[dict[str, Any]]) -> None:
         self.recorder.commands(entries)
@@ -268,10 +279,10 @@ class _Progress:
     def call(self, seat: int, record: CallRecord) -> None:
         self.recorder.call(seat, record)
         self.decisions += 1
-        completion, decision = record.completion, record.decision
-        if completion.timed_out or completion.error is not None:
-            self.failed += 1
-        elif decision is not None and not decision.valid:
+        self.failed += len(record.failed)
+        if record.completion.timed_out:
+            self.timeouts += 1
+        elif record.decision is not None and not record.decision.valid:
             self.invalid += 1
 
     def finish(self, result: dict[str, Any]) -> None:
@@ -299,6 +310,7 @@ class _Progress:
                 blue["structures_destroyed"],
                 red["structures_destroyed"],
                 self.decisions,
+                self.timeouts,
                 self.failed,
                 self.invalid,
             ]
@@ -306,7 +318,7 @@ class _Progress:
         self.printed = snap["tick"]
 
     def _row(self, cells: list[object]) -> None:
-        widths = [5, 4, 4, 4, 4, 9, 6, 7]
+        widths = [5, 4, 4, 4, 4, 9, 8, 6, 7]
         print("  ".join(f"{cell:>{w}}" for cell, w in zip(cells, widths, strict=True)), flush=True)
 
 
@@ -357,13 +369,14 @@ def _summary(result: dict[str, Any], progress: _Progress) -> None:
         return
     print()
     _table(
-        ["seat", "decisions", "failed", "invalid", "rejected", "chat"]
+        ["seat", "decisions", "timeouts", "failed", "invalid", "rejected", "chat"]
         + ["tokens in", "tokens out", "cost", "latency", "p95"],
         [
             [
                 str(s["seat"]),
                 str(s["decisions"]),
-                str(s["timeouts"] + s["adapter_errors"]),
+                str(s["timeouts"]),
+                str(s["adapter_errors"]),
                 str(s["invalid_decisions"]),
                 str(s["model_commands_rejected"]),
                 str(s["chat_messages"]),

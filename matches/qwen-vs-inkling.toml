@@ -7,8 +7,9 @@
 #   export INKLING_API_KEY=...
 #   uv run moba-env run matches/qwen-vs-inkling.toml --out runs/qwen-vs-inkling
 #
-# Before any game is played, the run sends each endpoint one short request and stops
-# with a message if a key is not set or an endpoint does not answer.
+# Before any game is played, the run sends each endpoint the first request its seats
+# make in the match, parameters and all, and stops with a message if a key is not set
+# or an endpoint does not answer it with text.
 #
 # One match is not a fair comparison, because the two sides of the map differ. Play the
 # pairing on both sides: copy this file, swap the bodies of [teams.blue] and [teams.red]

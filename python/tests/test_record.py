@@ -13,6 +13,7 @@ import pytest
 from moba_env import Engine, __version__
 from moba_env.llm.adapter import Completion, Messages
 from moba_env.llm.config import parse_config
+from moba_env.llm.players import Clocks
 from moba_env.llm.record import FileRecorder
 from moba_env.llm.runner import CallRecord, run_match
 from moba_env.replay import VerifyReport, verify_replay
@@ -56,6 +57,7 @@ TRANSCRIPT_KEYS = {
     "latency_s",
     "attempts",
     "slept_attempts",
+    "failed_attempts",
     "error",
     "timed_out",
     "decision",
@@ -224,7 +226,7 @@ def test_transcripts_have_every_call(tmp_path: Path) -> None:
         None,
         False,
     )
-    assert first["slept_attempts"] == []
+    assert first["slept_attempts"] == first["failed_attempts"] == []
     assert first["decision"]["valid"] is True
     assert first["decision"]["standing_order"] == REPLIES["top"]["standing_order"]
     assert first["issued"] == [
@@ -247,34 +249,22 @@ def test_transcripts_survive_unpaired_surrogates(tmp_path: Path) -> None:
     assert (tmp_path / "transcripts" / "seat-0.jsonl").read_bytes().isascii()
 
 
-NO_REPLY = {
-    "timed out": {"error": None, "timed_out": True, "latency_s": 120.0, "attempts": 1},
-    # Provider text in an error may hold anything, an unpaired surrogate too.
-    "failed": {
-        "error": "HTTP 500: overloaded \ud800",
-        "timed_out": False,
-        "latency_s": 3.5,
-        "attempts": 5,
-    },
-}
-
-
-@pytest.mark.parametrize("call", NO_REPLY)
-def test_transcripts_of_calls_without_a_reply(tmp_path: Path, call: str) -> None:
-    """A call that timed out or failed has its line too: no text, no decision, nothing
-    issued, and why."""
-    fields = NO_REPLY[call]
+def test_transcripts_of_calls_that_timed_out(tmp_path: Path) -> None:
+    """A call that timed out has its line too: no text, no decision, nothing issued, and
+    why."""
+    fields = {"error": "timed out after 120 s", "timed_out": True, "latency_s": 120.0}
     reply = Completion(
         text=None,
         reasoning=None,
         prompt_tokens=None,
         completion_tokens=None,
         reasoning_tokens=None,
+        attempts=1,
         **fields,
     )
     result = record(stubs(8), tmp_path, adapters={0: Model(reply)})
     seat = result["seats"][0]
-    assert (seat["timeouts"], seat["adapter_errors"]) == ((2, 0) if call == "timed out" else (0, 2))
+    assert (seat["timeouts"], seat["adapter_errors"]) == (2, 0)
     calls = lines(tmp_path / "transcripts" / "seat-0.jsonl")
     assert [line["tick"] for line in calls] == [0, 80]
     for line in calls:
@@ -288,8 +278,57 @@ def test_transcripts_of_calls_without_a_reply(tmp_path: Path, call: str) -> None
             "decision": None,
             "issued": [],
             "slept_attempts": [],
+            "failed_attempts": [],
+            "attempts": 1,
             **fields,
         }
+
+
+def test_transcripts_list_the_failed_attempts_made_again(tmp_path: Path) -> None:
+    """A call its provider failed is made again in its round; the line of the attempt
+    that counts lists the failed one, whose error may hold anything, an unpaired
+    surrogate too."""
+    failed = Completion(
+        text=None,
+        reasoning=None,
+        latency_s=3.5,
+        prompt_tokens=None,
+        completion_tokens=None,
+        reasoning_tokens=None,
+        error="gave up after 5 attempts; last error: HTTP 500 \ud800",
+        timed_out=False,
+        attempts=5,
+        status=500,
+    )
+
+    async def instant(secs: float) -> None:
+        pass
+
+    result = record(
+        stubs(8),
+        tmp_path,
+        adapters={0: Model(failed, completion("{}"))},
+        clocks=Clocks(sleep=instant),
+    )
+    assert result["seats"][0]["adapter_errors"] == 1
+    calls = lines(tmp_path / "transcripts" / "seat-0.jsonl")
+    assert [line["failed_attempts"] for line in calls] == [
+        [
+            {
+                "usage": {
+                    "prompt_tokens": None,
+                    "completion_tokens": None,
+                    "reasoning_tokens": None,
+                },
+                "latency_s": 3.5,
+                "attempts": 5,
+                "error": "gave up after 5 attempts; last error: HTTP 500 \ud800",
+                "timed_out": False,
+            }
+        ],
+        [],
+    ]
+    assert calls[0]["text"] == "{}" and calls[0]["error"] is None
 
 
 def test_refuses_non_empty_out_dir(tmp_path: Path) -> None:

@@ -3,6 +3,7 @@ OpenAI-compatible server."""
 
 import asyncio
 import dataclasses
+import itertools
 import json
 import re
 import threading
@@ -20,8 +21,14 @@ from moba_env.catalog import Catalog
 from moba_env.llm.actions import MAX_CHAT_CHARS, MAX_NOTES_CHARS
 from moba_env.llm.adapter import Completion, Messages, OpenAICompatibleAdapter
 from moba_env.llm.config import MatchConfig, SeatConfig, parse_config
-from moba_env.llm.errors import ConfigError, PreflightError
-from moba_env.llm.players import MAX_SLEEP_REDOS, SLEEP_GAP_S, Clocks
+from moba_env.llm.errors import ConfigError, EndpointError, PreflightError
+from moba_env.llm.players import (
+    MAX_OUTAGE_WAIT_S,
+    MAX_SLEEP_REDOS,
+    OUTAGE_BUDGET_S,
+    SLEEP_GAP_S,
+    Clocks,
+)
 from moba_env.llm.record import FileRecorder
 from moba_env.llm.runner import CallRecord, run_match
 
@@ -31,6 +38,7 @@ HISTORY = "your recent decisions and results, oldest first:"
 RESULT_KEYS = {
     "winner",
     "end_reason",
+    "abort_reason",
     "duration_secs",
     "seed",
     "rules_version",
@@ -363,29 +371,134 @@ def test_timeouts_counted() -> None:
 
 
 def test_invalid_rate_counts_only_replies() -> None:
-    """Timeouts and failed calls bring no reply to read, so they do not dilute the rate
-    of replies that could not be read."""
+    """Timeouts bring no reply to read, so they do not dilute the rate of replies that
+    could not be read."""
     timeout = completion(None, error="timed out after 120 s", timed_out=True)
-    failed = completion(None, error="HTTP 500")
     models = scripted(
-        s0=Scripted("nonsense", timeout, failed, timeout),
+        s0=Scripted("nonsense", timeout, "{}", timeout),
         s1=Scripted(timeout, "{}", "nonsense", "{}"),
-        s2=Scripted(timeout, failed),
+        s2=Scripted(timeout),
     )
     result, _ = play(stubs(max_game_secs=16), adapters=models)
     rates = [seat["invalid_decision_rate"] for seat in result["seats"][:3]]
-    assert rates == [1.0, 1 / 3, None]
+    assert rates == [1 / 2, 1 / 3, None]
     assert [seat["decisions"] for seat in result["seats"][:3]] == [4, 4, 4]
 
 
-def test_adapter_errors_counted_and_not_shown() -> None:
-    failed = completion(None, error="HTTP 500: upstream exploded", attempts=5)
-    models = scripted(s4=Scripted(failed))
-    result, _ = play(stubs(max_game_secs=12), adapters=models)
-    seat = result["seats"][4]
-    assert (seat["decisions"], seat["adapter_errors"], seat["timeouts"]) == (3, 3, 0)
-    assert history(models[4].users[1]) == ["0:00 no reply: the call failed"]
-    assert not any("upstream" in user or "HTTP" in user for user in models[4].users)
+def failed(status: int | None, body: str = "") -> Completion:
+    """A call that failed, as the adapter reports one that ended on HTTP `status` (`None`
+    for a connection error)."""
+    if status is not None and 400 <= status < 500 and status not in (408, 429):
+        return completion(None, error=f"HTTP {status}: {body}", status=status)
+    last = "ConnectError: refused" if status is None else f"HTTP {status}"
+    return completion(None, error=f"gave up after 5 attempts; last error: {last}", status=status)
+
+
+def test_a_failed_call_is_made_again_in_its_round() -> None:
+    """A 503 for two tries, then a reply: the round makes the call again, the game
+    waiting, so the seat plays the match it would have played; only `adapter_errors`
+    shows the outage, and the model is told nothing of it."""
+    clock = Clock()
+    models = scripted(s3=Scripted(failed(503), failed(503), push("bot")))
+    result, rec = play(stubs(), adapters=models, clocks=clock.clocks)
+    awake, _ = play(stubs(), adapters=scripted(s3=Scripted(push("bot"))))
+    seat = result["seats"][3]
+    assert seat["adapter_errors"] == 2
+    assert {**seat, "adapter_errors": 0} == awake["seats"][3]
+    assert {**result, "seats": None} == {**awake, "seats": None}
+    assert result["seats"][:3] + result["seats"][4:] == awake["seats"][:3] + awake["seats"][4:]
+    assert (seat["decisions"], seat["timeouts"], seat["invalid_decisions"]) == (15, 0, 0)
+    assert len(models[3].users) == 17 and models[3].users[0] == models[3].users[2]
+    assert clock.waits == [1.0, 2.0]
+    records = [record for n, record in rec.calls if n == 3]
+    assert records[0].failed == [failed(503)] * 2 and records[0].completion.text == push("bot")
+    assert all(record.failed == [] for record in records[1:])
+    assert not any("HTTP" in user for user in models[3].users)
+
+
+@pytest.mark.parametrize("status", [408, 429, 500, 503, None])
+def test_failures_making_the_call_again_can_mend_are_made_again(status: int | None) -> None:
+    clock = Clock()
+    models = scripted(s1=Scripted(failed(status), "{}"))
+    result, _ = play(stubs(max_game_secs=4), adapters=models, clocks=clock.clocks)
+    assert (result["end_reason"], result["seats"][1]["adapter_errors"]) == ("time_cap", 1)
+
+
+def test_calls_failing_past_the_outage_budget_abort_the_match() -> None:
+    """A provider down for good: the round keeps making seat 2's and seat 6's calls
+    again, the waits doubling to a minute, until 15 minutes are spent, then aborts."""
+    clock = Clock()
+    models = scripted(s2=Scripted(failed(503)), s6=Scripted("{}", failed(None)))
+    rec = Recording()
+    with pytest.raises(EndpointError) as raised:
+        asyncio.run(run_match(stubs(), recorder=rec, adapters=models, clocks=clock.clocks))
+    assert str(raised.value) == (
+        "model calls still failing after 15 min:"
+        " seat 2 (stub): gave up after 5 attempts; last error: HTTP 503"
+    )
+    assert OUTAGE_BUDGET_S <= sum(clock.waits) < OUTAGE_BUDGET_S + MAX_OUTAGE_WAIT_S
+    assert clock.waits[:7] == [1, 2, 4, 8, 16, 32, MAX_OUTAGE_WAIT_S]
+    assert set(clock.waits[6:]) == {MAX_OUTAGE_WAIT_S}
+    assert rec.aborted is not None
+    reason, result = rec.aborted
+    assert reason == f"EndpointError: {raised.value}"
+    assert (result["end_reason"], result["abort_reason"]) == ("aborted", reason)
+    assert result["duration_secs"] == 0.0 and rec.calls == []
+    # Seat 6 failed only in the second round, which is never reached.
+    assert len(models[6].users) == 1
+
+
+def test_an_outage_shared_by_several_seats_names_them_together() -> None:
+    clock = Clock()
+    models = scripted(**{f"s{n}": Scripted(failed(None)) for n in range(5)})
+    with pytest.raises(EndpointError) as raised:
+        play(stubs(max_game_secs=4), adapters=models, clocks=clock.clocks)
+    assert str(raised.value) == (
+        "model calls still failing after 15 min: seats 0, 1, 2, 3, 4 (stub):"
+        " gave up after 5 attempts; last error: ConnectError: refused"
+    )
+
+
+class Pooled(Scripted):
+    """A `Scripted` model several seats share, which fails if its pool is reset while a
+    call of it runs; the machine sleeps for a minute at the end of each call numbered in
+    `sleeps_on` (from 1)."""
+
+    def __init__(self, clock: "Clock", *replies: str | Completion, sleeps_on: set[int]) -> None:
+        super().__init__(*replies, delays=(0.01,))
+        self.clock, self.sleeps_on = clock, sleeps_on
+        self.running = 0
+        self.drops = 0
+
+    async def complete(self, messages: Messages) -> Completion:
+        self.running += 1
+        number = len(self.users) + 1
+        try:
+            reply = await super().complete(messages)
+            if number in self.sleeps_on:
+                self.clock.sleep(60)
+            return reply
+        finally:
+            self.running -= 1
+
+    async def drop_connections(self) -> None:
+        assert self.running == 0, "a pool was reset while one of its calls ran"
+        self.drops += 1
+
+
+def test_a_shared_adapter_is_never_reset_while_one_of_its_calls_runs() -> None:
+    """Seats 0 to 4 share one adapter. In the first round its first call, seat 0's,
+    fails, and the machine sleeps as its third, seat 2's, ends, so it and the calls in
+    flight then are made again: its pool is reset before the second try, once none of
+    its calls runs."""
+    clock = Clock()
+    pooled = Pooled(clock, failed(503), "{}", sleeps_on={3})
+    models = scripted(**{f"s{n}": pooled for n in range(5)})
+    result, rec = play(stubs(max_game_secs=4), adapters=models, clocks=clock.clocks)
+    assert pooled.drops == 1 and clock.waits == [1.0]
+    tried = [(len(record.failed), len(record.slept)) for n, record in rec.calls if n < 5]
+    assert tried == [(1, 0), (0, 0), (0, 1), (0, 1), (0, 1)]
+    assert [s["adapter_errors"] for s in result["seats"][:5]] == [1, 0, 0, 0, 0]
 
 
 def test_element_errors_fed_back_next_turn() -> None:
@@ -569,19 +682,16 @@ def test_bot_and_llm_seats_mix(provider: "Provider", monkeypatch: pytest.MonkeyP
     """)
     result, rec = play(config)
     probe, *calls = provider.requests
-    assert probe["body"] == {
-        "model": "push-model",
-        "messages": [{"role": "user", "content": "Reply with OK."}],
-        "max_tokens": 16,
-    }
+    # The preflight sends the request seat 0 makes in the first round, settings and all.
+    assert probe["body"] == calls[[seat_called(c) for c in calls].index(0)]["body"]
+    assert probe["body"]["messages"][1]["content"] == rec.calls[0][1].user_message
     assert len(calls) == 8
     assert {request["auth"] for request in provider.requests} == {"Bearer sk-test"}
     assert all(
         (c["body"]["temperature"], c["body"]["max_tokens"], c["body"]["seed"]) == (0.5, 300, 1)
         for c in calls
     )
-    called = sorted(int(c["body"]["messages"][0]["content"].split()[3]) for c in calls)
-    assert called == [0, 0, 1, 1, 2, 2, 3, 3]
+    assert sorted(map(seat_called, calls)) == [0, 0, 1, 1, 2, 2, 3, 3]
     seats = result["seats"]
     assert [(s["kind"], s["label"]) for s in seats] == [("llm", "push-model")] * 4 + [
         ("bot", "bot")
@@ -601,15 +711,16 @@ def test_bot_and_llm_seats_mix(provider: "Provider", monkeypatch: pytest.MonkeyP
     assert sources == {(False, "agent"), (False, "auto_level"), (True, "bot")}
 
 
+def seat_called(request: dict[str, Any]) -> int:
+    """The seat whose system prompt a request sends: `You are seat 3 in a 5v5 ...`."""
+    return int(request["body"]["messages"][0]["content"].split()[3])
+
+
 def test_llm_timeouts_counted_end_to_end(
     provider: "Provider", monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A server slower than `timeout_s` times every call out; the match goes on."""
-    provider.reply = lambda body: (
-        200,
-        answer("{}"),
-        0.0 if body["max_tokens"] == 16 else SLOW_SERVER_S,
-    )
+    provider.reply = lambda body: (200, answer("{}"), SLOW_SERVER_S)
     config = parse_config(f"""
         seed = 3
         max_game_secs = 8
@@ -624,7 +735,7 @@ def test_llm_timeouts_counted_end_to_end(
         kind = "bot"
     """)
     started = time.perf_counter()
-    result, _ = play(config)
+    result, _ = play(config, preflight=False)
     # The two rounds take about 0.4 s, and calls not cut at timeout_s would take a minute:
     # the bound sits far from both, beyond what a loaded runner adds.
     assert time.perf_counter() - started < SLOW_SERVER_S / 2
@@ -638,23 +749,31 @@ SLOW_SERVER_S = 30.0
 
 class Clock:
     """A wall clock and a steady one that run together until `sleep`, which moves the wall
-    clock alone, as a system sleep moves `time.time` and not `time.monotonic`."""
+    clock alone, as a system sleep moves `time.time` and not `time.monotonic`. Its waits,
+    kept in `waits`, move both clocks and take no time."""
 
     def __init__(self) -> None:
         self.slept = 0.0
+        self.waited = 0.0
+        self.waits: list[float] = []
 
     def wall(self) -> float:
-        return time.monotonic() + self.slept
+        return time.monotonic() + self.waited + self.slept
 
     def steady(self) -> float:
-        return time.monotonic()
+        return time.monotonic() + self.waited
 
     def sleep(self, secs: float) -> None:
         self.slept += secs
 
+    async def wait(self, secs: float) -> None:
+        self.waits.append(secs)
+        self.waited += secs
+        await asyncio.sleep(0)
+
     @property
     def clocks(self) -> Clocks:
-        return Clocks(wall=self.wall, steady=self.steady)
+        return Clocks(wall=self.wall, steady=self.steady, sleep=self.wait)
 
 
 class Sleepy(Scripted):
@@ -924,6 +1043,100 @@ def test_preflight_failure_aborts_before_start(
     assert rec.log == []
 
 
+REFUSED = {"error": {"message": "Unsupported parameter: reasoning_effort"}}
+
+
+def refuses_reasoning_effort(body: dict[str, Any]) -> tuple[int, dict[str, Any], float]:
+    """A provider that refuses a parameter it does not support, as the reviewer's did."""
+    return (400, REFUSED, 0.0) if "reasoning_effort" in body else (200, answer(push("mid")), 0.0)
+
+
+def reasoning_config(provider: "Provider") -> MatchConfig:
+    return parse_config(f"""
+        seed = 1
+        max_game_secs = 180
+        [teams.blue]
+        kind = "llm"
+        base_url = "{provider.base_url}"
+        model = "m"
+        max_tokens = 300
+        extra = {{ reasoning_effort = "high" }}
+        [teams.red]
+        kind = "bot"
+    """)
+
+
+def test_an_endpoint_refusing_a_parameter_fails_the_preflight(provider: "Provider") -> None:
+    """The preflight sends the seat's real request, extra parameters and all, so a
+    parameter the endpoint refuses stops the match before it starts."""
+    provider.reply = refuses_reasoning_effort
+    rec = Recording()
+    with pytest.raises(PreflightError) as raised:
+        asyncio.run(run_match(reasoning_config(provider), recorder=rec))
+    assert str(raised.value) == (
+        f"preflight failed: seats 0, 1, 2, 3, 4 (m at {provider.base_url}):"
+        f" HTTP 400: {json.dumps(REFUSED)}"
+    )
+    assert len(provider.requests) == 1 and rec.log == []
+    (probe,) = provider.requests
+    assert (probe["body"]["reasoning_effort"], probe["body"]["max_tokens"]) == ("high", 300)
+
+
+def test_a_refused_call_aborts_the_match_at_once(provider: "Provider") -> None:
+    """Without the preflight, the same refusal comes in the first round: making the call
+    again cannot help, so the match is aborted, and its result says why."""
+    provider.reply = refuses_reasoning_effort
+    rec = Recording()
+    with pytest.raises(EndpointError) as raised:
+        asyncio.run(run_match(reasoning_config(provider), recorder=rec, preflight=False))
+    message = (
+        f"model calls refused: seats 0, 1, 2, 3, 4 (m at {provider.base_url}):"
+        f" HTTP 400: {json.dumps(REFUSED)}"
+    )
+    assert str(raised.value) == message
+    assert len(provider.requests) == 5 and rec.calls == []
+    assert rec.aborted is not None
+    reason, result = rec.aborted
+    assert reason == f"EndpointError: {message}"
+    assert (result["end_reason"], result["abort_reason"], result["winner"]) == (
+        "aborted",
+        reason,
+        None,
+    )
+    assert result["duration_secs"] == 0.0
+
+
+def test_credits_running_out_mid_match_abort_it(
+    provider: "Provider", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An HTTP 402 in the second round, its body quoting the key: the match is aborted
+    there, and its reason names the endpoint but never the key."""
+    monkeypatch.setenv("MOBA_TEST_KEY", "sk-test")
+    calls = itertools.count()
+
+    def reply(body: dict[str, Any]) -> tuple[int, dict[str, Any], float]:
+        if next(calls) < 5:
+            return 200, answer(push("mid")), 0.0
+        return 402, {"error": "key sk-test has no credits left"}, 0.0
+
+    provider.reply = reply
+    rec = Recording()
+    with pytest.raises(EndpointError):
+        asyncio.run(run_match(llm_config(provider), recorder=rec, preflight=False))
+    assert len(provider.requests) == 10
+    assert rec.aborted is not None
+    reason, result = rec.aborted
+    assert reason == (
+        f"EndpointError: model calls refused: seats 0, 1, 2, 3, 4 (m at {provider.base_url}):"
+        ' HTTP 402: {"error": "key [redacted] has no credits left"}'
+    )
+    assert "sk-test" not in json.dumps(result)
+    assert (result["duration_secs"], [s["decisions"] for s in result["seats"][:5]]) == (
+        4.0,
+        [1] * 5,
+    )
+
+
 def test_preflight_skips_seats_with_given_adapters(
     provider: "Provider", monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1111,7 +1324,7 @@ def test_every_preflight_probe_is_closed_when_one_fails_to(
     with pytest.raises(OSError, match="socket gone"):
         asyncio.run(run_match(config, recorder=rec))
     assert len(failing_close) == 2 and rec.log == []
-    provider.reply = lambda body: (404, {}, 0.0) if body["model"] == "n" else (200, answer(""), 0)
+    provider.reply = lambda body: (404, {}, 0.0) if body["model"] == "n" else (200, answer("{}"), 0)
     with pytest.raises(PreflightError, match=r"^preflight failed: seats 5, .* HTTP 404") as raised:
         asyncio.run(run_match(config, recorder=rec))
     assert len(failing_close) == 4 and rec.log == []

@@ -96,6 +96,32 @@ def test_reasoning_field_fallback() -> None:
     assert c.reasoning == "why"
 
 
+@pytest.mark.parametrize(
+    ("respond", "status"),
+    [
+        (lambda n: httpx.Response(200, json=ok_body()), 200),
+        (lambda n: httpx.Response(402, text="no credits"), 402),
+        (lambda n: httpx.Response(200, text="not json"), 200),
+        (lambda n: httpx.Response(503 if n == 1 else 429), 429),
+        (lambda n: httpx.Response(429) if n == 1 else httpx.Response(500), 500),
+        (lambda n: (_ for _ in ()).throw(httpx.ConnectError("refused")), None),
+    ],
+    ids=["ok", "402", "bad 200", "503 then 429", "429 then 500", "no connection"],
+)
+def test_a_call_says_the_status_it_ended_on(
+    respond: Callable[[int], httpx.Response], status: int | None
+) -> None:
+    """What the runner tells a refused call apart by."""
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return respond(len(calls))
+
+    c = run(adapter(handler, retries=1))
+    assert c.status == status
+
+
 def test_retries_429_then_succeeds() -> None:
     calls = []
 
@@ -171,6 +197,17 @@ def test_gives_up_after_retries() -> None:
 def test_giving_up_counts_one_attempt_in_the_singular(retries: int, attempts: str) -> None:
     c = run(adapter(lambda r: httpx.Response(503), retries=retries))
     assert c.error == f"gave up after {attempts}; last error: HTTP 503"
+
+
+def test_the_last_error_of_a_call_given_up_quotes_its_body_and_never_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An outage that outlasts the retries ends a match, so what the provider said of it
+    is kept."""
+    monkeypatch.setenv(KEY_VAR, SECRET)
+    reply = httpx.Response(503, text=f"overloaded, key {SECRET}")
+    c = run(adapter(lambda r: reply, retries=0, api_key_env=KEY_VAR))
+    assert c.error == "gave up after 1 attempt; last error: HTTP 503: overloaded, key [redacted]"
 
 
 def test_other_4xx_is_not_retried_and_quotes_capped_body() -> None:

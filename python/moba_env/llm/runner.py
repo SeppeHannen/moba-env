@@ -7,7 +7,9 @@ engine plays on to the next round. The recorder gets the commands and events as 
 come and a snapshot at each multiple of 10 ticks and at the game's end. Nothing here
 depends on which model plays a seat, and the order the calls finish in changes nothing.
 A call the machine slept during is made again (`players.Calls`), so a match survives
-the machine sleeping.
+the machine sleeping, and so is one its provider failed, so an outage pauses the match
+rather than playing it with idle seats; a call refused for its request, or an outage
+past the budget, aborts the match (`EndpointError`).
 """
 
 import json
@@ -21,10 +23,22 @@ from typing import Any, Protocol
 from moba_env._core import Engine
 from moba_env.catalog import Catalog
 from moba_env.llm.actions import MAX_CHAT_CHARS, MAX_NOTES_CHARS, Decision, parse_decision
-from moba_env.llm.adapter import Adapter, Completion
+from moba_env.llm.adapter import Adapter, Completion, Messages
 from moba_env.llm.config import MatchConfig, SeatConfig, decision_ticks
-from moba_env.llm.errors import ConfigError
-from moba_env.llm.players import Calls, Clocks, closing, make_players, run_preflight
+from moba_env.llm.errors import ConfigError, EndpointError
+from moba_env.llm.players import (
+    OUTAGE_BUDGET_S,
+    Answer,
+    Calls,
+    Clocks,
+    RoundFailed,
+    closing,
+    endpoint_name,
+    make_players,
+    one_line,
+    run_preflight,
+    seat_list,
+)
 from moba_env.llm.prompt import HistoryEntry, TurnInput, system_prompt, user_message
 from moba_env.llm.render import num
 
@@ -42,11 +56,12 @@ AUTO_LEVEL_SOURCE = "auto_level"
 @dataclass(frozen=True)
 class CallRecord:
     """One model call: the round's tick and game time, the prompts sent, the completion,
-    what was read of it (`None` when the call timed out or failed), each command issued
-    from it, as `{"command", "result"}` with `None` or the reason it was refused, and the
-    attempts dropped before the completion's because the machine slept during each,
-    whose tokens count in the seat's too. The skill points spent for the seat afterwards
-    are in the command log only."""
+    what was read of it (`None` when the call timed out), each command issued from it,
+    as `{"command", "result"}` with `None` or the reason it was refused, and the
+    attempts dropped before the completion's, whose tokens count in the seat's too:
+    `slept`, because the machine slept during each, and `failed`, because its provider
+    failed each. The skill points spent for the seat afterwards are in the command log
+    only."""
 
     tick: int
     game_secs: float
@@ -56,6 +71,7 @@ class CallRecord:
     decision: Decision | None
     issued: list[dict[str, Any]]
     slept: list[Completion]
+    failed: list[Completion]
 
 
 class Recorder(Protocol):
@@ -129,37 +145,41 @@ async def run_match(
     ended well the first such failure is raised, and on the exception of one that did
     not it is added as a note. Adapters passed in are the caller's.
 
-    Before the engine exists, a config that cannot be played raises `ConfigError`, and
+    Before the match starts, a config that cannot be played raises `ConfigError`, and
     with `preflight` every llm seat without a passed-in adapter must have its API key
-    variable set and its endpoint answer one request, else `PreflightError` names the
-    seats and the problem.
+    variable set and its endpoint answer, with text, the request its first seat makes
+    in the first round (`players.run_preflight`), else `PreflightError` names the seats
+    and the problem.
 
-    A call during which the machine slept, by `clocks` (`time.time` and `time.monotonic`
-    when `None`), is made again, on new connections (`Calls`). The seat's tokens and cost
-    count every attempt, as each was spent; the rest counts the last.
+    A call during which the machine slept, by `clocks` (`time.time`, `time.monotonic`,
+    and `asyncio.sleep` when `None`), is made again, on new connections, and so is a
+    call its provider failed, after a wait, for up to `OUTAGE_BUDGET_S` of the round
+    (`Calls`); the game waits meanwhile. A call refused for its request (an HTTP 4xx but
+    408 and 429), or calls still failing once the budget is spent, abort the match with
+    `EndpointError`, which names the seats, the endpoint, and the error. The seat's
+    tokens and cost count every attempt, as each was spent; the rest counts the last.
 
     Each decision is issued in seat order: its standing order (none keeps the current
     one), its actions in order, then, with `auto_level`, the skill points left are spent
-    by the champion's level order. An invalid reply, a timeout, or a failed call issues
-    nothing from the model. The seat's next user message shows its notes (the last it
-    wrote), its last `history_decisions` decisions with what came of each, and, when its
+    by the champion's level order. An invalid reply or a timeout issues nothing from the
+    model. The seat's next user message shows its notes (the last it wrote), its last
+    `history_decisions` decisions with what came of each, and, when its
     team has chat on, the chat its teammates sent with their previous decisions. Only
     the teammates a model plays read chat: a seat with none has chat off.
 
     The result: `winner`, `end_reason` (`"core_destroyed"`, `"time_cap"`, or
-    `"aborted"`), `duration_secs` (game time), `seed`, `rules_version`,
-    `balance_version`, `map_version`,
-    `config` (the TOML text), `teams` (each team's final `team_stats`), and `seats`, each
-    with its seat, team, role, champion, label, and kind, its `seat_stats`, and
-    `decisions`, `invalid_decisions`, `invalid_decision_rate` (of the replies received,
-    which are the decisions less the timeouts and failed calls; `None` without one),
-    `timeouts`, `adapter_errors`, `model_commands_rejected` (of the model's own
+    `"aborted"`), `abort_reason` (why it was aborted, else `None`), `duration_secs`
+    (game time), `seed`, `rules_version`, `balance_version`, `map_version`, `config`
+    (the TOML text), `teams` (each team's final `team_stats`), and `seats`, each with
+    its seat, team, role, champion, label, and kind, its `seat_stats`, and `decisions`,
+    `invalid_decisions`, `invalid_decision_rate` (of the replies received, which are
+    the decisions less the timeouts; `None` without one), `timeouts`, `adapter_errors`
+    (the failed attempts made again), `model_commands_rejected` (of the model's own
     commands, those refused; `commands_rejected` counts every source's),
     `chat_messages` (sent to teammates), the summed `prompt_tokens`,
     `completion_tokens`, and `reasoning_tokens` of every attempt (`None` when no call
-    reported them),
-    `cost_usd` (from the prompt and completion tokens; `None` without prices), and
-    `latency_s_mean` and `latency_s_p95` (`None` without calls).
+    reported them), `cost_usd` (from the prompt and completion tokens; `None` without
+    prices), and `latency_s_mean` and `latency_s_p95` (`None` without calls).
     """
     recorder = NullRecorder() if recorder is None else recorder
     given = dict(adapters or {})
@@ -169,15 +189,16 @@ async def run_match(
     for seat in given:
         if not 0 <= seat < 10 or config.seats[seat].kind == "bot":
             raise ConfigError(f"adapters: seat {seat} is not one a model plays")
+    match = _Match(config, recorder, interval, Clocks() if clocks is None else clocks)
     if preflight:
         await run_preflight(
-            [(n, s) for n, s in enumerate(config.seats) if s.kind == "llm" and n not in given]
+            [(n, s) for n, s in enumerate(config.seats) if s.kind == "llm" and n not in given],
+            match.messages,
         )
     built: list[Adapter] = []
     async with closing(built):
         players = make_players(config, given, built)
-        clocks = Clocks() if clocks is None else clocks
-        return await _Match(config, players, recorder, interval, clocks).play()
+        return await match.play(players)
 
 
 @dataclass
@@ -195,12 +216,14 @@ class _Counts:
     reasoning_tokens: int | None = None
     latencies: list[float] = field(default_factory=list)
 
-    def add(self, completion: Completion, slept: list[Completion]) -> None:
-        """Counts a decision by its last attempt, `completion`, and the tokens of those
-        dropped before it for a sleep, `slept`, too."""
+    def add(self, answer: Answer) -> None:
+        """Counts a decision by the attempt that counts, the failed attempts made again
+        before it as `adapter_errors`, and the tokens of every attempt."""
+        completion = answer.completion
         self.decisions += 1
+        self.adapter_errors += len(answer.failed)
         self.latencies.append(completion.latency_s)
-        for attempt in [*slept, completion]:
+        for attempt in [*answer.slept, *answer.failed, completion]:
             self.prompt_tokens = _plus(self.prompt_tokens, attempt.prompt_tokens)
             self.completion_tokens = _plus(self.completion_tokens, attempt.completion_tokens)
             self.reasoning_tokens = _plus(self.reasoning_tokens, attempt.reasoning_tokens)
@@ -213,7 +236,7 @@ class _Counts:
             prompt, completion = (t or 0 for t in tokens)
             cost = (prompt * prompt_price + completion * completion_price) / 1e6
         latencies = sorted(self.latencies)
-        replies = self.decisions - self.timeouts - self.adapter_errors
+        replies = self.decisions - self.timeouts
         return {
             "decisions": self.decisions,
             "invalid_decisions": self.invalid_decisions,
@@ -240,13 +263,12 @@ def _plus(total: int | None, n: int | None) -> int | None:
 
 @dataclass
 class _Seat:
-    """A seat a model plays: its adapter and system prompt, the teammates who read its
-    chat (those a model plays, when the team has chat on), what it carries from one
-    round to the next, and its counts."""
+    """A seat a model plays: its system prompt, the teammates who read its chat (those a
+    model plays, when the team has chat on), what it carries from one round to the next,
+    and its counts."""
 
     seat: int
     team: str
-    adapter: Adapter
     system: str
     chat_readers: int
     level_order: list[str]
@@ -257,13 +279,11 @@ class _Seat:
 
 
 class _Match:
+    """A match ready to play: its engine at tick 0 and the state of each seat a model
+    plays (every seat but the bots'), whose first messages the preflight sends."""
+
     def __init__(
-        self,
-        config: MatchConfig,
-        players: dict[int, Adapter],
-        recorder: Recorder,
-        interval: int,
-        clocks: Clocks,
+        self, config: MatchConfig, recorder: Recorder, interval: int, clocks: Clocks
     ) -> None:
         self.config = config
         self.recorder = recorder
@@ -277,15 +297,15 @@ class _Match:
         )
         self.catalog = Catalog(self.engine.catalog())
         self.seats: dict[int, _Seat] = {}
-        teams = {n: self.catalog.seat(n)["team"] for n in players}
-        for n in sorted(players):
+        models = [n for n, seat in enumerate(config.seats) if seat.kind != "bot"]
+        teams = {n: self.catalog.seat(n)["team"] for n in models}
+        for n in models:
             info = self.catalog.seat(n)
-            mates = sum(teams[m] == info["team"] for m in players) - 1
+            mates = sum(teams[m] == info["team"] for m in models) - 1
             readers = mates if config.chat[info["team"]] else 0
             self.seats[n] = _Seat(
                 seat=n,
                 team=info["team"],
-                adapter=players[n],
                 system=system_prompt(
                     n,
                     self.catalog,
@@ -299,8 +319,24 @@ class _Match:
         self.events_read = 0
         # The tick of the previous round: announcements and pings from then on are new.
         self.since = 0
+        # Each model seat's adapter, once the match plays.
+        self.players: dict[int, Adapter] = {}
 
-    async def play(self) -> dict[str, Any]:
+    def messages(self, seat: int) -> Messages:
+        """The messages `seat` would be sent were a round to start now: before the match,
+        those of its first round."""
+        _, user = self._turn(self.seats[seat])
+        return _messages(self.seats[seat].system, user)
+
+    def _turn(self, seat: _Seat) -> tuple[dict[str, Any], str]:
+        """`seat`'s observation now and its user message."""
+        obs = self.engine.observe(seat.seat, self.since)
+        turn = TurnInput(obs=obs, notes=seat.notes, history=list(seat.history), chat=seat.inbox)
+        return obs, user_message(turn, self.catalog)
+
+    async def play(self, players: dict[int, Adapter]) -> dict[str, Any]:
+        """Plays the match, each model seat by its adapter in `players`."""
+        self.players = players
         engine, recorder = self.engine, self.recorder
         try:
             recorder.start(self.config, self.catalog, engine)
@@ -308,11 +344,11 @@ class _Match:
             while engine.outcome is None:
                 await self._round()
                 self._play_to(engine.tick + self.interval)
-            result = self._result(aborted=False)
+            result = self._result()
             recorder.finish(result)
         except BaseException as e:
             reason = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
-            recorder.abort(reason, self._result(aborted=True))
+            recorder.abort(reason, self._result(abort_reason=reason))
             raise
         return result
 
@@ -321,28 +357,50 @@ class _Match:
         tick, secs = engine.tick, engine.game_secs
         turns = []
         for seat in self.seats.values():
-            obs = engine.observe(seat.seat, self.since)
-            turn = TurnInput(obs=obs, notes=seat.notes, history=list(seat.history), chat=seat.inbox)
-            turns.append((seat, obs, user_message(turn, self.catalog)))
+            obs, user = self._turn(seat)
+            turns.append((seat, obs, user))
             seat.inbox = []
         self.since = tick
-        calls = await self.calls.round(
-            [
-                (
-                    seat.adapter,
-                    [{"role": "system", "content": seat.system}, {"role": "user", "content": user}],
-                )
-                for seat, _, user in turns
-            ]
-        )
-        for (seat, obs, user), (completion, slept) in zip(turns, calls, strict=True):
-            seat.counts.add(completion, slept)
+        try:
+            answers = await self.calls.round(
+                [(self.players[seat.seat], _messages(seat.system, user)) for seat, _, user in turns]
+            )
+        except RoundFailed as failed:
+            raise EndpointError(self._failure(failed, [seat for seat, _, _ in turns])) from None
+        for (seat, obs, user), answer in zip(turns, answers, strict=True):
+            seat.counts.add(answer)
+            completion = answer.completion
             decision, issued, shown, results = self._decide(seat, completion)
             if self.config.auto_level:
                 self._auto_level(seat, obs["me"], issued)
             seat.history.append(HistoryEntry(game_secs=secs, decision=shown, results=results))
-            record = CallRecord(tick, secs, seat.system, user, completion, decision, issued, slept)
+            record = CallRecord(
+                tick,
+                secs,
+                seat.system,
+                user,
+                completion,
+                decision,
+                issued,
+                answer.slept,
+                answer.failed,
+            )
             self.recorder.call(seat.seat, record)
+
+    def _failure(self, failed: RoundFailed, seats: list[_Seat]) -> str:
+        """Why `failed`, a round's calls of `seats` in order, aborts the match: the seats
+        by endpoint and error."""
+        groups: dict[tuple[str, str], list[int]] = {}
+        for i, completion in failed.failures:
+            n = seats[i].seat
+            error = one_line(completion.error or "")
+            groups.setdefault((endpoint_name(self.config.seats[n]), error), []).append(n)
+        where = "; ".join(
+            f"{seat_list(ns)} ({name}): {error}" for (name, error), ns in groups.items()
+        )
+        if failed.outage:
+            return f"model calls still failing after {OUTAGE_BUDGET_S / 60:g} min: {where}"
+        return f"model calls refused: {where}"
 
     def _decide(
         self, seat: _Seat, completion: Completion
@@ -353,9 +411,6 @@ class _Match:
         if completion.timed_out:
             counts.timeouts += 1
             return None, [], "no reply: the call timed out", []
-        if completion.error is not None:
-            counts.adapter_errors += 1
-            return None, [], "no reply: the call failed", []
         decision = parse_decision(completion.text, seat.seat, self.catalog)
         if not decision.valid:
             counts.invalid_decisions += 1
@@ -419,10 +474,11 @@ class _Match:
             if engine.tick % STEP_TICKS == 0 or engine.outcome is not None:
                 recorder.snapshot(engine.snapshot())
 
-    def _result(self, *, aborted: bool) -> dict[str, Any]:
-        """The result as the game stands, its outcome left out when `aborted`."""
+    def _result(self, abort_reason: str | None = None) -> dict[str, Any]:
+        """The result as the game stands, or, with `abort_reason`, of the match aborted
+        for it, its outcome left out."""
         engine, config = self.engine, self.config
-        outcome = None if aborted else engine.outcome
+        outcome = None if abort_reason is not None else engine.outcome
         blue, red = engine.team_stats()
         seats = []
         for info, stats, seat_config in zip(
@@ -445,6 +501,7 @@ class _Match:
         return {
             "winner": None if outcome is None else outcome["winner"],
             "end_reason": "aborted" if outcome is None else outcome["reason"],
+            "abort_reason": abort_reason,
             "duration_secs": engine.game_secs,
             "seed": config.seed,
             "rules_version": self.catalog.raw["rules_version"],
@@ -454,6 +511,10 @@ class _Match:
             "teams": {"blue": blue, "red": red},
             "seats": seats,
         }
+
+
+def _messages(system: str, user: str) -> Messages:
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
 def _to_try(order: list[str], ranks: dict[str, int]) -> list[str]:

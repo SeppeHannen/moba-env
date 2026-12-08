@@ -39,7 +39,8 @@ class Completion:
 
     `text` is `None` when there is no answer. `latency_s` is the wall-clock time of the whole
     call, retries and backoff included, and `attempts` counts HTTP attempts. `timed_out` marks
-    a call that hit its deadline, which is never retried.
+    a call that hit its deadline, which is never retried. `status` is the HTTP status of the
+    last response the call got (`None` without one).
     """
 
     text: str | None
@@ -51,6 +52,7 @@ class Completion:
     error: str | None
     timed_out: bool
     attempts: int
+    status: int | None = None
 
 
 class Adapter(Protocol):
@@ -189,6 +191,7 @@ class OpenAICompatibleAdapter:
             result = _failed(f"{type(e).__name__}: {e}")
         result.error = self._scrub(result.error) if result.error else None
         result.attempts = state.attempts
+        result.status = state.status
         result.latency_s = time.monotonic() - start
         return result
 
@@ -205,12 +208,12 @@ class OpenAICompatibleAdapter:
             except httpx.HTTPError as e:
                 state.last_error = f"{type(e).__name__}: {e}"
             else:
-                status = response.status_code
+                status = state.status = response.status_code
                 if status == 429 or status >= 500:
-                    state.last_error = f"HTTP {status}"
+                    state.last_error = _http_error(response, self._api_key)
                     retry_after = _parse_retry_after(response.headers.get("Retry-After"))
                 elif status >= 400:
-                    return _failed(f"HTTP {status}: {_quote(response.text, self._api_key)}")
+                    return _failed(_http_error(response, self._api_key))
                 else:
                     try:
                         return _parse(response, self._api_key)
@@ -228,6 +231,7 @@ class OpenAICompatibleAdapter:
 class _Run:
     attempts: int = 0
     last_error: str | None = None
+    status: int | None = None
 
 
 def _failed(error: str, *, timed_out: bool = False) -> Completion:
@@ -242,6 +246,12 @@ def _failed(error: str, *, timed_out: bool = False) -> Completion:
         timed_out=timed_out,
         attempts=0,
     )
+
+
+def _http_error(response: httpx.Response, secret: str | None) -> str:
+    """The error of a response with an error status: the status and the body, if any."""
+    error = f"HTTP {response.status_code}"
+    return f"{error}: {_quote(response.text, secret)}" if response.text else error
 
 
 def _quote(text: str, secret: str | None) -> str:
