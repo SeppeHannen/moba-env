@@ -195,7 +195,8 @@ class OpenAICompatibleAdapter:
             if state.last_error:
                 error += f"; last error: {state.last_error}"
             result = _failed(error, timed_out=True)
-        except Exception as e:  # noqa: BLE001 - last resort: the runner must never crash on a model call
+        # The last resort: the runner must never crash on a model call.
+        except Exception as e:  # noqa: BLE001
             result = _failed(f"{type(e).__name__}: {e}")
         result.error = self._scrub(result.error) if result.error else None
         result.attempts = state.attempts

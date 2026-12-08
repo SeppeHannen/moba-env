@@ -122,10 +122,10 @@ def parse_config(text: str) -> MatchConfig:
 
     A team's seat keys apply to its five seats and a role's to its own, over the team's.
     A table may set only keys its own kind uses (its team's kind, for a role that sets
-    none); a seat drops the keys it inherits that its kind does not use. Its label defaults to the model, or
-    `"bot"`, or `"stub"`. A role that gives its seat another kind, model, or base URL
-    than the team's does not take the team's label, which names what the team's seats
-    play, unless it sets its own.
+    none); a seat drops the keys it inherits that its kind does not use. Its label
+    defaults to the model, or `"bot"`, or `"stub"`. A role that gives its seat another
+    kind, model, or base URL than the team's does not take the team's label, which names
+    what the team's seats play, unless it sets its own.
     """
     try:
         raw = tomllib.loads(text)

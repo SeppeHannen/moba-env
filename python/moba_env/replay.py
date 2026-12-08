@@ -541,7 +541,8 @@ def _check_stats(engine: Engine, stats: list[dict[str, Any]], where: str) -> Non
     for seat, (mine, recorded) in enumerate(itertools.zip_longest(engine.seat_stats(), stats)):
         if mine != recorded:
             raise _Mismatch(
-                f"{where}: seat {seat}'s stats replay as {_json(mine)}, recorded as {_json(recorded)}"
+                f"{where}: seat {seat}'s stats replay as {_json(mine)},"
+                f" recorded as {_json(recorded)}"
             )
 
 

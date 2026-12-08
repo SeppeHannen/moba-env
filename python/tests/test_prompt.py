@@ -511,7 +511,8 @@ def full_turn(obs: dict[str, Any]) -> TurnInput:
                 game_secs=86.0,
                 decision=(
                     '{"actions": [{"type": "level_up", "ability": "Q"},'
-                    f' {{"type": "buy", "item": "boots"}}], "chat": "{LONG_CHAT[:MAX_CHAT_CHARS]}"}}'
+                    ' {"type": "buy", "item": "boots"}],'
+                    f' "chat": "{LONG_CHAT[:MAX_CHAT_CHARS]}"}}'
                 ),
                 results=[
                     "level_up Q: accepted",

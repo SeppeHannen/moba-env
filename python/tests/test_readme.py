@@ -73,4 +73,5 @@ def test_python_block_runs(
         pytest.skip(first.removeprefix(SKIP).strip())
     monkeypatch.chdir(tmp_path)
     code_object = compile(code, f"README.md, block at line {line}", "exec")
-    exec(code_object, {"__name__": "__main__"})  # noqa: S102 - running the README's code is the point
+    # Running the README's code is the point.
+    exec(code_object, {"__name__": "__main__"})  # noqa: S102
