@@ -330,6 +330,7 @@ The stubs' rejected commands are their push orders sent while dead, which the ru
 `run` exits with 0 when the match is played, and with 1 and a one-line message on stderr for a config that cannot be played, a failed preflight, an out path that is a file or a directory that is not empty, or a match aborted because its model calls were refused or kept failing (see below) or because the directory could not be written, as on a full disk.
 Whatever aborts a match, a failed write included, the abort writes what it can of `result.json` and the replay's tail; if any of that fails too, the message says so rather than that the directory holds the match so far.
 Ctrl-C, `kill` (SIGTERM), or a closed terminal (SIGHUP) aborts the match and exits with 128 plus the signal's number, 130, 143, or 129; the directory then holds the match so far, `result.json` says `aborted`, and the replay verifies up to where it stopped.
+The calls of the round it stopped in that had come back count and are transcribed as those of a round its calls abort (see below); a call cut off in flight brought back nothing to count, though its provider may bill what it had begun.
 A signal that comes once the match has ended leaves it ended, and the message says so.
 Output that nothing reads any more, as under `| head -1`, stops being printed, and the match plays on and is recorded to its end.
 

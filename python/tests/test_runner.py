@@ -126,7 +126,8 @@ def completion(text: str | None = "{}", **fields: Any) -> Completion:
 class Scripted:
     """A model that answers with `replies` in turn (the last repeats), each after the
     delay of its call in `delays` (the last repeats); call `fail_on` raises. It keeps
-    every user message it is sent, and whether a call of it was cancelled."""
+    every user message it is sent, how many calls it answered, and whether a call of it
+    was cancelled."""
 
     def __init__(
         self,
@@ -138,6 +139,7 @@ class Scripted:
         self.delays = delays
         self.fail_on = fail_on
         self.users: list[str] = []
+        self.answered = 0
         self.cancelled = False
         self.closed = False
 
@@ -152,6 +154,7 @@ class Scripted:
             self.cancelled = True
             raise
         reply = self.replies[min(n, len(self.replies)) - 1]
+        self.answered += 1
         return reply if isinstance(reply, Completion) else completion(reply)
 
     async def drop_connections(self) -> None:
@@ -674,6 +677,91 @@ def test_an_aborted_round_counts_and_transcribes_what_its_calls_spent() -> None:
     assert not [e for e in rec.entries if e["tick"] == 80 and e["source"] == "agent"]
 
 
+def test_an_aborted_round_counts_every_seat_though_transcribing_it_fails() -> None:
+    """The disk fills as the round seat 0's provider refused is transcribed: the match
+    still aborts for the refusal, noting the disk, and the round's calls count in every
+    seat though the transcription stopped at seat 1's."""
+    models = scripted(
+        s0=Scripted(spent(), failed(401, "no")),
+        **{f"s{n}": Scripted(spent()) for n in range(1, 10)},
+    )
+    rec = Raising("call", OSError("disk full"), at=80)
+    with pytest.raises(EndpointError) as raised:
+        asyncio.run(run_match(stubs(max_game_secs=8), recorder=rec, adapters=models))
+    assert str(raised.value) == "model calls refused: seat 0 (stub): HTTP 401: no"
+    assert raised.value.__notes__ == ["transcribing the round failed too: OSError: disk full"]
+    assert rec.aborted is not None and rec.aborted[0] == f"EndpointError: {raised.value}"
+    seats = rec.aborted[1]["seats"]
+    assert [s["prompt_tokens"] for s in seats] == [100] + [200] * 9
+    assert [s["adapter_errors"] for s in seats] == [1] + [0] * 9
+    assert [n for n, record in rec.calls if record.tick == 80] == [1]
+
+
+def test_a_round_whose_transcription_fails_counts_every_seat() -> None:
+    """The disk fills as the second round is transcribed: the match aborts for it, and
+    the round's calls count in every seat though the transcription stopped at seat 0's,
+    whose decision alone was issued."""
+    models = {n: Scripted(spent()) for n in range(10)}
+    rec = Raising("call", OSError("disk full"), at=80)
+    with pytest.raises(OSError, match="disk full"):
+        asyncio.run(run_match(stubs(max_game_secs=8), recorder=rec, adapters=models))
+    assert rec.aborted is not None
+    seats = rec.aborted[1]["seats"]
+    assert [s["prompt_tokens"] for s in seats] == [200] * 10
+    assert [s["decisions"] for s in seats] == [2] + [1] * 9
+
+
+def test_a_cancelled_round_counts_and_transcribes_the_calls_it_got() -> None:
+    """Ctrl-C or SIGTERM cancels the match while seat 9's second call is out: the
+    others' replies of the round spent tokens, so each counts in its seat and is
+    transcribed, issuing nothing; seat 9's call, cut off, brought nothing to count."""
+    models = scripted(
+        **{f"s{n}": Scripted(spent()) for n in range(9)},
+        s9=Scripted(spent(), delays=(0.0, 3600.0)),
+    )
+    rec = Recording()
+
+    async def go() -> None:
+        task = asyncio.create_task(run_match(stubs(), recorder=rec, adapters=models))
+        while len(models[9].users) < 2 or any(models[n].answered < 2 for n in range(9)):
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert rec.aborted is not None and rec.aborted[0] == "CancelledError"
+    seats = rec.aborted[1]["seats"]
+    assert [s["prompt_tokens"] for s in seats] == [200] * 9 + [100]
+    assert [s["decisions"] for s in seats] == [1] * 10
+    last = [(n, record) for n, record in rec.calls if record.tick == 80]
+    assert [n for n, _ in last] == list(range(9))
+    assert all(record.issued == [] for _, record in last)
+    assert models[9].cancelled
+
+
+def test_a_round_cancelled_while_it_waits_on_a_failing_call_counts_its_attempts() -> None:
+    """Cancelled as the round waits to make seat 0's failed call again: the attempt its
+    provider failed counts in `adapter_errors`, and the other seats' replies count and
+    are transcribed."""
+    models = scripted(
+        s0=Scripted(spent(), failed(503)),
+        **{f"s{n}": Scripted(spent()) for n in range(1, 10)},
+    )
+    rec = Recording()
+    clock = Interrupting()
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            run_match(stubs(max_game_secs=8), recorder=rec, adapters=models, clocks=clock.clocks)
+        )
+    assert rec.aborted is not None and rec.aborted[0] == "CancelledError"
+    assert clock.waits == [1.0]
+    seats = rec.aborted[1]["seats"]
+    assert [s["adapter_errors"] for s in seats] == [1] + [0] * 9
+    assert [s["prompt_tokens"] for s in seats] == [100] + [200] * 9
+    assert [n for n, record in rec.calls if record.tick == 80] == list(range(1, 10))
+
+
 def test_an_outage_shared_by_several_seats_names_them_together() -> None:
     clock = Clock()
     models = scripted(**{f"s{n}": Scripted(failed(None)) for n in range(5)})
@@ -1002,6 +1090,16 @@ class Clock:
     @property
     def clocks(self) -> Clocks:
         return Clocks(wall=self.wall, steady=self.steady, sleep=self.wait)
+
+
+class Interrupting(Clock):
+    """A `Clock` whose first wait is cut short, as Ctrl-C or SIGTERM cancels the match."""
+
+    async def wait(self, secs: float) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        await super().wait(secs)
 
 
 class Sleepy(Scripted):

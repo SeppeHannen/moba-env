@@ -29,7 +29,7 @@ from moba_env.llm.config import MatchConfig, SeatConfig, decision_ticks
 from moba_env.llm.errors import ConfigError, EndpointError
 from moba_env.llm.players import (
     OUTAGE_BUDGET_S,
-    Answer,
+    Attempts,
     Calls,
     Clocks,
     RoundFailed,
@@ -87,9 +87,10 @@ class Recorder(Protocol):
     """Where a match goes as it is played.
 
     Once the engine exists the runner calls `start`, then `snapshot` for tick 0. Each
-    round it calls `call` for every model call, in seat order; in a round whose calls
-    abort the match, for each that got a reply or timed out. Play then stops at each
-    multiple of 10 ticks up to the next round, and at the round: after each stop come
+    round it calls `call` for every model call, in seat order; in a round that ends
+    otherwise, as when its calls abort the match, one raises, or the match is cancelled,
+    for each that got a reply or timed out before then. Play then stops at each multiple
+    of 10 ticks up to the next round, and at the round: after each stop come
     `commands` with the command log drained and `events` with the new events (each only
     when there are some), then `snapshot` at a multiple of 10 ticks or the game's end.
     Last comes `finish` with the result, or, when anything raises after `start`
@@ -176,7 +177,9 @@ async def run_match(
     a 4xx but 408 and 429), or calls still failing once the budget is spent, abort the
     match with
     `EndpointError`, which names the seats, the endpoint, and the error. The seat's
-    tokens and cost count every attempt, as each was spent; the rest counts the last.
+    tokens and cost count every attempt, as each was spent, but one cut off in flight,
+    as by a cancellation, which brought back nothing to count; the rest counts the
+    last.
 
     Each decision is issued in seat order: its standing order (none keeps the current
     one), its actions in order, then, with `auto_level`, the skill points left are spent
@@ -246,16 +249,14 @@ class _Counts:
     # Of the replies: a timeout's latency is its deadline.
     latencies: list[float] = field(default_factory=list)
 
-    def add(self, answer: Answer) -> None:
-        """Counts a decision by the attempt that counts, and what all its attempts
-        spent."""
-        completion = answer.completion
+    def decided(self, completion: Completion) -> None:
+        """Counts a decision by `completion`, the attempt that counts of its call; what
+        the call's attempts spent counts apart (`spend`)."""
         self.decisions += 1
         if not completion.timed_out:
             self.latencies.append(completion.latency_s)
             if (reason := completion.finish_reason) is not None:
                 self.finish_reasons[reason] = self.finish_reasons.get(reason, 0) + 1
-        self.spend([*answer.slept, completion], answer.failed)
 
     def spend(self, attempts: list[Completion], failed: list[Completion]) -> None:
         """Counts the tokens of `attempts` and of `failed`, the attempts its provider
@@ -433,17 +434,25 @@ class _Match:
                 f" trying again for up to {OUTAGE_BUDGET_S / 60:g} min"
             )
 
+        attempts = Attempts(len(turns))
         try:
             answers = await self.calls.round(
                 [
                     (self.players[seat.seat], _messages(seat.system, user))
                     for seat, user, _ in turns
                 ],
+                attempts,
                 waiting,
             )
         except RoundFailed as failed:
-            self._spent(tick, secs, [(seat, user) for seat, user, _ in turns], failed)
-            raise EndpointError(self._failure(failed, seats)) from None
+            error = EndpointError(self._failure(failed, seats))
+            self._spent(tick, secs, turns, attempts, error)
+            raise error from None
+        except BaseException as e:
+            # Cancelled, as by Ctrl-C, or a call raised: what the calls got was spent all
+            # the same.
+            self._spent(tick, secs, turns, attempts, e)
+            raise
         if again := [
             seat.seat for seat, answer in zip(seats, answers, strict=True) if answer.failed
         ]:
@@ -451,9 +460,13 @@ class _Match:
             self.recorder.notice(
                 f"{clock(secs)} {self._endpoints(again)} answered again after {waited:.0f} s"
             )
+        # What every call spent counts first, so that a failure transcribing the round
+        # loses none of it.
+        for seat, answer in zip(seats, answers, strict=True):
+            seat.counts.spend([*answer.slept, answer.completion], answer.failed)
         for (seat, user, read), answer in zip(turns, answers, strict=True):
-            seat.counts.add(answer)
             completion = answer.completion
+            seat.counts.decided(completion)
             if not completion.timed_out:
                 # A reply, even an invalid one, answered what the message showed; a
                 # timeout brought none, so the seat is shown it again next round.
@@ -477,26 +490,39 @@ class _Match:
             self.recorder.call(seat.seat, record)
 
     def _spent(
-        self, tick: int, secs: float, turns: list[tuple[_Seat, str]], stopped: RoundFailed
+        self,
+        tick: int,
+        secs: float,
+        turns: list[tuple[_Seat, str, int]],
+        attempts: Attempts,
+        stopped: BaseException,
     ) -> None:
         """Counts what the calls of `turns`, a round's seats and user messages in order,
-        spent before `stopped` ended the round, and transcribes each that got a reply or
-        timed out, its decision issued in no command, as the match ends here."""
-        for (seat, user), answer, slept, failed in zip(
-            turns, stopped.answers, stopped.slept, stopped.failed, strict=True
-        ):
-            if answer is None:
-                seat.counts.spend(slept, failed)
-                continue
-            completion = answer.completion
-            seat.counts.spend([*slept, completion], failed)
-            decision = None
-            if not completion.timed_out:
-                decision = parse_decision(completion.text, seat.seat, self.catalog)
-            record = CallRecord(
-                tick, secs, seat.system, user, completion, decision, [], slept, failed
+        made in `attempts` before `stopped` ended the round, every seat's first, then
+        transcribes each call that got a reply or timed out, its decision issued in no
+        command, as the match ends here. A failure transcribing ends it, noted on
+        `stopped`, which stays the reason the match ends."""
+        for i, (seat, _, _) in enumerate(turns):
+            counted = attempts.counted.get(i)
+            dropped = attempts.slept[i] if counted is None else [*attempts.slept[i], counted]
+            seat.counts.spend(dropped, attempts.failed[i])
+        try:
+            for i, (seat, user, _) in enumerate(turns):
+                completion = attempts.counted.get(i)
+                if completion is None:
+                    continue
+                decision = None
+                if not completion.timed_out:
+                    decision = parse_decision(completion.text, seat.seat, self.catalog)
+                slept, failed = attempts.slept[i], attempts.failed[i]
+                record = CallRecord(
+                    tick, secs, seat.system, user, completion, decision, [], slept, failed
+                )
+                self.recorder.call(seat.seat, record)
+        except Exception as failure:  # noqa: BLE001 - the round's own end is the one to raise
+            stopped.add_note(
+                f"transcribing the round failed too: {type(failure).__name__}: {failure}"
             )
-            self.recorder.call(seat.seat, record)
 
     def _failure(self, failed: RoundFailed, seats: list[_Seat]) -> str:
         """Why `failed`, a round's calls of `seats` in order, aborts the match."""

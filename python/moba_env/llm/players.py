@@ -9,7 +9,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from moba_env.llm.adapter import (
     Adapter,
@@ -27,6 +27,7 @@ __all__ = [
     "OUTAGE_BUDGET_S",
     "SLEEP_GAP_S",
     "Answer",
+    "Attempts",
     "Calls",
     "Clocks",
     "RoundFailed",
@@ -236,31 +237,30 @@ class Answer:
     failed: list[Completion]
 
 
+class Attempts:
+    """The attempts of a round's `n` calls, each kept by its call's index as it ends, so
+    that what the round spent is here however the round ends: in `counted`, the attempt
+    that counts of each call that got a reply or timed out, and in `slept` and `failed`,
+    the attempts dropped of each call (see `Answer`), a call's last attempt among its
+    `failed` when its provider failed that too. A call cut off in flight, as by a
+    cancellation, ended in no attempt, so nothing of it is here."""
+
+    def __init__(self, n: int) -> None:
+        self.counted: dict[int, Completion] = {}
+        self.slept: list[list[Completion]] = [[] for _ in range(n)]
+        self.failed: list[list[Completion]] = [[] for _ in range(n)]
+
+
 class RoundFailed(Exception):
     """Calls of a round that no decision can come of: `failures`, each a call's index
     and its last attempt, refused (`refused`) when `outage` is false, else still failing
-    for their provider once the round had spent `OUTAGE_BUDGET_S` on them.
+    for their provider once the round had spent `OUTAGE_BUDGET_S` on them. What the
+    round's calls spent is in its `Attempts`."""
 
-    Every attempt the round made spent tokens, so all are here, by call: in `answers`,
-    the `Answer` of each call that got a reply or timed out, else `None`, and in
-    `slept` and `failed`, the attempts dropped of each call (those of an `Answer`), a
-    call's last attempt among its `failed` when its provider failed that too."""
-
-    def __init__(
-        self,
-        failures: list[tuple[int, Completion]],
-        *,
-        outage: bool,
-        answers: list[Answer | None],
-        slept: list[list[Completion]],
-        failed: list[list[Completion]],
-    ) -> None:
+    def __init__(self, failures: list[tuple[int, Completion]], *, outage: bool) -> None:
         super().__init__(failures, outage)
         self.failures = failures
         self.outage = outage
-        self.answers = answers
-        self.slept = slept
-        self.failed = failed
 
 
 class Calls:
@@ -295,16 +295,16 @@ class Calls:
     async def round(
         self,
         calls: list[tuple[Adapter, Messages]],
+        attempts: Attempts,
         waiting: Callable[[list[tuple[int, Completion]]], None] | None = None,
     ) -> list[Answer]:
-        """Makes `calls`, each an adapter and its messages: what each got. The first time
-        the round makes failed calls again, `waiting` is told which, each as its index
-        and its attempt that failed."""
+        """Makes `calls`, each an adapter and its messages: what each got. Each attempt
+        is kept in `attempts`, `Attempts(len(calls))` at first, as it ends, so that what
+        the round spent is there however it ends. The first time the round makes failed
+        calls again, `waiting` is told which, each as its index and its attempt that
+        failed."""
         started = self.clocks.steady()
         waited = False
-        last: dict[int, Completion] = {}
-        slept: list[list[Completion]] = [[] for _ in calls]
-        failed: list[list[Completion]] = [[] for _ in calls]
         pending = list(range(len(calls)))
         # The adapters with a call the machine slept during.
         stale: set[int] = set()
@@ -315,35 +315,14 @@ class Calls:
                 ended = self._ended.get(key)
                 if key in stale or (ended is not None and _asleep(ended, now)):
                     await adapter.drop_connections()
-            timed = await call_all([self._timed(*calls[i]) for i in pending])
-            stale, again, failing = set(), [], []
-            for i, (completion, start, end) in zip(pending, timed, strict=True):
-                key = id(calls[i][0])
-                if key not in self._ended or self._ended[key][1] < end[1]:
-                    self._ended[key] = end
-                if _asleep(start, end) and len(slept[i]) < MAX_SLEEP_REDOS:
-                    slept[i].append(completion)
-                    again.append(i)
-                    stale.add(key)
-                elif completion.error is not None and not completion.timed_out:
-                    failing.append((i, completion))
-                else:
-                    last[i] = completion
-            for i, completion in failing:
-                failed[i].append(completion)
+            kept = await call_all([self._attempt(i, *calls[i], attempts) for i in pending])
+            outcomes = list(zip(pending, kept, strict=True))
+            again = [i for i, kind in outcomes if kind == "slept"]
+            stale = {id(calls[i][0]) for i in again}
+            failing = [(i, attempts.failed[i][-1]) for i, kind in outcomes if kind == "failed"]
             refusals = [(i, c) for i, c in failing if refused(c)]
             if refusals or (failing and self.clocks.steady() - started >= OUTAGE_BUDGET_S):
-                answers = [
-                    Answer(last[i], slept[i], failed[i]) if i in last else None
-                    for i in range(len(calls))
-                ]
-                raise RoundFailed(
-                    refusals or failing,
-                    outage=not refusals,
-                    answers=answers,
-                    slept=slept,
-                    failed=failed,
-                )
+                raise RoundFailed(refusals or failing, outage=not refusals)
             if failing:
                 if waiting is not None and not waited:
                     waiting(failing)
@@ -352,17 +331,33 @@ class Calls:
                 await self.clocks.sleep(wait)
                 wait = min(2 * wait, MAX_OUTAGE_WAIT_S)
             pending = sorted(again)
-        return [Answer(last[i], slept[i], failed[i]) for i in range(len(calls))]
+        return [
+            Answer(attempts.counted[i], attempts.slept[i], attempts.failed[i])
+            for i in range(len(calls))
+        ]
 
     def _now(self) -> tuple[float, float]:
         return self.clocks.wall(), self.clocks.steady()
 
-    async def _timed(
-        self, adapter: Adapter, messages: Messages
-    ) -> tuple[Completion, tuple[float, float], tuple[float, float]]:
+    async def _attempt(
+        self, i: int, adapter: Adapter, messages: Messages, attempts: Attempts
+    ) -> Literal["slept", "failed", "counted"]:
+        """Makes an attempt of call `i` and keeps it in `attempts` as it ends: what it was
+        kept as."""
         start = self._now()
         completion = await adapter.complete(messages)
-        return completion, start, self._now()
+        end = self._now()
+        key = id(adapter)
+        if key not in self._ended or self._ended[key][1] < end[1]:
+            self._ended[key] = end
+        if _asleep(start, end) and len(attempts.slept[i]) < MAX_SLEEP_REDOS:
+            attempts.slept[i].append(completion)
+            return "slept"
+        if completion.error is not None and not completion.timed_out:
+            attempts.failed[i].append(completion)
+            return "failed"
+        attempts.counted[i] = completion
+        return "counted"
 
 
 def _asleep(start: tuple[float, float], end: tuple[float, float]) -> bool:

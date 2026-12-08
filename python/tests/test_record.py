@@ -364,7 +364,8 @@ def test_refuses_non_empty_out_dir(tmp_path: Path) -> None:
 
 def test_aborted_match_leaves_valid_files(tmp_path: Path) -> None:
     """A stub that raises on its third call aborts the match at its third round: every
-    file parses line by line, and `result.json` and the replay say it was aborted."""
+    file parses line by line, and `result.json` and the replay say it was aborted. The
+    round's other calls, in before it raised, are transcribed, issuing nothing."""
     with pytest.raises(RuntimeError, match="boom"):
         record(stubs(60), tmp_path, adapters={2: Model(fail_on=3)})
     result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
@@ -377,8 +378,9 @@ def test_aborted_match_leaves_valid_files(tmp_path: Path) -> None:
     assert tomllib.loads((tmp_path / "config.toml").read_text(encoding="utf-8")) == tomllib.loads(
         stubs(60)
     )
-    for n in range(10):
-        assert len(lines(tmp_path / "transcripts" / f"seat-{n}.jsonl")) == 2
+    transcripts = [lines(tmp_path / "transcripts" / f"seat-{n}.jsonl") for n in range(10)]
+    assert [len(calls) for calls in transcripts] == [3, 3, 2] + [3] * 7
+    assert all(calls[-1]["issued"] == [] for n, calls in enumerate(transcripts) if n != 2)
     replay = lines(tmp_path / "replay.jsonl")
     aborted = replay[-1]
     assert (aborted["type"], aborted["reason"], aborted["tick"]) == (
@@ -399,7 +401,7 @@ def test_aborted_match_leaves_valid_files(tmp_path: Path) -> None:
         "transcripts",
     ]
     assert verify_replay(tmp_path / "replay.jsonl") == VerifyReport(
-        ok=True, ticks=160, snapshots_checked=17, transcript_lines=20, mismatches=[]
+        ok=True, ticks=160, snapshots_checked=17, transcript_lines=29, mismatches=[]
     )
 
 
