@@ -331,6 +331,7 @@ The stubs' rejected commands are their push orders sent while dead, which the ru
 After a write fails, the abort still writes what it can of `result.json` and the replay's tail, and the message says if any of that failed too.
 Ctrl-C, `kill` (SIGTERM), or a closed terminal (SIGHUP) aborts the match and exits with 128 plus the signal's number, 130, 143, or 129; the directory then holds the match so far, `result.json` says `aborted`, and the replay verifies up to where it stopped.
 A signal that comes once the match has ended leaves it ended, and the message says so.
+Output that nothing reads any more, as under `| head -1`, stops being printed, and the match plays on and is recorded to its end.
 
 A match between models is large and slow.
 Each call sends about 22 KB: the seat's system prompt, about 17 KB, and a user message of 2.5 to 5.5 KB, more when the model writes long notes or its teammates chat.

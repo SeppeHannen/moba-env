@@ -539,6 +539,31 @@ def test_cli_signal_aborts_the_match_and_leaves_a_valid_out_dir(
     assert report.ticks > 0
 
 
+@pytest.mark.parametrize("name", ["bots.toml", "stub.toml"])
+def test_cli_plays_on_when_nothing_reads_its_output(tmp_path: Path, name: str) -> None:
+    """As in `moba-env run ... | head -1`: once its output pipe is closed, the match plays
+    on to its end, recorded but not printed, and the run exits with 0, saying nothing."""
+    assert MOBA_ENV is not None
+    out = tmp_path / "out"
+    with subprocess.Popen(
+        [MOBA_ENV, "run", str(short(name, tmp_path, 180)), "--out", str(out)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as run:
+        assert run.stdout is not None and run.stderr is not None
+        first = run.stdout.readline()
+        run.stdout.close()
+        stderr = run.stderr.read()
+        run.wait(timeout=300)
+    assert first.startswith("Blue ")
+    assert (run.returncode, stderr) == (0, "")
+    result = json.loads((out / "result.json").read_text())
+    assert (result["end_reason"], result["duration_secs"]) == ("time_cap", 180.0)
+    report = verify_replay(out / "replay.jsonl")
+    assert report.ok, report.mismatches
+
+
 def test_cli_leaves_an_ignored_sighup_ignored(tmp_path: Path) -> None:
     """Under `nohup`, which ignores SIGHUP, a closed terminal does not stop the match."""
     assert MOBA_ENV is not None

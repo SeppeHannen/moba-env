@@ -23,11 +23,13 @@ SIGTERM, or SIGHUP aborts a match, which leaves DIR holding it so far (`result.j
 says `aborted`, and the replay verifies), and exits with 128 plus the signal's number:
 130, 143, or 129. One that comes once the match has ended leaves it ended, and says
 so. A signal the process was started ignoring, as `nohup` ignores SIGHUP, stays
-ignored.
+ignored. Output nothing reads any more, as under `| head`, stops being printed, and
+the match plays on.
 """
 
 import argparse
 import asyncio
+import os
 import signal
 import sys
 from collections.abc import Callable, Sequence
@@ -94,11 +96,11 @@ def main(argv: Sequence[str] | None = None, *, clocks: Clocks | None = None) -> 
             return _run(args.config, args.out, clocks, preflight=not args.no_preflight)
         return _verify(args.replay)
     except _Failure as e:
-        print(f"error: {e}", file=sys.stderr)
+        _say(f"error: {e}", err=True)
         return FAILED
     except KeyboardInterrupt:
         # Before a match starts, or while a replay is verified.
-        print("interrupted", file=sys.stderr)
+        _say("interrupted", err=True)
         return INTERRUPTED
 
 
@@ -151,7 +153,7 @@ def _run(config_path: Path, out: Path, clocks: Clocks, *, preflight: bool) -> in
     if preflight and llm_seats:
         # Said first, as the preflight waits on each endpoint, up to its timeout_s.
         checked = len(endpoints(llm_seats))
-        print(f"preflight: checking {checked} endpoint{'' if checked == 1 else 's'}", flush=True)
+        _say(f"preflight: checking {checked} endpoint{'' if checked == 1 else 's'}")
     progress = _Progress(recorder, clocks)
     # A signal the process ignores, as `nohup` ignores SIGHUP, stays ignored.
     stopper = _Stopper()
@@ -170,7 +172,8 @@ def _run(config_path: Path, out: Path, clocks: Clocks, *, preflight: bool) -> in
             f" {out} holds the match so far"
         ) from None
     except OSError as e:
-        # Only the recorder writes files: the disk is full, or `out` went away.
+        # The recorder's, as printing never raises (`_say`): the disk is full, or `out`
+        # went away.
         where = f"cannot write {e.filename}" if e.filename else f"cannot write to {out}"
         message = "; ".join([f"{where}: {e.strerror or e}", *getattr(e, "__notes__", [])])
         if progress.snap is not None:
@@ -189,7 +192,7 @@ def _run(config_path: Path, out: Path, clocks: Clocks, *, preflight: bool) -> in
         # It came as `asyncio.run` ended, once the match's task was done.
         return _stopped(stopper.received, progress, out)
     _summary(result, progress)
-    print(f"\nwrote {out}")
+    _say(f"\nwrote {out}")
     return 0
 
 
@@ -208,17 +211,17 @@ def _stopped(signum: signal.Signals, progress: "_Progress", out: Path) -> int:
     or had not started; returns the exit code for it."""
     interrupted = "interrupted" if signum == signal.SIGINT else f"interrupted by {signum.name}"
     if progress.result is not None:
-        print(
+        _say(
             f"{interrupted} after the match ended: {_outcome(progress.result)}; {out} holds it",
-            file=sys.stderr,
+            err=True,
         )
     elif progress.snap is None:
-        print(f"{interrupted} before the match started", file=sys.stderr)
+        _say(f"{interrupted} before the match started", err=True)
     else:
-        print(
+        _say(
             f"{interrupted}: the match was aborted at {_clock(progress.snap['game_secs'])};"
             f" {out} holds the match so far",
-            file=sys.stderr,
+            err=True,
         )
     return 128 + signum
 
@@ -239,9 +242,9 @@ def _verify(replay: Path) -> int:
             if lines is None
             else f"{_count(lines, 'transcript line')} checked"
         )
-        print(f"{replay}: ok, {reproduced}, {checked}")
+        _say(f"{replay}: ok, {reproduced}, {checked}")
         return 0
-    print(f"{replay}: does not verify, {reproduced}: {report.mismatches[0]}", file=sys.stderr)
+    _say(f"{replay}: does not verify, {reproduced}: {report.mismatches[0]}", err=True)
     return FAILED
 
 
@@ -277,11 +280,10 @@ class _Progress:
         for n, team in enumerate(TEAMS):
             labels = dict.fromkeys(seat.label for seat in config.seats[5 * n : 5 * n + 5])
             sides.append(f"{team.title()} {' + '.join(labels)}")
-        print(
+        _say(
             f"{' vs '.join(sides)}, seed {config.seed}, time cap {_clock(config.max_game_secs)}\n",
-            flush=True,
         )
-        print("       kills       structures", flush=True)
+        _say("       kills       structures")
         self._row(["time", "blue", "red", "blue", "red"], PROGRESS_COUNTS)
 
     def commands(self, entries: list[dict[str, Any]]) -> None:
@@ -348,7 +350,21 @@ class _Progress:
         if self.models:
             cells = cells + counts
         widths = [5, 4, 4, 4, 4, *map(len, PROGRESS_COUNTS)][: len(cells)]
-        print("  ".join(f"{cell:>{w}}" for cell, w in zip(cells, widths, strict=True)), flush=True)
+        _say("  ".join(f"{cell:>{w}}" for cell, w in zip(cells, widths, strict=True)))
+
+
+def _say(*values: object, err: bool = False) -> None:
+    """Prints `values` as `print` does, to stderr when `err`, and flushes them. A stream
+    that cannot be written, as a pipe nothing reads any more or a closed terminal, is
+    pointed at the null device for the rest of the run: the match goes on and is
+    recorded as before, only no longer printed."""
+    stream = sys.stderr if err else sys.stdout
+    try:
+        print(*values, file=stream, flush=True)
+    except OSError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, stream.fileno())
+        os.close(devnull)
 
 
 def _stop_if_cancelled() -> None:
@@ -368,7 +384,7 @@ def _summary(result: dict[str, Any], progress: _Progress) -> None:
     wall = progress.clocks.wall() - progress.started[0]
     awake = progress.clocks.steady() - progress.started[1]
     played = _wall(wall) if wall - awake <= SLEEP_GAP_S else f"{_wall(wall)}, {_wall(awake)} awake"
-    print(
+    _say(
         f"\nseed {result['seed']}: {_outcome(result)},"
         f" balance version {result['balance_version']}, played in {played}\n"
     )
@@ -396,7 +412,7 @@ def _summary(result: dict[str, Any], progress: _Progress) -> None:
     models = [s for s in seats if s["kind"] != "bot"]
     if not models:
         return
-    print()
+    _say()
     _table(
         ["seat", *PROGRESS_COUNTS, "rejected", "chat"]
         + ["tokens in", "tokens out", "cost", "latency", "p95"],
@@ -435,7 +451,7 @@ def _table(headers: list[str], rows: list[list[str]], *, right: int) -> None:
     `right` on aligned right and those before it left."""
     widths = [max(len(cell) for cell in column) for column in zip(headers, *rows, strict=True)]
     for cells in [headers, *rows]:
-        print(
+        _say(
             "  ".join(
                 f"{cell:>{w}}" if i >= right else f"{cell:<{w}}"
                 for i, (cell, w) in enumerate(zip(cells, widths, strict=True))
