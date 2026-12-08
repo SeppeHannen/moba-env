@@ -30,7 +30,8 @@ api_key_env = "QWEN_API_KEY"            # FILL IN: the variable holding the key
 # max_tokens = 8000         # cap on each reply; a reasoning model needs room to think
 # temperature = 0.7         # left out, the provider's default
 timeout_s = 120.0           # wall-clock seconds per decision, retries included
-retries = 4                 # retries after HTTP 429, a 5xx, or a connection error
+# Retries after HTTP 429, a 402 with a Retry-After header, a 5xx, or a connection error.
+retries = 4
 # input_price_per_mtok = 0.0    # USD per million prompt tokens, for the cost estimate
 # output_price_per_mtok = 0.0   # USD per million completion tokens (both or neither)
 # cached_input_price_per_mtok = 0.0  # USD per million cached prompt tokens; else the input price

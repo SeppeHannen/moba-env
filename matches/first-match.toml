@@ -40,7 +40,8 @@ max_tokens = 16000
 # How fast a reply comes varies with the provider's load; the cap does not.
 # A round waits for its slowest call, so one such call holds up the match for up to 10 minutes.
 timeout_s = 600.0           # wall-clock seconds per decision, retries included
-retries = 4                 # retries after HTTP 429, a 5xx, or a connection error
+# Retries after HTTP 429, a 402 with a Retry-After header, a 5xx, or a connection error.
+retries = 4
 # OpenRouter's list prices on 2026-12-08, in USD per million tokens.
 input_price_per_mtok = 1.425
 output_price_per_mtok = 4.275
