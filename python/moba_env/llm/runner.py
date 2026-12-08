@@ -170,8 +170,9 @@ async def run_match(
     A call during which the machine slept, by `clocks` (`time.time`, `time.monotonic`,
     and `asyncio.sleep` when `None`), is made again, on new connections, and so is a
     call its provider failed, after a wait, for up to `OUTAGE_BUDGET_S` of the round
-    (`Calls`); the game waits meanwhile. A call refused for its request (an HTTP 4xx but
-    408 and 429), or calls still failing once the budget is spent, abort the match with
+    (`Calls`); the game waits meanwhile. A call refused for its request (an HTTP 3xx, or
+    a 4xx but 408 and 429), or calls still failing once the budget is spent, abort the
+    match with
     `EndpointError`, which names the seats, the endpoint, and the error. The seat's
     tokens and cost count every attempt, as each was spent; the rest counts the last.
 

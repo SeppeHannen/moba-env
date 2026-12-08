@@ -531,7 +531,7 @@ def test_invalid_rate_counts_only_replies() -> None:
 def failed(status: int | None, body: str = "") -> Completion:
     """A call that failed, as the adapter reports one that ended on HTTP `status` (`None`
     for a connection error)."""
-    if status is not None and 400 <= status < 500 and status not in (408, 429):
+    if status is not None and 300 <= status < 500 and status not in (408, 429):
         return completion(None, error=f"HTTP {status}: {body}", status=status)
     last = "ConnectError: refused" if status is None else f"HTTP {status}"
     return completion(None, error=f"gave up after 5 attempts; last error: {last}", status=status)
@@ -586,6 +586,18 @@ def test_failures_making_the_call_again_can_mend_are_made_again(status: int | No
     models = scripted(s1=Scripted(failed(status), "{}"))
     result, _ = play(stubs(max_game_secs=4), adapters=models, clocks=clock.clocks)
     assert (result["end_reason"], result["seats"][1]["adapter_errors"]) == ("time_cap", 1)
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 308, 400, 401, 403, 404, 422])
+def test_a_call_refused_for_its_request_aborts_the_match_at_once(status: int) -> None:
+    """A redirect, which says the base URL is wrong, or a 4xx refusing the request: made
+    again it would only be refused again."""
+    clock = Clock()
+    models = scripted(s1=Scripted(failed(status, "no")))
+    with pytest.raises(EndpointError) as raised:
+        play(stubs(max_game_secs=4), adapters=models, clocks=clock.clocks)
+    assert str(raised.value) == f"model calls refused: seat 1 (stub): HTTP {status}: no"
+    assert clock.waits == [] and len(models[1].users) == 1
 
 
 def test_calls_failing_past_the_outage_budget_abort_the_match() -> None:

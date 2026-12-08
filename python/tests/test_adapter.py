@@ -160,6 +160,21 @@ def test_a_call_says_the_status_it_ended_on_and_whether_it_was_rate_limited(
     assert (c.status, c.rate_limited) == (status, rate_limited)
 
 
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_a_redirect_is_not_followed_and_says_where_it_points(status: int) -> None:
+    """A 3xx says the base URL is wrong, as http for https: it is neither followed nor
+    retried, and the error names where the endpoint points."""
+    calls: list[int] = []
+    location = "https://api.example/v1/chat/completions"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(status, headers={"Location": location}, text="moved")
+
+    c = run(adapter(handler, retries=3))
+    assert (c.status, c.error, len(calls)) == (status, f"HTTP {status} to {location}: moved", 1)
+
+
 def test_retries_429_then_succeeds() -> None:
     calls = []
 

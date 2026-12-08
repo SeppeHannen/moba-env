@@ -349,6 +349,7 @@ The round tries its failed calls again after 1 second, then 2, 4, and so on up t
 `run` prints a line as the round starts waiting, naming the seats, their endpoint, and the error, as in `4:12 waiting on seat 2 (m at URL): gave up after 5 attempts; last error: HTTP 503: ...; trying again for up to 15 min`, and another once they answer again.
 Each failed attempt counts in the seat's `adapter_errors`, its tokens, if any, count in the seat's too, and its transcript line lists it in `failed_attempts`.
 Any other HTTP 4xx, such as 400, 401, 402, 403, 404, or 422, refuses the request itself (a parameter the model does not take, a key it does not accept, credits run out), so making it again cannot help, and the match is aborted at once.
+So is an HTTP 3xx, a redirect, which is not followed: it says the `base_url` is wrong, as `http` for `https`, and the error names where it points.
 An aborted match's `result.json` has `end_reason` `"aborted"` and an `abort_reason` that names the seats, the endpoint (its model and base URL, never the key), the HTTP status, and what the endpoint said; the replay verifies up to where it stopped, and `run` exits with 1.
 The calls of the round it stopped in still count their tokens and the attempts their provider failed, and each that got a reply or timed out is in its transcript, issuing nothing.
 A call that times out is the model's, as a slow model plays slowly: it counts as a timeout and keeps the previous standing order.

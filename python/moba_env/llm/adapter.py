@@ -123,7 +123,8 @@ class OpenAICompatibleAdapter:
     `timeout_s` bounds the whole `complete` call, retries and backoff included. HTTP 429, 5xx,
     and connection errors are retried up to `retries` times, waiting 1, 2, 4, 8 ... seconds or
     the `Retry-After` header (at most 60 s); either wait is cut to the time left. A timeout is
-    not retried. The adapter owns one `httpx.AsyncClient`, made on first use; call `aclose`.
+    not retried, and a redirect is not followed. The adapter owns one `httpx.AsyncClient`, made
+    on first use; call `aclose`.
     """
 
     def __init__(
@@ -221,7 +222,7 @@ class OpenAICompatibleAdapter:
                 if status == 429 or status >= 500:
                     state.last_error = _http_error(response, self._api_key)
                     retry_after = _parse_retry_after(response.headers.get("Retry-After"))
-                elif status >= 400:
+                elif status >= 300:
                     return _failed(_http_error(response, self._api_key))
                 else:
                     try:
@@ -259,8 +260,11 @@ def _failed(error: str, *, timed_out: bool = False) -> Completion:
 
 
 def _http_error(response: httpx.Response, secret: str | None) -> str:
-    """The error of a response with an error status: the status and the body, if any."""
+    """The error of a response with an error status: the status, where a redirect
+    points, which is not followed, and the body, if any."""
     error = f"HTTP {response.status_code}"
+    if response.is_redirect:
+        error += f" to {_quote(response.headers['Location'], secret)}"
     return f"{error}: {_quote(response.text, secret)}" if response.text else error
 
 

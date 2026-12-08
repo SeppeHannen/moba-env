@@ -218,10 +218,11 @@ async def _close(adapters: list[Adapter]) -> list[Exception]:
 
 
 def refused(completion: Completion) -> bool:
-    """Whether the failed call `completion` was refused for its request itself (an HTTP
-    4xx but those in `RETRIED_4XX`), so that made again it would be refused again."""
+    """Whether the failed call `completion` was refused for its request itself, so that
+    made again it would be refused again: an HTTP 3xx, a redirect, which says the base
+    URL is wrong, or a 4xx but those in `RETRIED_4XX`."""
     status = completion.status
-    return status is not None and 400 <= status < 500 and status not in RETRIED_4XX
+    return status is not None and 300 <= status < 500 and status not in RETRIED_4XX
 
 
 @dataclass(frozen=True)
