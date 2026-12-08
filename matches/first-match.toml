@@ -31,14 +31,14 @@ model = "qwen/qwen4-max"
 api_key_env = "OPENROUTER_API_KEY"          # the variable keys.env sets
 # Both models reason before they answer, at high effort by default.
 # OpenRouter counts reasoning tokens inside max_tokens, so the cap holds reasoning and reply.
-# A reply is at most about 1,000 tokens: 2,000 characters of notes, 200 of chat, 8 actions.
+# The decision is short: at most 2,000 characters of notes, 200 of chat, and 8 actions.
 # So 16,000 leaves some 15,000 tokens to reason about the 6,000-token prompt.
 # Only a reply whose reasoning runs away is cut at the cap.
 max_tokens = 16000
 # At 30 tokens a second, a reply as long as max_tokens finishes with a minute to spare.
 # So the token cap, the same at every provider, ends a long reply before the clock does.
 # How fast a reply comes varies with the provider's load; the cap does not.
-# A round waits for its slowest call, so one such call holds the game for up to 10 minutes.
+# A round waits for its slowest call, so one such call holds up the match for up to 10 minutes.
 timeout_s = 600.0           # wall-clock seconds per decision, retries included
 retries = 4                 # retries after HTTP 429, a 5xx, or a connection error
 # OpenRouter's list prices on 2026-12-08, in USD per million tokens.
