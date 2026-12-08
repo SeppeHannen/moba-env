@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from moba_env import HARNESS_VERSION
 from moba_env._core import TICKS_PER_SEC, Engine
 from moba_env.catalog import Catalog
 from moba_env.llm.actions import MAX_CHAT_CHARS, MAX_NOTES_CHARS, Decision, parse_decision
@@ -189,8 +190,8 @@ async def run_match(
 
     The result: `winner`, `end_reason` (`"core_destroyed"`, `"time_cap"`, or
     `"aborted"`), `abort_reason` (why it was aborted, else `None`), `duration_secs`
-    (game time), `seed`, `rules_version`, `balance_version`, `map_version`, `config`
-    (the TOML text), `teams` (each team's final `team_stats`), and `seats`, each with
+    (game time), `seed`, `rules_version`, `balance_version`, `map_version`,
+    `harness_version` (`moba_env.HARNESS_VERSION`), `config` (the TOML text), `teams` (each team's final `team_stats`), and `seats`, each with
     its seat, team, role, champion, label, and kind, its `seat_stats`, and `decisions`,
     `invalid_decisions` (but for those cut at the output token cap, which are
     `cap_hits`, read or not), `invalid_decision_rate` (of the replies received not cut
@@ -617,6 +618,7 @@ class _Match:
             "rules_version": self.catalog.raw["rules_version"],
             "balance_version": self.catalog.raw["balance_version"],
             "map_version": self.catalog.raw["map_version"],
+            "harness_version": HARNESS_VERSION,
             "config": config.source_text,
             "teams": {"blue": blue, "red": red},
             "seats": seats,

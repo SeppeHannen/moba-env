@@ -39,20 +39,24 @@ and the round an aborted match stopped in may have a line or not, as the match c
 stop before or while writing them. Each line's reply `text` must read again
 (`parse_decision`) as its recorded `decision`, or a call that timed out have none, and
 the commands it `issued`, with their results, must be the replay's agent commands for
-its seat at its tick, in order. Every agent command in the replay must be in a
-transcript line, but those of the round an aborted match stopped in, as the match can
-stop between issuing a decision and writing its line, and only a seat a model plays
-may have a transcript. Without the directory the replay is checked alone, and the
+its seat at its tick, in order. A reply is read again only by the harness it was
+recorded by, the header's `harness_version` (`moba_env.HARNESS_VERSION`; a replay
+from before headers had one is read as 0), as another may read it otherwise: under
+another the report notes that it was not, and the rest is checked still. Every agent
+command in the replay must be in a transcript line, but those of the round an aborted
+match stopped in, as the match can stop between issuing a decision and writing its
+line, and only a seat a model plays may have a transcript. Without the directory the replay is checked alone, and the
 report says so. `result.json` is not checked.
 """
 
 import dataclasses
 import itertools
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from moba_env import HARNESS_VERSION
 from moba_env._core import RULES_VERSION, Engine
 from moba_env.catalog import Catalog
 from moba_env.llm.actions import parse_decision
@@ -76,14 +80,15 @@ class VerifyReport:
     """What `verify_replay` found: whether the replay verifies, how far it was
     reproduced (`ticks`, the tick of the last snapshot reproduced, and
     `snapshots_checked`, how many were), how many transcript lines were checked against
-    it (`None` without a `transcripts` directory beside it), and the difference found,
-    if any."""
+    it (`None` without a `transcripts` directory beside it), the difference found, if
+    any, and `notes`, what was not checked and why."""
 
     ok: bool
     ticks: int
     snapshots_checked: int
     transcript_lines: int | None
     mismatches: list[str]
+    notes: list[str] = field(default_factory=list)
 
 
 def verify_replay(path: Path) -> VerifyReport:
@@ -107,22 +112,31 @@ def verify_replay(path: Path) -> VerifyReport:
         )
     directory = path.parent / "transcripts"
     checked = None
+    notes = []
     if directory.is_dir():
         checked = 0
         if mismatch is None:
-            checked, mismatch = _check_transcripts(replay, directory)
+            reread = replay.harness_version == HARNESS_VERSION
+            if not reread:
+                notes.append(
+                    "transcripts recorded with harness version"
+                    f" {_json(replay.harness_version)}, this is {HARNESS_VERSION}: not re-parsed"
+                )
+            checked, mismatch = _check_transcripts(replay, directory, reread)
     return VerifyReport(
         ok=mismatch is None,
         ticks=replay.ticks,
         snapshots_checked=replay.snapshots,
         transcript_lines=checked,
         mismatches=[] if mismatch is None else [mismatch],
+        notes=notes,
     )
 
 
-def _check_transcripts(replay: "_Replay", directory: Path) -> tuple[int, str | None]:
-    """Checks the transcripts in `directory` against `replay`, which verified: how many
-    lines were checked, and the first difference, if any."""
+def _check_transcripts(replay: "_Replay", directory: Path, reread: bool) -> tuple[int, str | None]:
+    """Checks the transcripts in `directory` against `replay`, which verified, reading
+    each reply again when `reread`: how many lines were checked, and the first
+    difference, if any."""
     assert replay.engine is not None
     catalog = Catalog(replay.engine.catalog())
     unread = {key: list(entries) for key, entries in replay.agent.items()}
@@ -147,7 +161,7 @@ def _check_transcripts(replay: "_Replay", directory: Path) -> tuple[int, str | N
         with path.open("rb") as f:
             for n, raw in enumerate(f, 1):
                 due = rounds[n - 1] if n <= len(rounds) else None
-                mismatch = _check_call(raw, seat, due, catalog, unread)
+                mismatch = _check_call(raw, seat, due, catalog, unread, reread)
                 if mismatch is not None:
                     return checked, f"{name} line {n}: {mismatch}"
                 checked += 1
@@ -170,10 +184,12 @@ def _check_call(
     due: int | None,
     catalog: Catalog,
     unread: dict[tuple[int, int], list[Any]],
+    reread: bool,
 ) -> str | None:
     """Checks the transcript line `raw` of `seat`, which must be of the round at tick
     `due` (`None` past the last round), against the replay's agent commands not yet
-    read, `unread`, by seat and tick: `None` when it matches, else the difference."""
+    read, `unread`, by seat and tick, and, when `reread`, its reply against its
+    decision: `None` when it matches, else the difference."""
     try:
         line = json.loads(raw)
     except (ValueError, RecursionError):
@@ -189,7 +205,7 @@ def _check_call(
         if line["timed_out"]:
             if recorded is not None:
                 return f"its call timed out, yet it has a decision, {_json(recorded)}"
-        else:
+        elif reread:
             read = dataclasses.asdict(parse_decision(line["text"], seat, catalog))
             # As the transcript has it: JSON, and tuples lists.
             read = json.loads(json.dumps(read))
@@ -246,6 +262,8 @@ class _Replay:
         self.interval = 1
         self.auto_level = False
         self.level_orders: list[list[str]] = []
+        # The harness version the header records: 0 for one recorded before it did.
+        self.harness_version: Any = 0
         # The tick of the last snapshot reproduced, and how many were.
         self.last: int | None = None
         self.snapshots = 0
@@ -311,6 +329,7 @@ class _Replay:
         self.kinds = [seat["kind"] for seat in seats]
         self.interval = decision_ticks(config.decision_interval)
         self.auto_level = config.auto_level
+        self.harness_version = line.get("harness_version", 0)
         engine = Engine(line["seed"], max_game_secs=line["max_game_secs"])
         catalog = engine.catalog()
         for key in ("map_version", "balance_version"):

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from moba_env import HARNESS_VERSION
 from moba_env.__main__ import _wall, main
 from moba_env.llm.players import Clocks
 from moba_env.replay import verify_replay
@@ -502,6 +503,19 @@ def test_cli_verify_checks_the_transcripts_beside_the_replay(tmp_path: Path) -> 
         " transcripts/seat-2.jsonl line 4: its decision's standing_order is"
         ' {"type":"push","lane":"mid"}, and its text reads as {"type":"push","lane":"top"}'
     )
+
+    # Recorded before headers had a harness version, its replies are not read again.
+    lines = [json.loads(line) for line in replay.read_text().splitlines()]
+    del lines[0]["harness_version"]
+    replay.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    run = moba_env("verify", replay)
+    assert run.returncode == 0, run.stderr
+    ok = f"{replay}: ok, 1200 ticks (1:00) reproduced, 121 snapshots checked"
+    note = f"transcripts recorded with harness version 0, this is {HARNESS_VERSION}"
+    assert run.stdout.splitlines() == [
+        f"{ok}, 75 transcript lines checked",
+        f"{replay}: {note}: not re-parsed",
+    ]
 
 
 @pytest.mark.parametrize(

@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 import pytest
 
-from moba_env import Engine
+from moba_env import HARNESS_VERSION, Engine
 from moba_env.catalog import Catalog
 from moba_env.llm.actions import MAX_CHAT_CHARS, MAX_NOTES_CHARS
 from moba_env.llm.adapter import Completion, Messages, OpenAICompatibleAdapter
@@ -44,6 +44,7 @@ RESULT_KEYS = {
     "rules_version",
     "balance_version",
     "map_version",
+    "harness_version",
     "config",
     "teams",
     "seats",
@@ -247,6 +248,7 @@ def test_stub_match_runs_to_time_cap() -> None:
         catalog["balance_version"],
         catalog["map_version"],
     )
+    assert result["harness_version"] == HARNESS_VERSION
     blue, red = rec.game.team_stats()
     assert result["teams"] == {"blue": blue, "red": red}
     seats = result["seats"]

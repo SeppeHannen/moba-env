@@ -3,7 +3,8 @@
 - `config.toml`: the config as it was read.
 - `replay.jsonl`: one JSON object per line, each with a `type`. First the `header`
   (`format`, `seed`, `max_game_secs`, `rules_version`, `map_version`,
-  `balance_version`, `engine_version`, `config` as the TOML text, and `seats`, each
+  `balance_version`, `engine_version`, `harness_version` (`moba_env.HARNESS_VERSION`),
+  `config` as the TOML text, and `seats`, each
   seat's `kind` and `label`); then, in the order they come, `commands` (a `tick` and the command log
   `entries` issued on it, in issue order), `event` (`tick`, `event`), and `snapshot`
   (`Engine.snapshot()`, at tick 0, every 10 ticks, and at the game's end); and last
@@ -35,6 +36,7 @@ import json
 from pathlib import Path
 from typing import Any, TextIO
 
+from moba_env import HARNESS_VERSION
 from moba_env._core import Engine, __version__
 from moba_env.catalog import Catalog
 from moba_env.llm.adapter import Completion
@@ -77,6 +79,7 @@ class FileRecorder:
                 "map_version": catalog.raw["map_version"],
                 "balance_version": catalog.raw["balance_version"],
                 "engine_version": __version__,
+                "harness_version": HARNESS_VERSION,
                 "config": config.source_text,
                 "seats": [{"kind": seat.kind, "label": seat.label} for seat in config.seats],
             }

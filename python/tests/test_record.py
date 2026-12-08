@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from moba_env import Engine, __version__
+from moba_env import HARNESS_VERSION, Engine, __version__
 from moba_env.llm import runner
 from moba_env.llm.adapter import Completion, Messages
 from moba_env.llm.config import parse_config
@@ -159,6 +159,7 @@ def test_replay_has_header_snapshots_commands_events_and_end(tmp_path: Path) -> 
         "map_version": catalog["map_version"],
         "balance_version": catalog["balance_version"],
         "engine_version": __version__,
+        "harness_version": HARNESS_VERSION,
         "config": mixed(),
         "seats": [{"kind": "stub", "label": "stub"}] * 5 + [{"kind": "bot", "label": "bot"}] * 5,
     }
@@ -678,6 +679,66 @@ def test_a_transcript_must_have_one_line_a_round(
 def write(path: Path, replay: list[Any]) -> Path:
     path.write_text("".join(json.dumps(line) + "\n" for line in replay), encoding="utf-8")
     return path
+
+
+def under_harness(out: Path, version: int | None) -> None:
+    """Rewrites the replay header in `out` as recorded under harness `version`, or, with
+    `None`, as by a harness from before headers recorded it."""
+    replay = lines(out / "replay.jsonl")
+    if version is None:
+        del replay[0]["harness_version"]
+    else:
+        replay[0]["harness_version"] = version
+    write(out / "replay.jsonl", replay)
+
+
+@pytest.mark.parametrize(
+    ("version", "shown"),
+    [(None, 0), (HARNESS_VERSION + 1, HARNESS_VERSION + 1)],
+    ids=["before versions", "another version"],
+)
+def test_replies_recorded_under_another_harness_are_not_read_again(
+    tmp_path: Path, version: int | None, shown: int
+) -> None:
+    """A reply the harness it was recorded under read otherwise than this one reads it
+    does not fail verify, which says it did not read the replies again."""
+    record(mixed(), tmp_path)
+    seat_0 = tmp_path / "transcripts" / "seat-0.jsonl"
+    transcripts = {0: lines(seat_0)}
+    push_bot(transcripts)
+    write(seat_0, transcripts[0])
+    under_harness(tmp_path, version)
+    note = (
+        f"transcripts recorded with harness version {shown}, this is {HARNESS_VERSION}:"
+        " not re-parsed"
+    )
+    assert verify_replay(tmp_path / "replay.jsonl") == VerifyReport(
+        ok=True,
+        ticks=1200,
+        snapshots_checked=121,
+        transcript_lines=75,
+        mismatches=[],
+        notes=[note],
+    )
+
+
+@pytest.mark.parametrize("tamper", [refused, no_last_line, invented_line, no_transcript])
+def test_transcripts_recorded_under_another_harness_are_checked_but_their_replies(
+    tmp_path: Path, tamper: Callable[[Transcripts], str]
+) -> None:
+    """Under another harness version, each line must still be of its round and have
+    issued the replay's commands."""
+    record(mixed(), tmp_path)
+    directory = tmp_path / "transcripts"
+    transcripts = {n: lines(directory / f"seat-{n}.jsonl") for n in range(5)}
+    mismatch = tamper(transcripts)
+    for n in range(5):
+        (directory / f"seat-{n}.jsonl").unlink()
+    for n, calls in transcripts.items():
+        write(directory / f"seat-{n}.jsonl", calls)
+    under_harness(tmp_path, None)
+    report = verify_replay(tmp_path / "replay.jsonl")
+    assert (report.ok, report.mismatches) == (False, [mismatch])
 
 
 def test_tampered_replay_fails(tmp_path: Path) -> None:
