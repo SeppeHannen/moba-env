@@ -278,6 +278,32 @@ def test_timeout_is_reported_not_raised() -> None:
     assert c.latency_s >= 0.05
 
 
+def test_a_timeout_after_a_429_on_any_attempt_is_rate_limited() -> None:
+    """A 429, then a reply slower than what is left of the deadline: the call timed out
+    while its model was answering, yet it is rate limited, as `rate_limited_timeouts`
+    counts the timeouts of calls that got a 429 on any attempt."""
+
+    async def go() -> Completion:
+        never = asyncio.Event()
+        calls: list[int] = []
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            if len(calls) == 1:
+                return httpx.Response(429)
+            await never.wait()
+            return httpx.Response(200, json=ok_body())
+
+        a = adapter(handler, timeout_s=0.05)
+        try:
+            return await a.complete(MESSAGES)
+        finally:
+            await a.aclose()
+
+    c = asyncio.run(go())
+    assert (c.timed_out, c.rate_limited, c.attempts) == (True, True, 2)
+
+
 def test_timeout_bounds_retries_and_sleeps_together() -> None:
     async def go() -> tuple[Completion, list[float]]:
         delays: list[float] = []
