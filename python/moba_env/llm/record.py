@@ -126,6 +126,9 @@ class FileRecorder:
             },
         )
 
+    def notice(self, text: str) -> None:
+        """Keeps nothing: a notice is for the console."""
+
     def finish(self, result: dict[str, Any]) -> None:
         # `result.json` first: should the end line fail, `abort` rewrites it, so the
         # result and the replay never disagree on how the match ended.

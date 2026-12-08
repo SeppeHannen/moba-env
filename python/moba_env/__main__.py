@@ -316,6 +316,10 @@ class _Progress:
         elif decision is not None and not decision.valid:
             self.invalid += 1
 
+    def notice(self, text: str) -> None:
+        self.recorder.notice(text)
+        _say(text)
+
     def finish(self, result: dict[str, Any]) -> None:
         self.recorder.finish(result)
         self.result = result

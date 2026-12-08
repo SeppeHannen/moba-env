@@ -40,7 +40,7 @@ from moba_env.llm.players import (
     seat_list,
 )
 from moba_env.llm.prompt import HistoryEntry, TurnInput, system_prompt, user_message
-from moba_env.llm.render import num
+from moba_env.llm.render import clock, num
 
 __all__ = ["CallRecord", "NullRecorder", "Recorder", "run_match"]
 
@@ -93,7 +93,9 @@ class Recorder(Protocol):
     Last comes `finish` with the result, or, when anything raises after `start`
     (`finish` included), `abort` with why and the result so far (its `end_reason`
     `"aborted"`), before the exception goes on; should `abort` raise too, the exception
-    that goes on is still the first, with a note saying so.
+    that goes on is still the first, with a note saying so. In a round, `notice` gets a
+    line for the console that no file holds: that the round waits on a provider that
+    failed calls of it, and that they answered again.
     """
 
     def start(self, config: MatchConfig, catalog: Catalog, engine: Engine) -> None: ...
@@ -105,6 +107,8 @@ class Recorder(Protocol):
     def snapshot(self, snap: dict[str, Any]) -> None: ...
 
     def call(self, seat: int, record: CallRecord) -> None: ...
+
+    def notice(self, text: str) -> None: ...
 
     def finish(self, result: dict[str, Any]) -> None: ...
 
@@ -127,6 +131,9 @@ class NullRecorder:
         pass
 
     def call(self, seat: int, record: CallRecord) -> None:
+        pass
+
+    def notice(self, text: str) -> None:
         pass
 
     def finish(self, result: dict[str, Any]) -> None:
@@ -416,16 +423,33 @@ class _Match:
             obs, user = self._turn(seat)
             # The chat the message shows: what comes in this round goes after it.
             turns.append((seat, obs, user, len(seat.inbox)))
+        seats = [turn[0] for turn in turns]
+        started = self.calls.clocks.steady()
+
+        def waiting(failing: list[tuple[int, Completion]]) -> None:
+            self.recorder.notice(
+                f"{clock(secs)} waiting on {self._where(failing, seats)};"
+                f" trying again for up to {OUTAGE_BUDGET_S / 60:g} min"
+            )
+
         try:
             answers = await self.calls.round(
                 [
                     (self.players[seat.seat], _messages(seat.system, user))
                     for seat, _, user, _ in turns
-                ]
+                ],
+                waiting,
             )
         except RoundFailed as failed:
             self._spent(tick, secs, [(seat, user) for seat, _, user, _ in turns], failed)
-            raise EndpointError(self._failure(failed, [turn[0] for turn in turns])) from None
+            raise EndpointError(self._failure(failed, seats)) from None
+        if again := [
+            seat.seat for seat, answer in zip(seats, answers, strict=True) if answer.failed
+        ]:
+            waited = self.calls.clocks.steady() - started
+            self.recorder.notice(
+                f"{clock(secs)} {self._endpoints(again)} answered again after {waited:.0f} s"
+            )
         for (seat, obs, user, read), answer in zip(turns, answers, strict=True):
             seat.counts.add(answer)
             completion = answer.completion
@@ -474,19 +498,30 @@ class _Match:
             self.recorder.call(seat.seat, record)
 
     def _failure(self, failed: RoundFailed, seats: list[_Seat]) -> str:
-        """Why `failed`, a round's calls of `seats` in order, aborts the match: the seats
-        by endpoint and error."""
-        groups: dict[tuple[str, str], list[int]] = {}
-        for i, completion in failed.failures:
-            n = seats[i].seat
-            error = one_line(completion.error or "")
-            groups.setdefault((endpoint_name(self.config.seats[n]), error), []).append(n)
-        where = "; ".join(
-            f"{seat_list(ns)} ({name}): {error}" for (name, error), ns in groups.items()
-        )
+        """Why `failed`, a round's calls of `seats` in order, aborts the match."""
+        where = self._where(failed.failures, seats)
         if failed.outage:
             return f"model calls still failing after {OUTAGE_BUDGET_S / 60:g} min: {where}"
         return f"model calls refused: {where}"
+
+    def _where(self, failures: list[tuple[int, Completion]], seats: list[_Seat]) -> str:
+        """The seats of `failures`, failed calls of `seats` in order, each as its index
+        and its attempt, by endpoint and error."""
+        groups: dict[tuple[str, str], list[int]] = {}
+        for i, completion in failures:
+            n = seats[i].seat
+            error = one_line(completion.error or "")
+            groups.setdefault((endpoint_name(self.config.seats[n]), error), []).append(n)
+        return "; ".join(
+            f"{seat_list(ns)} ({name}): {error}" for (name, error), ns in groups.items()
+        )
+
+    def _endpoints(self, seats: list[int]) -> str:
+        """`seats` by endpoint: `seats 0, 1 (m at URL); seat 6 (stub)`."""
+        groups: dict[str, list[int]] = {}
+        for n in seats:
+            groups.setdefault(endpoint_name(self.config.seats[n]), []).append(n)
+        return "; ".join(f"{seat_list(ns)} ({name})" for name, ns in groups.items())
 
     def _decide(
         self, seat: _Seat, completion: Completion

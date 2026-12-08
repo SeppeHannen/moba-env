@@ -220,6 +220,13 @@ def test_cli_counts_each_way_a_call_brings_no_decision(
     assert printed.err == ""
     rows = [line.split() for line in printed.out.splitlines() if PROGRESS.match(line)]
     assert [(row[0], row[5:]) for row in rows] == [("1:00", ["75", "15", "15", "1", "15", "15"])]
+    # The round the failed call is made again in says it waits, and when it answered.
+    seat_0 = f"seat 0 (m at {base_url})"
+    error = 'gave up after 1 attempt; last error: HTTP 503: {"error": "overloaded"}'
+    waiting = f"0:00 waiting on {seat_0}: {error}; trying again for up to 15 min"
+    notices = [line for line in printed.out.splitlines() if line.startswith("0:00 ")]
+    assert notices[0] == waiting and len(notices) == 2
+    assert re.fullmatch(rf"0:00 {re.escape(seat_0)} answered again after \d+ s", notices[1])
     assert re.search(
         r"\(time cap\) at 1:00, balance version \d+, played in \d+\.\d s\n", printed.out
     )

@@ -179,10 +179,14 @@ class Recording:
         self.calls: list[tuple[int, CallRecord]] = []
         self.result: dict[str, Any] | None = None
         self.aborted: tuple[str, dict[str, Any]] | None = None
+        self.notices: list[str] = []
 
     def start(self, config: MatchConfig, catalog: Catalog, engine: Engine) -> None:
         self.log.append(("start", None))
         self.engine = engine
+
+    def notice(self, text: str) -> None:
+        self.notices.append(text)
 
     def commands(self, entries: list[dict[str, Any]]) -> None:
         self.log.append(("commands", [e["tick"] for e in entries]))
@@ -553,6 +557,27 @@ def test_a_failed_call_is_made_again_in_its_round() -> None:
     assert records[0].failed == [failed(503)] * 2 and records[0].completion.text == push("bot")
     assert all(record.failed == [] for record in records[1:])
     assert not any("HTTP" in user for user in models[3].users)
+
+
+def test_a_round_waiting_on_its_provider_says_so_and_when_it_answers_again() -> None:
+    """Seats 3 and 4 fail in the second round, seat 4 for longer: the round says once
+    that it waits on them, by endpoint and error, and once that they answered again."""
+    clock = Clock()
+    models = scripted(
+        s3=Scripted("{}", failed(503), "{}"),
+        s4=Scripted("{}", failed(None), failed(503), "{}"),
+    )
+    rec = Recording()
+    asyncio.run(
+        run_match(stubs(max_game_secs=8), recorder=rec, adapters=models, clocks=clock.clocks)
+    )
+    waiting = (
+        "0:04 waiting on seat 3 (stub): gave up after 5 attempts; last error: HTTP 503;"
+        " seat 4 (stub): gave up after 5 attempts; last error: ConnectError: refused;"
+        " trying again for up to 15 min"
+    )
+    assert rec.notices == [waiting, "0:04 seats 3, 4 (stub) answered again after 3 s"]
+    assert clock.waits == [1.0, 2.0]
 
 
 @pytest.mark.parametrize("status", [408, 429, 500, 503, None])

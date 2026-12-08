@@ -346,6 +346,7 @@ After a sleep, whether during a call or between two, an adapter closes its poole
 A call its provider fails is not the model's decision, so it is made again within its round while the game waits.
 That is a call that still fails after the adapter's own `retries` with an HTTP 408, 429, or 5xx, a connection error, or a reply that cannot be read.
 The round tries its failed calls again after 1 second, then 2, 4, and so on up to 60 seconds between tries, for up to 15 minutes awake: most provider incidents clear within that, and a longer one aborts the match rather than leave it paused for hours.
+`run` prints a line as the round starts waiting, naming the seats, their endpoint, and the error, as in `4:12 waiting on seat 2 (m at URL): gave up after 5 attempts; last error: HTTP 503: ...; trying again for up to 15 min`, and another once they answer again.
 Each failed attempt counts in the seat's `adapter_errors`, its tokens, if any, count in the seat's too, and its transcript line lists it in `failed_attempts`.
 Any other HTTP 4xx, such as 400, 401, 402, 403, 404, or 422, refuses the request itself (a parameter the model does not take, a key it does not accept, credits run out), so making it again cannot help, and the match is aborted at once.
 An aborted match's `result.json` has `end_reason` `"aborted"` and an `abort_reason` that names the seats, the endpoint (its model and base URL, never the key), the HTTP status, and what the endpoint said; the replay verifies up to where it stopped, and `run` exits with 1.

@@ -291,9 +291,16 @@ class Calls:
         # When each adapter's last call ended, by the adapter's id.
         self._ended: dict[int, tuple[float, float]] = {}
 
-    async def round(self, calls: list[tuple[Adapter, Messages]]) -> list[Answer]:
-        """Makes `calls`, each an adapter and its messages: what each got."""
+    async def round(
+        self,
+        calls: list[tuple[Adapter, Messages]],
+        waiting: Callable[[list[tuple[int, Completion]]], None] | None = None,
+    ) -> list[Answer]:
+        """Makes `calls`, each an adapter and its messages: what each got. The first time
+        the round makes failed calls again, `waiting` is told which, each as its index
+        and its attempt that failed."""
         started = self.clocks.steady()
+        waited = False
         last: dict[int, Completion] = {}
         slept: list[list[Completion]] = [[] for _ in calls]
         failed: list[list[Completion]] = [[] for _ in calls]
@@ -337,6 +344,9 @@ class Calls:
                     failed=failed,
                 )
             if failing:
+                if waiting is not None and not waited:
+                    waiting(failing)
+                waited = True
                 again += [i for i, _ in failing]
                 await self.clocks.sleep(wait)
                 wait = min(2 * wait, MAX_OUTAGE_WAIT_S)
