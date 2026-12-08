@@ -56,6 +56,11 @@ class Completion:
 class Adapter(Protocol):
     async def complete(self, messages: Messages) -> Completion: ...
 
+    async def drop_connections(self) -> None:
+        """Closes any connections kept open for later calls, so the next call opens new
+        ones; called with none of the adapter's calls running."""
+        ...
+
     async def aclose(self) -> None: ...
 
 
@@ -91,6 +96,9 @@ class StubAdapter:
             timed_out=False,
             attempts=1,
         )
+
+    async def drop_connections(self) -> None:
+        return None
 
     async def aclose(self) -> None:
         return None
@@ -143,10 +151,14 @@ class OpenAICompatibleAdapter:
         self._sleep = sleep
         self._client: httpx.AsyncClient | None = None
 
-    async def aclose(self) -> None:
+    async def drop_connections(self) -> None:
+        """Closes the client and its connection pool; the next call makes a new one."""
         client, self._client = self._client, None
         if client is not None:
             await client.aclose()
+
+    async def aclose(self) -> None:
+        await self.drop_connections()
 
     def _body(self, messages: Messages) -> dict[str, object]:
         body: dict[str, object] = {"model": self._model, "messages": messages}

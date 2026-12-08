@@ -118,6 +118,9 @@ class Model:
             raise RuntimeError("boom")
         return self.replies[min(len(self.sent), len(self.replies)) - 1]
 
+    async def drop_connections(self) -> None:
+        pass
+
     async def aclose(self) -> None:
         pass
 

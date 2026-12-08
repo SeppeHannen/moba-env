@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from moba_env import Engine
@@ -138,6 +139,9 @@ class Scripted:
             raise
         reply = self.replies[min(n, len(self.replies)) - 1]
         return reply if isinstance(reply, Completion) else completion(reply)
+
+    async def drop_connections(self) -> None:
+        pass
 
     async def aclose(self) -> None:
         self.closed = True
@@ -751,6 +755,77 @@ def test_the_tokens_of_an_attempt_dropped_for_a_sleep_are_counted() -> None:
     ((_, record),) = [(n, record) for n, record in rec.calls if n == 3]
     assert (record.completion, record.slept) == (last, [slept])
     assert rec.game.observe(3)["me"]["order"] == {"type": "push", "lane": "bot"}
+
+
+class Pool(httpx.AsyncBaseTransport):
+    """A transport that sends each request on its open connection, opening one when it
+    has none, as a pool reuses its idle one, until it is closed. A connection open when
+    `clock` sleeps dies, as one a NAT drops while the machine sleeps: a request on it
+    never gets an answer. The machine sleeps for 60 s during the requests numbered in
+    `sleeps_on` (from 1)."""
+
+    def __init__(self, clock: Clock, sleeps_on: frozenset[int] = frozenset()) -> None:
+        self.clock, self.sleeps_on = clock, sleeps_on
+        # The open connection's number, and how long the machine had slept as it opened.
+        self.connection: tuple[int, float] | None = None
+        self.used: list[int] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if self.connection is None:
+            self.connection = (len(set(self.used)) + 1, self.clock.slept)
+        number, slept = self.connection
+        self.used.append(number)
+        if len(self.used) in self.sleeps_on:
+            self.clock.sleep(60)
+        if self.clock.slept != slept:
+            await asyncio.Event().wait()
+        return httpx.Response(200, json={"choices": [{"message": {"content": push("mid")}}]})
+
+    async def aclose(self) -> None:
+        self.connection = None
+
+
+class SleepsAfterRound(Recording):
+    """A recorder during whose first round's end the machine sleeps for 60 s on `clock`,
+    once every call of the round has ended."""
+
+    def __init__(self, clock: Clock) -> None:
+        super().__init__()
+        self.clock = clock
+
+    def call(self, seat: int, record: CallRecord) -> None:
+        super().call(seat, record)
+        if len(self.calls) == 1:
+            self.clock.sleep(60)
+
+
+@pytest.mark.parametrize(
+    ("sleep", "used"),
+    [("none", [1, 1]), ("during a call", [1, 2, 2]), ("between calls", [1, 2])],
+)
+def test_after_a_sleep_an_adapter_calls_on_new_connections(sleep: str, used: list[int]) -> None:
+    """A pooled connection the machine slept with looks fresh to its pool, which times it
+    on `time.monotonic`, but may be dead; the next call opens a new one instead, both when
+    the sleep came during a call, which is then made again, and when it came after the
+    adapter's last call ended."""
+    clock = Clock()
+    pool = Pool(clock, frozenset({1}) if sleep == "during a call" else frozenset())
+    model = OpenAICompatibleAdapter(
+        base_url="https://api.example/v1",
+        model="m",
+        api_key_env=None,
+        timeout_s=0.3,
+        retries=0,
+        transport=pool,
+    )
+    recorder = SleepsAfterRound(clock) if sleep == "between calls" else Recording()
+    run = run_match(
+        stubs(max_game_secs=8), recorder=recorder, adapters={0: model}, clocks=clock.clocks
+    )
+    result = asyncio.run(run)
+    assert pool.used == used
+    seat = result["seats"][0]
+    assert (seat["decisions"], seat["timeouts"], seat["adapter_errors"]) == (2, 0, 0)
 
 
 def test_adapters_called_concurrently() -> None:

@@ -6,8 +6,8 @@ model calls run at once; then, in seat order, each seat's decision is issued, an
 engine plays on to the next round. The recorder gets the commands and events as they
 come and a snapshot at each multiple of 10 ticks and at the game's end. Nothing here
 depends on which model plays a seat, and the order the calls finish in changes nothing.
-A call the machine slept during is made again (`players.call_awake`), so a match
-survives the machine sleeping.
+A call the machine slept during is made again (`players.Calls`), so a match survives
+the machine sleeping.
 """
 
 import json
@@ -24,14 +24,7 @@ from moba_env.llm.actions import MAX_CHAT_CHARS, Decision, parse_decision
 from moba_env.llm.adapter import Adapter, Completion
 from moba_env.llm.config import MatchConfig, SeatConfig, decision_ticks
 from moba_env.llm.errors import ConfigError
-from moba_env.llm.players import (
-    Clocks,
-    call_all,
-    call_awake,
-    closing,
-    make_players,
-    run_preflight,
-)
+from moba_env.llm.players import Calls, Clocks, closing, make_players, run_preflight
 from moba_env.llm.prompt import HistoryEntry, TurnInput, system_prompt, user_message
 from moba_env.llm.render import num
 
@@ -142,8 +135,8 @@ async def run_match(
     seats and the problem.
 
     A call during which the machine slept, by `clocks` (`time.time` and `time.monotonic`
-    when `None`), is made again (`call_awake`). The seat's tokens and cost count every
-    attempt, as each was spent; the rest counts the last.
+    when `None`), is made again, on new connections (`Calls`). The seat's tokens and cost
+    count every attempt, as each was spent; the rest counts the last.
 
     Each decision is issued in seat order: its standing order (none keeps the current
     one), its actions in order, then, with `auto_level`, the skill points left are spent
@@ -273,7 +266,7 @@ class _Match:
         self.config = config
         self.recorder = recorder
         self.interval = interval
-        self.clocks = clocks
+        self.calls = Calls(clocks)
         self.engine = Engine(
             config.seed,
             max_game_secs=config.max_game_secs,
@@ -331,12 +324,11 @@ class _Match:
             turns.append((seat, obs, user_message(turn, self.catalog)))
             seat.inbox = []
         self.since = tick
-        calls = await call_all(
+        calls = await self.calls.round(
             [
-                call_awake(
+                (
                     seat.adapter,
                     [{"role": "system", "content": seat.system}, {"role": "user", "content": user}],
-                    self.clocks,
                 )
                 for seat, _, user in turns
             ]

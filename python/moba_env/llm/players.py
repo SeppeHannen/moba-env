@@ -24,9 +24,9 @@ from moba_env.llm.errors import ConfigError, PreflightError
 __all__ = [
     "MAX_SLEEP_REDOS",
     "SLEEP_GAP_S",
+    "Calls",
     "Clocks",
     "call_all",
-    "call_awake",
     "closing",
     "endpoints",
     "make_players",
@@ -173,24 +173,71 @@ async def _close(adapters: list[Adapter]) -> list[Exception]:
     return failures
 
 
-async def call_awake(
-    adapter: Adapter, messages: Messages, clocks: Clocks
-) -> tuple[Completion, list[Completion]]:
-    """`adapter.complete(messages)`, made again each time the machine slept during it, up
-    to `MAX_SLEEP_REDOS` times: the last attempt's completion, and those dropped before
-    it, in order.
+class Calls:
+    """Makes a match's model calls, a round's at once, timed on `clocks`.
 
-    The game waits for the round, so an attempt made again decides on the same state.
-    One the machine slept during is dropped whatever it got, as the sleep can have cost
-    it its connection, retries, or timeout, which its latency and counts would show."""
-    slept: list[Completion] = []
-    while True:
-        wall, steady = clocks.wall(), clocks.steady()
+    A call the machine slept during is made again once the round's other calls are in,
+    up to `MAX_SLEEP_REDOS` times. The game waits for the round, so it decides on the
+    same state. The attempt the machine slept during is dropped whatever it got, as the
+    sleep can have cost it its connection, retries, or timeout, which its latency and
+    counts would show; it is still returned, as its tokens were spent.
+
+    Before an adapter is called after a sleep, whether during a call of its or since its
+    last one ended, its connections are dropped: its pool times them on
+    `time.monotonic`, which stops while the machine sleeps, so they look fresh after it,
+    though a NAT or firewall may have dropped them meanwhile. No call of the adapter is
+    running then, as each round's calls are all in before the next start."""
+
+    def __init__(self, clocks: Clocks) -> None:
+        self.clocks = clocks
+        # When each adapter's last call ended, by the adapter's id.
+        self._ended: dict[int, tuple[float, float]] = {}
+
+    async def round(
+        self, calls: list[tuple[Adapter, Messages]]
+    ) -> list[tuple[Completion, list[Completion]]]:
+        """Makes `calls`, each an adapter and its messages: for each, its last attempt's
+        completion, and those dropped before it for a sleep, in order."""
+        last: dict[int, Completion] = {}
+        slept: list[list[Completion]] = [[] for _ in calls]
+        pending = list(range(len(calls)))
+        # The adapters with a call the machine slept during.
+        stale: set[int] = set()
+        while pending:
+            now = self._now()
+            for key, adapter in {id(calls[i][0]): calls[i][0] for i in pending}.items():
+                ended = self._ended.get(key)
+                if key in stale or (ended is not None and _asleep(ended, now)):
+                    await adapter.drop_connections()
+            timed = await call_all([self._timed(*calls[i]) for i in pending])
+            stale, again = set(), []
+            for i, (completion, start, end) in zip(pending, timed, strict=True):
+                key = id(calls[i][0])
+                if key not in self._ended or self._ended[key][1] < end[1]:
+                    self._ended[key] = end
+                if _asleep(start, end) and len(slept[i]) < MAX_SLEEP_REDOS:
+                    slept[i].append(completion)
+                    again.append(i)
+                    stale.add(key)
+                else:
+                    last[i] = completion
+            pending = again
+        return [(last[i], slept[i]) for i in range(len(calls))]
+
+    def _now(self) -> tuple[float, float]:
+        return self.clocks.wall(), self.clocks.steady()
+
+    async def _timed(
+        self, adapter: Adapter, messages: Messages
+    ) -> tuple[Completion, tuple[float, float], tuple[float, float]]:
+        start = self._now()
         completion = await adapter.complete(messages)
-        asleep = (clocks.wall() - wall) - (clocks.steady() - steady) > SLEEP_GAP_S
-        if not asleep or len(slept) == MAX_SLEEP_REDOS:
-            return completion, slept
-        slept.append(completion)
+        return completion, start, self._now()
+
+
+def _asleep(start: tuple[float, float], end: tuple[float, float]) -> bool:
+    """Whether the machine slept between `start` and `end`, each read as (wall, steady)."""
+    return (end[0] - start[0]) - (end[1] - start[1]) > SLEEP_GAP_S
 
 
 async def call_all(calls: list[Awaitable[T]]) -> list[T]:
