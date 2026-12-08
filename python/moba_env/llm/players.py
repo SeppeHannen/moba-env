@@ -238,12 +238,28 @@ class Answer:
 class RoundFailed(Exception):
     """Calls of a round that no decision can come of: `failures`, each a call's index
     and its last attempt, refused (`refused`) when `outage` is false, else still failing
-    for their provider once the round had spent `OUTAGE_BUDGET_S` on them."""
+    for their provider once the round had spent `OUTAGE_BUDGET_S` on them.
 
-    def __init__(self, failures: list[tuple[int, Completion]], *, outage: bool) -> None:
+    Every attempt the round made spent tokens, so all are here, by call: in `answers`,
+    the `Answer` of each call that got a reply or timed out, else `None`, and in
+    `slept` and `failed`, the attempts dropped of each call (those of an `Answer`), a
+    call's last attempt among its `failed` when its provider failed that too."""
+
+    def __init__(
+        self,
+        failures: list[tuple[int, Completion]],
+        *,
+        outage: bool,
+        answers: list[Answer | None],
+        slept: list[list[Completion]],
+        failed: list[list[Completion]],
+    ) -> None:
         super().__init__(failures, outage)
         self.failures = failures
         self.outage = outage
+        self.answers = answers
+        self.slept = slept
+        self.failed = failed
 
 
 class Calls:
@@ -305,14 +321,23 @@ class Calls:
                     failing.append((i, completion))
                 else:
                     last[i] = completion
-            if refusals := [(i, c) for i, c in failing if refused(c)]:
-                raise RoundFailed(refusals, outage=False)
+            for i, completion in failing:
+                failed[i].append(completion)
+            refusals = [(i, c) for i, c in failing if refused(c)]
+            if refusals or (failing and self.clocks.steady() - started >= OUTAGE_BUDGET_S):
+                answers = [
+                    Answer(last[i], slept[i], failed[i]) if i in last else None
+                    for i in range(len(calls))
+                ]
+                raise RoundFailed(
+                    refusals or failing,
+                    outage=not refusals,
+                    answers=answers,
+                    slept=slept,
+                    failed=failed,
+                )
             if failing:
-                if self.clocks.steady() - started >= OUTAGE_BUDGET_S:
-                    raise RoundFailed(failing, outage=True)
-                for i, completion in failing:
-                    failed[i].append(completion)
-                    again.append(i)
+                again += [i for i, _ in failing]
                 await self.clocks.sleep(wait)
                 wait = min(2 * wait, MAX_OUTAGE_WAIT_S)
             pending = sorted(again)

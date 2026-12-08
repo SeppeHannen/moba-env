@@ -69,7 +69,7 @@ class CallRecord:
     attempts dropped before the completion's, whose tokens count in the seat's too:
     `slept`, because the machine slept during each, and `failed`, because its provider
     failed each. The skill points spent for the seat afterwards are in the command log
-    only."""
+    only. A call of the round a match was aborted in issued nothing."""
 
     tick: int
     game_secs: float
@@ -237,16 +237,21 @@ class _Counts:
     latencies: list[float] = field(default_factory=list)
 
     def add(self, answer: Answer) -> None:
-        """Counts a decision by the attempt that counts, the failed attempts made again
-        before it as `adapter_errors`, and the tokens of every attempt."""
+        """Counts a decision by the attempt that counts, and what all its attempts
+        spent."""
         completion = answer.completion
         self.decisions += 1
-        self.adapter_errors += len(answer.failed)
         if not completion.timed_out:
             self.latencies.append(completion.latency_s)
             if (reason := completion.finish_reason) is not None:
                 self.finish_reasons[reason] = self.finish_reasons.get(reason, 0) + 1
-        for attempt in [*answer.slept, *answer.failed, completion]:
+        self.spend([*answer.slept, completion], answer.failed)
+
+    def spend(self, attempts: list[Completion], failed: list[Completion]) -> None:
+        """Counts the tokens of `attempts` and of `failed`, the attempts its provider
+        failed, and these as `adapter_errors`."""
+        self.adapter_errors += len(failed)
+        for attempt in [*attempts, *failed]:
             self.prompt_tokens = _plus(self.prompt_tokens, attempt.prompt_tokens)
             self.cached_tokens = _plus(self.cached_tokens, attempt.cached_tokens)
             self.completion_tokens = _plus(self.completion_tokens, attempt.completion_tokens)
@@ -419,6 +424,7 @@ class _Match:
                 ]
             )
         except RoundFailed as failed:
+            self._spent(tick, secs, [(seat, user) for seat, _, user, _ in turns], failed)
             raise EndpointError(self._failure(failed, [turn[0] for turn in turns])) from None
         for (seat, obs, user, read), answer in zip(turns, answers, strict=True):
             seat.counts.add(answer)
@@ -442,6 +448,28 @@ class _Match:
                 issued,
                 answer.slept,
                 answer.failed,
+            )
+            self.recorder.call(seat.seat, record)
+
+    def _spent(
+        self, tick: int, secs: float, turns: list[tuple[_Seat, str]], stopped: RoundFailed
+    ) -> None:
+        """Counts what the calls of `turns`, a round's seats and user messages in order,
+        spent before `stopped` ended the round, and transcribes each that got a reply or
+        timed out, its decision issued in no command, as the match ends here."""
+        for (seat, user), answer, slept, failed in zip(
+            turns, stopped.answers, stopped.slept, stopped.failed, strict=True
+        ):
+            if answer is None:
+                seat.counts.spend(slept, failed)
+                continue
+            completion = answer.completion
+            seat.counts.spend([*slept, completion], failed)
+            decision = None
+            if not completion.timed_out:
+                decision = parse_decision(completion.text, seat.seat, self.catalog)
+            record = CallRecord(
+                tick, secs, seat.system, user, completion, decision, [], slept, failed
             )
             self.recorder.call(seat.seat, record)
 

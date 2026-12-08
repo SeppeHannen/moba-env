@@ -2,6 +2,7 @@
 `verify_replay` playing a replay again."""
 
 import asyncio
+import dataclasses
 import json
 import math
 import tomllib
@@ -14,6 +15,7 @@ import pytest
 from moba_env import Engine, __version__
 from moba_env.llm.adapter import Completion, Messages
 from moba_env.llm.config import parse_config
+from moba_env.llm.errors import EndpointError
 from moba_env.llm.players import Clocks
 from moba_env.llm.record import FileRecorder
 from moba_env.llm.runner import CallRecord, run_match
@@ -396,6 +398,37 @@ def test_aborted_match_leaves_valid_files(tmp_path: Path) -> None:
     ]
     assert verify_replay(tmp_path / "replay.jsonl") == VerifyReport(
         ok=True, ticks=160, snapshots_checked=17, transcript_lines=20, mismatches=[]
+    )
+
+
+def test_an_aborted_round_is_transcribed_and_verifies(tmp_path: Path) -> None:
+    """Seat 0's call of the second round is refused, which aborts the match there. The
+    round's other calls are counted and transcribed, issuing nothing, and it verifies."""
+    refused = dataclasses.replace(
+        completion(None),
+        error="HTTP 401: bad key",
+        status=401,
+        prompt_tokens=None,
+        completion_tokens=None,
+        cached_tokens=None,
+    )
+    order = {"standing_order": {"type": "push", "lane": "top"}}
+    models = {n: Model(completion(json.dumps(order))) for n in range(1, 5)}
+    with pytest.raises(EndpointError):
+        record(stubs(60), tmp_path, adapters={0: Model(completion("{}"), refused), **models})
+    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    assert [s["prompt_tokens"] for s in result["seats"][:5]] == [100, 200, 200, 200, 200]
+    assert [s["decisions"] for s in result["seats"]] == [1] * 10
+    calls = {n: lines(tmp_path / "transcripts" / f"seat-{n}.jsonl") for n in range(10)}
+    assert [len(calls[n]) for n in range(10)] == [1] + [2] * 9
+    last = calls[1][1]
+    assert (last["tick"], last["decision"]["standing_order"], last["issued"]) == (
+        80,
+        order["standing_order"],
+        [],
+    )
+    assert verify_replay(tmp_path / "replay.jsonl") == VerifyReport(
+        ok=True, ticks=80, snapshots_checked=9, transcript_lines=19, mismatches=[]
     )
 
 

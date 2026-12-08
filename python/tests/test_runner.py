@@ -582,9 +582,57 @@ def test_calls_failing_past_the_outage_budget_abort_the_match() -> None:
     reason, result = rec.aborted
     assert reason == f"EndpointError: {raised.value}"
     assert (result["end_reason"], result["abort_reason"]) == ("aborted", reason)
-    assert result["duration_secs"] == 0.0 and rec.calls == []
+    assert result["duration_secs"] == 0.0
+    # The other seats' calls of the round are transcribed, issuing nothing; each of seat
+    # 2's attempts counts as an adapter error.
+    assert [n for n, _ in rec.calls] == [n for n in range(10) if n != 2]
+    assert all(record.issued == [] for _, record in rec.calls)
+    assert result["seats"][2]["adapter_errors"] == len(models[2].users)
     # Seat 6 failed only in the second round, which is never reached.
     assert len(models[6].users) == 1
+
+
+def spent(text: str | None = "{}") -> Completion:
+    return completion(text, prompt_tokens=100, completion_tokens=10)
+
+
+def test_an_aborted_round_counts_and_transcribes_what_its_calls_spent() -> None:
+    """In the second round seat 0's provider fails it, then refuses it, which aborts the
+    match. What the round's other calls got still spent tokens: each counts in its seat,
+    as seat 4's attempt its provider failed and seat 0's two count in `adapter_errors`,
+    and each reply or timeout is transcribed, its decision issued in no command."""
+    clock = Clock()
+    models = scripted(
+        s0=Scripted(spent(), failed(503), failed(401)),
+        s1=Scripted(spent(), spent(push("top"))),
+        s2=Scripted(spent(), TIMED_OUT),
+        s4=Scripted(spent(), failed(503), spent()),
+        **{f"s{n}": Scripted(spent()) for n in (3, 5, 6, 7, 8, 9)},
+    )
+    config = stubs(max_game_secs=8)
+    config.seats[1] = dataclasses.replace(
+        config.seats[1], input_price_per_mtok=1.0, output_price_per_mtok=2.0
+    )
+    rec = Recording()
+    with pytest.raises(EndpointError):
+        asyncio.run(run_match(config, recorder=rec, adapters=models, clocks=clock.clocks))
+    assert rec.aborted is not None
+    seats = rec.aborted[1]["seats"]
+    assert [s["decisions"] for s in seats] == [1] * 10
+    assert [s["adapter_errors"] for s in seats] == [2, 0, 0, 0, 1, 0, 0, 0, 0, 0]
+    assert [s["prompt_tokens"] for s in seats] == [100, 200, 100] + [200] * 7
+    assert [s["completion_tokens"] for s in seats] == [10, 20, 10] + [20] * 7
+    assert seats[1]["cost_usd"] == (200 * 1.0 + 20 * 2.0) / 1e6
+    assert [s["timeouts"] for s in seats] == [0] * 10
+    last = [(n, record) for n, record in rec.calls if record.tick == 80]
+    assert [n for n, _ in last] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert all(record.issued == [] for _, record in last)
+    (_, one), (_, two), _, (_, four), *_ = last
+    assert one.decision is not None
+    assert one.decision.standing_order == {"type": "push", "lane": "top"}
+    assert two.completion.timed_out and two.decision is None
+    assert four.failed == [failed(503)] and four.completion == spent()
+    assert not [e for e in rec.entries if e["tick"] == 80 and e["source"] == "agent"]
 
 
 def test_an_outage_shared_by_several_seats_names_them_together() -> None:
