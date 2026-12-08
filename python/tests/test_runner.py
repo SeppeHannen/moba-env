@@ -587,7 +587,11 @@ def test_llm_timeouts_counted_end_to_end(
     provider: "Provider", monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A server slower than `timeout_s` times every call out; the match goes on."""
-    provider.reply = lambda body: (200, answer("{}"), 0.0 if body["max_tokens"] == 16 else 2.0)
+    provider.reply = lambda body: (
+        200,
+        answer("{}"),
+        0.0 if body["max_tokens"] == 16 else SLOW_SERVER_S,
+    )
     config = parse_config(f"""
         seed = 3
         max_game_secs = 8
@@ -603,9 +607,15 @@ def test_llm_timeouts_counted_end_to_end(
     """)
     started = time.perf_counter()
     result, _ = play(config)
-    assert time.perf_counter() - started < 1.5
+    # The two rounds take about 0.4 s, and calls not cut at timeout_s would take a minute:
+    # the bound sits far from both, beyond what a loaded runner adds.
+    assert time.perf_counter() - started < SLOW_SERVER_S / 2
     assert [s["timeouts"] for s in result["seats"]] == [2] * 5 + [0] * 5
-    assert all(s["latency_s_mean"] == pytest.approx(0.2, abs=0.1) for s in result["seats"][:5])
+    assert all(0.2 <= s["latency_s_mean"] < SLOW_SERVER_S / 2 for s in result["seats"][:5])
+
+
+# How long the slow server takes to answer, far beyond the timeout it is called with.
+SLOW_SERVER_S = 30.0
 
 
 class Clock:
@@ -828,11 +838,29 @@ def test_after_a_sleep_an_adapter_calls_on_new_connections(sleep: str, used: lis
     assert (seat["decisions"], seat["timeouts"], seat["adapter_errors"]) == (2, 0, 0)
 
 
-def test_adapters_called_concurrently() -> None:
-    models = {n: Scripted(delays=(0.2,)) for n in range(10)}
-    started = time.perf_counter()
+class Overlapping(Scripted):
+    """A `Scripted` model that counts, in `running`, the calls of all its kind in flight
+    at once, and keeps the most in `peak`."""
+
+    running = 0
+    peak = 0
+
+    async def complete(self, messages: Messages) -> Completion:
+        Overlapping.running += 1
+        Overlapping.peak = max(Overlapping.peak, Overlapping.running)
+        try:
+            return await super().complete(messages)
+        finally:
+            Overlapping.running -= 1
+
+
+def test_adapters_called_concurrently(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every call of a round is in flight before any ends: counted rather than timed, so
+    a loaded runner cannot fail it."""
+    monkeypatch.setattr(Overlapping, "peak", 0)
+    models = {n: Overlapping(delays=(0.01,)) for n in range(10)}
     result, _ = play(stubs(max_game_secs=4), adapters=models)
-    assert time.perf_counter() - started < 1.0
+    assert Overlapping.peak == 10
     assert [s["decisions"] for s in result["seats"]] == [1] * 10
 
 
