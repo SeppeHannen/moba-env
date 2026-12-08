@@ -30,13 +30,17 @@ A replay that just stops (a crash, a cut file) does not verify.
 
 With a `transcripts` directory beside the replay, as a match directory has, a replay
 that verifies has its transcripts checked against it too (`moba_env.llm.record`). Each
-line's reply `text` must read again (`parse_decision`) as its recorded `decision`, or a
-call that timed out have none, and the commands it `issued`, with their results, must
-be the replay's agent commands for its seat at its tick, in order. Every agent command
-in the replay must be in a transcript line, but those of the round an aborted match
-stopped in, as the match can stop between issuing a decision and writing its line, and
-only a seat a model plays may have a transcript. Without the directory the replay is
-checked alone, and the report says so. `result.json` is not checked.
+seat a model plays must have a line for each round, at its tick, in order: the rounds
+come every `decision_interval` of the header's config from tick 0 to the game's end,
+and the round an aborted match stopped in may have a line or not, as the match can
+stop before or while writing them. Each line's reply `text` must read again
+(`parse_decision`) as its recorded `decision`, or a call that timed out have none, and
+the commands it `issued`, with their results, must be the replay's agent commands for
+its seat at its tick, in order. Every agent command in the replay must be in a
+transcript line, but those of the round an aborted match stopped in, as the match can
+stop between issuing a decision and writing its line, and only a seat a model plays
+may have a transcript. Without the directory the replay is checked alone, and the
+report says so. `result.json` is not checked.
 """
 
 import dataclasses
@@ -49,7 +53,7 @@ from typing import Any
 from moba_env._core import RULES_VERSION, Engine
 from moba_env.catalog import Catalog
 from moba_env.llm.actions import parse_decision
-from moba_env.llm.config import parse_config
+from moba_env.llm.config import decision_ticks, parse_config
 from moba_env.llm.errors import ConfigError
 
 __all__ = ["VerifyReport", "verify_replay"]
@@ -115,20 +119,34 @@ def _check_transcripts(replay: "_Replay", directory: Path) -> tuple[int, str | N
     assert replay.engine is not None
     catalog = Catalog(replay.engine.catalog())
     unread = {key: list(entries) for key, entries in replay.agent.items()}
+    # The ticks of the rounds, each a line in every model seat's transcript; the round an
+    # aborted match stopped in, last, may have lines for some seats only.
+    end = replay.engine.tick
+    rounds = list(range(0, end, replay.interval))
+    required = len(rounds)
+    if replay.ending == "aborted" and end % replay.interval == 0:
+        rounds.append(end)
     checked = 0
     for seat, kind in enumerate(replay.kinds):
         path = directory / f"seat-{seat}.jsonl"
-        if not path.exists():
-            continue
         name = f"transcripts/{path.name}"
+        if not path.exists():
+            if kind != "bot" and required:
+                return checked, f"{name} is missing, and seat {seat}'s round at tick 0 has no line"
+            continue
         if kind == "bot":
             return checked, f"{name}: seat {seat} is a bot's, which makes no calls"
+        n = 0
         with path.open("rb") as f:
             for n, raw in enumerate(f, 1):
-                mismatch = _check_call(raw, seat, catalog, unread)
+                due = rounds[n - 1] if n <= len(rounds) else None
+                mismatch = _check_call(raw, seat, due, catalog, unread)
                 if mismatch is not None:
                     return checked, f"{name} line {n}: {mismatch}"
                 checked += 1
+        if n < required:
+            where = f"{name} ends after line {n}" if n else f"{name} is empty"
+            return checked, f"{where}, and seat {seat}'s round at tick {rounds[n]} has no line"
     for (seat, tick), entries in sorted(unread.items()):
         if replay.ending == "aborted" and tick == replay.engine.tick:
             continue
@@ -140,11 +158,15 @@ def _check_transcripts(replay: "_Replay", directory: Path) -> tuple[int, str | N
 
 
 def _check_call(
-    raw: bytes, seat: int, catalog: Catalog, unread: dict[tuple[int, int], list[Any]]
+    raw: bytes,
+    seat: int,
+    due: int | None,
+    catalog: Catalog,
+    unread: dict[tuple[int, int], list[Any]],
 ) -> str | None:
-    """Checks the transcript line `raw` of `seat` against the replay's agent commands
-    not yet read, `unread`, by seat and tick: `None` when it matches, else the
-    difference."""
+    """Checks the transcript line `raw` of `seat`, which must be of the round at tick
+    `due` (`None` past the last round), against the replay's agent commands not yet
+    read, `unread`, by seat and tick: `None` when it matches, else the difference."""
     try:
         line = json.loads(raw)
     except (ValueError, RecursionError):
@@ -153,6 +175,10 @@ def _check_call(
         return "not a JSON object"
     try:
         tick, recorded, issued = line["tick"], line["decision"], line["issued"]
+        if due is None:
+            return f"its tick is {_json(tick)}, past the match's rounds"
+        if tick != due:
+            return f"its tick is {_json(tick)}, and seat {seat}'s next round is at tick {due}"
         if line["timed_out"]:
             if recorded is not None:
                 return f"its call timed out, yet it has a decision, {_json(recorded)}"
@@ -206,8 +232,9 @@ class _Replay:
 
     def __init__(self) -> None:
         self.engine: Engine | None = None
-        # Each seat's kind, as the header gives it.
+        # Each seat's kind, as the header gives it, and the ticks between two rounds.
         self.kinds: list[str] = []
+        self.interval = 1
         # The tick of the last snapshot reproduced, and how many were.
         self.last: int | None = None
         self.snapshots = 0
@@ -271,6 +298,7 @@ class _Replay:
                     f"the header's seat {n} is {_json(seat)}, its config's {_json(configured)}"
                 )
         self.kinds = [seat["kind"] for seat in seats]
+        self.interval = decision_ticks(config.decision_interval)
         engine = Engine(line["seed"], max_game_secs=line["max_game_secs"])
         catalog = engine.catalog()
         for key in ("map_version", "balance_version"):

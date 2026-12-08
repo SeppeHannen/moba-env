@@ -558,13 +558,10 @@ def refused(transcripts: Transcripts) -> str:
 
 
 def dropped(transcripts: Transcripts) -> str:
-    """Seat 4's first line gone: its second then stands first, and the commands of the
-    first are in no line."""
+    """Seat 4's first line gone: its second then stands first, where the first round's
+    line is due."""
     del transcripts[4][0]
-    return (
-        "the replay has seat 4's commands at tick 0,"
-        ' [{"command":{"type":"follow","ally":3},"result":null}], in no transcript line'
-    )
+    return "transcripts/seat-4.jsonl line 1: its tick is 80, and seat 4's next round is at tick 0"
 
 
 def bot_seat(transcripts: Transcripts) -> str:
@@ -583,6 +580,72 @@ def test_a_tampered_transcript_does_not_verify(
     directory = tmp_path / "transcripts"
     transcripts = {n: lines(directory / f"seat-{n}.jsonl") for n in range(5)}
     mismatch = tamper(transcripts)
+    for n, calls in transcripts.items():
+        write(directory / f"seat-{n}.jsonl", calls)
+    report = verify_replay(tmp_path / "replay.jsonl")
+    assert (report.ok, report.ticks, report.snapshots_checked) == (False, 1200, 121)
+    assert report.mismatches == [mismatch]
+
+
+def no_invalid_line(transcripts: Transcripts) -> str:
+    """Seat 3's invalid second reply deleted, which issued nothing."""
+    assert transcripts[3][1]["decision"]["valid"] is False
+    del transcripts[3][1]
+    return "transcripts/seat-3.jsonl line 2: its tick is 160, and seat 3's next round is at tick 80"
+
+
+def no_last_line(transcripts: Transcripts) -> str:
+    del transcripts[3][-1]
+    return (
+        "transcripts/seat-3.jsonl ends after line 14, and seat 3's round at tick 1120 has no line"
+    )
+
+
+def invented_line(transcripts: Transcripts) -> str:
+    """Seat 3's invalid second reply made twice, which the replay has nothing against."""
+    transcripts[3].insert(2, transcripts[3][1])
+    return "transcripts/seat-3.jsonl line 3: its tick is 80, and seat 3's next round is at tick 160"
+
+
+def line_past_the_end(transcripts: Transcripts) -> str:
+    transcripts[3].append({**transcripts[3][-1], "tick": 1200, "game_secs": 60.0})
+    return "transcripts/seat-3.jsonl line 16: its tick is 1200, past the match's rounds"
+
+
+def no_transcript(transcripts: Transcripts) -> str:
+    del transcripts[3]
+    return "transcripts/seat-3.jsonl is missing, and seat 3's round at tick 0 has no line"
+
+
+def empty_transcript(transcripts: Transcripts) -> str:
+    transcripts[3] = []
+    return "transcripts/seat-3.jsonl is empty, and seat 3's round at tick 0 has no line"
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        no_invalid_line,
+        no_last_line,
+        invented_line,
+        line_past_the_end,
+        no_transcript,
+        empty_transcript,
+    ],
+)
+def test_a_transcript_must_have_one_line_a_round(
+    tmp_path: Path, tamper: Callable[[Transcripts], str]
+) -> None:
+    """Each model seat's transcript has a line for each round, at its tick, in order, so
+    a line deleted or added is caught though it issued nothing: here seat 3's, whose
+    replies are invalid but the first."""
+    seat_3 = Model(completion(json.dumps(REPLIES["bot"])), completion("nonsense"))
+    record(mixed(), tmp_path, adapters={3: seat_3})
+    directory = tmp_path / "transcripts"
+    transcripts = {n: lines(directory / f"seat-{n}.jsonl") for n in range(5)}
+    mismatch = tamper(transcripts)
+    for n in range(5):
+        (directory / f"seat-{n}.jsonl").unlink()
     for n, calls in transcripts.items():
         write(directory / f"seat-{n}.jsonl", calls)
     report = verify_replay(tmp_path / "replay.jsonl")
