@@ -286,6 +286,31 @@ def test_chat_reaches_teammates_next_round_only() -> None:
     assert [s["chat_messages"] for s in result["seats"]] == [1] + [0] * 9
 
 
+def test_a_seat_whose_call_timed_out_reads_what_it_missed_next_round() -> None:
+    """Seat 0 chats and pings in the first round. Seat 1's call of the second round,
+    which shows both, times out, so its third shows them again, as does no other's:
+    seat 2's invalid reply, like seat 3's valid one, was a reply to them."""
+    chat = json.dumps(
+        {
+            "chat": "ember now",
+            "actions": [{"type": "ping", "point": "ember pit", "kind": "objective"}],
+        }
+    )
+    models = scripted(
+        s0=Scripted(chat, "{}"),
+        s1=Scripted("{}", TIMED_OUT, "{}"),
+        s2=Scripted("{}", "nonsense", "{}"),
+    )
+    play(stubs(max_game_secs=16), adapters=models)
+
+    def shown(n: int) -> list[tuple[bool, bool]]:
+        return [("ember now" in u, "pinged objective" in u) for u in models[n].users]
+
+    assert shown(1) == [(False, False), (True, True), (True, True), (False, False)]
+    for n in (2, 3):
+        assert shown(n) == [(False, False), (True, True), (False, False), (False, False)]
+
+
 def test_chat_off_team_delivers_nothing() -> None:
     models = {n: Scripted(f'{{"chat": "from seat {n}"}}') for n in range(10)}
     result, rec = play(stubs(max_game_secs=12, chat={"blue": False, "red": True}), adapters=models)

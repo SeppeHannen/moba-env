@@ -163,9 +163,11 @@ async def run_match(
     one), its actions in order, then, with `auto_level`, the skill points left are spent
     by the champion's level order. An invalid reply or a timeout issues nothing from the
     model. The seat's next user message shows its notes (the last it wrote), its last
-    `history_decisions` decisions with what came of each, and, when its
-    team has chat on, the chat its teammates sent with their previous decisions. Only
-    the teammates a model plays read chat: a seat with none has chat off.
+    `history_decisions` decisions with what came of each, and, when its team has chat
+    on, the chat its teammates sent with their previous decisions. Only the teammates a
+    model plays read chat: a seat with none has chat off. A seat whose call timed out
+    never read its message, so its next one shows that chat again, and the
+    announcements and pings since the last round it replied in.
 
     The result: `winner`, `end_reason` (`"core_destroyed"`, `"time_cap"`, or
     `"aborted"`), `abort_reason` (why it was aborted, else `None`), `duration_secs`
@@ -265,7 +267,9 @@ def _plus(total: int | None, n: int | None) -> int | None:
 class _Seat:
     """A seat a model plays: its system prompt, the teammates who read its chat (those a
     model plays, when the team has chat on), what it carries from one round to the next,
-    and its counts."""
+    and its counts. Its `inbox` holds the chat it has not replied to yet, and `since`
+    the tick of the last round it replied in, from which on announcements and pings are
+    new to it."""
 
     seat: int
     team: str
@@ -275,6 +279,7 @@ class _Seat:
     history: deque[HistoryEntry]
     notes: str | None = None
     inbox: list[tuple[int, str]] = field(default_factory=list)
+    since: int = 0
     counts: _Counts = field(default_factory=_Counts)
 
 
@@ -317,8 +322,6 @@ class _Match:
                 history=deque(maxlen=config.history_decisions),
             )
         self.events_read = 0
-        # The tick of the previous round: announcements and pings from then on are new.
-        self.since = 0
         # Each model seat's adapter, once the match plays.
         self.players: dict[int, Adapter] = {}
 
@@ -330,7 +333,7 @@ class _Match:
 
     def _turn(self, seat: _Seat) -> tuple[dict[str, Any], str]:
         """`seat`'s observation now and its user message."""
-        obs = self.engine.observe(seat.seat, self.since)
+        obs = self.engine.observe(seat.seat, seat.since)
         turn = TurnInput(obs=obs, notes=seat.notes, history=list(seat.history), chat=seat.inbox)
         return obs, user_message(turn, self.catalog)
 
@@ -358,18 +361,25 @@ class _Match:
         turns = []
         for seat in self.seats.values():
             obs, user = self._turn(seat)
-            turns.append((seat, obs, user))
-            seat.inbox = []
-        self.since = tick
+            # The chat the message shows: what comes in this round goes after it.
+            turns.append((seat, obs, user, len(seat.inbox)))
         try:
             answers = await self.calls.round(
-                [(self.players[seat.seat], _messages(seat.system, user)) for seat, _, user in turns]
+                [
+                    (self.players[seat.seat], _messages(seat.system, user))
+                    for seat, _, user, _ in turns
+                ]
             )
         except RoundFailed as failed:
-            raise EndpointError(self._failure(failed, [seat for seat, _, _ in turns])) from None
-        for (seat, obs, user), answer in zip(turns, answers, strict=True):
+            raise EndpointError(self._failure(failed, [turn[0] for turn in turns])) from None
+        for (seat, obs, user, read), answer in zip(turns, answers, strict=True):
             seat.counts.add(answer)
             completion = answer.completion
+            if not completion.timed_out:
+                # A reply, even an invalid one, answered what the message showed; a
+                # timeout brought none, so the seat is shown it again next round.
+                del seat.inbox[:read]
+                seat.since = tick
             decision, issued, shown, results = self._decide(seat, completion)
             if self.config.auto_level:
                 self._auto_level(seat, obs["me"], issued)

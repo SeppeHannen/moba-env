@@ -347,6 +347,7 @@ Each failed attempt counts in the seat's `adapter_errors`, its tokens, if any, c
 Any other HTTP 4xx, such as 400, 401, 402, 403, 404, or 422, refuses the request itself (a parameter the model does not take, a key it does not accept, credits run out), so making it again cannot help, and the match is aborted at once.
 An aborted match's `result.json` has `end_reason` `"aborted"` and an `abort_reason` that names the seats, the endpoint (its model and base URL, never the key), the HTTP status, and what the endpoint said; the replay verifies up to where it stopped, and `run` exits with 1.
 A call that times out is the model's, as a slow model plays slowly: it counts as a timeout and keeps the previous standing order.
+As the model never read that call's message, its next one shows again the chat and the announcements and pings it held.
 
 ### Both sides of the map
 
@@ -373,7 +374,7 @@ A team table holds seat keys for its five seats, and two keys of its own:
 
 | Key | Default | What it sets |
 | --- | --- | --- |
-| `chat` | `true` | Team chat for the team: each model seat's chat line reaches its teammates at their next decision. Only teammates a model plays read chat, so a model seat whose teammates are all bots has chat off. |
+| `chat` | `true` | Team chat for the team: each model seat's chat line reaches its teammates at their next decision, or, for one whose call then times out, the decision after. Only teammates a model plays read chat, so a model seat whose teammates are all bots has chat off. |
 | `roles` | none | One table per role, `[teams.blue.roles.support]` and so on (`top`, `jungle`, `mid`, `bot`, `support`), with seat keys for that role's seat, over the team's. |
 
 The seat keys, and the kinds of seat that use each:
