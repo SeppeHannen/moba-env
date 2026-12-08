@@ -9,5 +9,5 @@ __all__ = ["HARNESS_VERSION", "Engine", "MobaEnv", "__version__", "bot_match_has
 # and `result.json` record. Bump it by one with every change to the parser, the prompts,
 # or the runner that alters what a transcript's reply reads again as: `verify` reads
 # again only the replies of transcripts recorded under this version, and refuses a
-# version above it or below 1, which this build never had.
+# header without a version, or with one above it or below 1, which this build never had.
 HARNESS_VERSION = 1

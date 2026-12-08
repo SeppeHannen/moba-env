@@ -46,14 +46,14 @@ before or while writing them. Each line's reply `text` must read again
 (`parse_decision`) as its recorded `decision`, or a call that timed out have none, and
 the commands it `issued`, with their results, must be the replay's agent commands for
 its seat at its tick, in order. A reply is read again only by the harness it was
-recorded by, the header's `harness_version` (`moba_env.HARNESS_VERSION`; a replay from
-before headers had one is read as 0), as an older one may read it otherwise: under an
-older one the report notes that it was not, and the rest is checked still. A version
-this build never had does not verify, at the header. Every agent command in the replay
-must be in a transcript line, but those of the round an aborted match stopped in, as the
-match can stop between issuing a decision and writing its line, and only a seat a model
-plays may have a transcript. Without the directory the replay is checked alone, and the
-report says so. `result.json` is not checked.
+recorded by, the header's `harness_version` (`moba_env.HARNESS_VERSION`), as an older
+one may read it otherwise: under an older one the report notes that it was not, and the
+rest is checked still. A header without a version, or with one this build never had,
+does not verify. Every agent command in the replay must be in a transcript line, but
+those of the round an aborted match stopped in, as the match can stop between issuing a
+decision and writing its line, and only a seat a model plays may have a transcript.
+Without the directory the replay is checked alone, and the report says so. `result.json`
+is not checked.
 """
 
 import dataclasses
@@ -274,8 +274,8 @@ class _Replay:
         self.models: list[int] = []
         self.round: int | None = None
         self.unleveled: list[int] = []
-        # The harness version the header records: 0 for one recorded before it did.
-        self.harness_version = 0
+        # The harness version the header records.
+        self.harness_version = HARNESS_VERSION
         # The tick of the last snapshot reproduced, and how many were.
         self.last: int | None = None
         self.snapshots = 0
@@ -342,15 +342,19 @@ class _Replay:
         self.models = [n for n, kind in enumerate(self.kinds) if kind != "bot"]
         self.interval = decision_ticks(config.decision_interval)
         self.auto_level = config.auto_level
-        # A header from before headers had a version has none: version 0, then.
-        self.harness_version = line.get("harness_version", 0)
-        if "harness_version" in line and not (
-            type(self.harness_version) is int and 1 <= self.harness_version <= HARNESS_VERSION
-        ):
-            raise _Mismatch(
-                f"recorded with harness version {_json(self.harness_version)}, which this build"
-                f" never had: it is at version {HARNESS_VERSION}"
+        # Every harness records its version, from 1 up to this build's.
+        version = line.get("harness_version")
+        if type(version) is not int or not 1 <= version <= HARNESS_VERSION:
+            shown = (
+                f"harness version {_json(version)}"
+                if "harness_version" in line
+                else "no harness version"
             )
+            raise _Mismatch(
+                f"recorded with {shown}, which this build never had:"
+                f" it is at version {HARNESS_VERSION}"
+            )
+        self.harness_version = version
         engine = Engine(line["seed"], max_game_secs=line["max_game_secs"])
         catalog = engine.catalog()
         for key in ("map_version", "balance_version"):

@@ -442,8 +442,8 @@ In a match directory, where the transcripts sit beside the replay, it checks the
 Each seat a model plays must have a transcript line for each round, at the round's tick, in order, but the round an aborted match stopped in, which may have a line or not.
 Each transcript line's reply must read again as the decision recorded beside it, and the commands the line issued, with their results, must be the replay's model commands for its seat and tick, in order.
 A reply is read again only by the harness that recorded it: the header's `harness_version` is `moba_env.HARNESS_VERSION`, bumped with every change to the parser, the prompts, or the runner that alters what a reply reads as.
-Under an older version, `verify` checks the rest but does not read the replies again, and its ok line says so: `...; transcripts recorded with harness version 0, this is 1: not re-parsed` (a replay from before headers had the version counts as 0).
-A version this build never had, as a newer build's, does not verify: `recorded with harness version 2, which this build never had: it is at version 1`.
+Under an older version, `verify` checks the rest but does not read the replies again, and its ok line says so: `...; transcripts recorded with harness version 1, this is 2: not re-parsed`.
+A header without a version, or with one this build never had, as a newer build's, does not verify: `recorded with harness version 2, which this build never had: it is at version 1`.
 Every model command in the replay must be in a transcript line, but those of the round an aborted match stopped in, as the match can stop between issuing a decision and writing its line.
 A replay on its own is checked alone, and `verify` says so; `result.json` is not checked.
 It exits with 0 when the replay reproduces the match, and with 1 and the first difference on stderr when it does not.

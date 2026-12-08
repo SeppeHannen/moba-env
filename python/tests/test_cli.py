@@ -504,27 +504,39 @@ def test_cli_verify_checks_the_transcripts_beside_the_replay(tmp_path: Path) -> 
         ' {"type":"push","lane":"mid"}, and its text reads as {"type":"push","lane":"top"}'
     )
 
-    # Recorded before headers had a harness version, its replies are not read again.
+    # A version no harness up to this one had is a mismatch at the header, as is none.
     lines = [json.loads(line) for line in replay.read_text().splitlines()]
-    del lines[0]["harness_version"]
-    replay.write_text("".join(json.dumps(line) + "\n" for line in lines))
-    run = moba_env("verify", replay)
-    assert run.returncode == 0, run.stderr
-    note = f"transcripts recorded with harness version 0, this is {HARNESS_VERSION}"
-    assert one_line(run.stdout) == (
-        f"{replay}: ok, 1200 ticks (1:00) reproduced, 121 snapshots checked,"
-        f" 75 transcript lines checked; {note}: not re-parsed"
-    )
+    for version in (HARNESS_VERSION + 1, None):
+        if version is None:
+            del lines[0]["harness_version"]
+            shown = "no harness version"
+        else:
+            lines[0]["harness_version"] = version
+            shown = f"harness version {version}"
+        replay.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        run = moba_env("verify", replay)
+        assert run.returncode == 1
+        assert one_line(run.stderr) == (
+            f"{replay}: does not verify, 0 ticks (0:00) reproduced, 0 snapshots checked:"
+            f" line 1: recorded with {shown}, which this build never had:"
+            f" it is at version {HARNESS_VERSION}"
+        )
 
-    # A version no harness up to this one had is a mismatch at the header.
-    lines[0]["harness_version"] = HARNESS_VERSION + 1
-    replay.write_text("".join(json.dumps(line) + "\n" for line in lines))
-    run = moba_env("verify", replay)
-    assert run.returncode == 1
-    assert one_line(run.stderr) == (
-        f"{replay}: does not verify, 0 ticks (0:00) reproduced, 0 snapshots checked: line 1:"
-        f" recorded with harness version {HARNESS_VERSION + 1}, which this build never had:"
-        f" it is at version {HARNESS_VERSION}"
+
+def test_cli_verify_says_in_its_ok_line_that_an_older_harness_s_replies_were_not_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """For a build at version 2, a match recorded at version 1 verifies, and the ok line
+    itself says its replies were not read again."""
+    out = tmp_path / "out"
+    assert moba_env("run", short("stub.toml", tmp_path, 60), "--out", out).returncode == 0
+    monkeypatch.setattr("moba_env.replay.HARNESS_VERSION", 2)
+    replay = out / "replay.jsonl"
+    assert main(["verify", str(replay)]) == 0
+    assert capsys.readouterr().out == (
+        f"{replay}: ok, 1200 ticks (1:00) reproduced, 121 snapshots checked,"
+        " 75 transcript lines checked;"
+        " transcripts recorded with harness version 1, this is 2: not re-parsed\n"
     )
 
 
