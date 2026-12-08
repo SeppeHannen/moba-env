@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 import pytest
 
-from moba_env.llm.adapter import Completion, OpenAICompatibleAdapter, StubAdapter
+from moba_env.llm.adapter import Completion, OpenAICompatibleAdapter, StubAdapter, spending_wait
 from moba_env.llm.errors import ConfigError
 
 MESSAGES = [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]
@@ -173,6 +173,24 @@ def test_a_redirect_is_not_followed_and_says_where_it_points(status: int) -> Non
 
     c = run(adapter(handler, retries=3))
     assert (c.status, c.error, len(calls)) == (status, f"HTTP {status} to {location}: moved", 1)
+
+
+@pytest.mark.parametrize(
+    ("status", "retry_after_header", "waits"),
+    [
+        (402, True, True),
+        (402, False, False),
+        (401, True, False),
+        (429, True, False),
+        (None, True, False),
+    ],
+)
+def test_only_a_402_that_says_when_to_try_again_is_a_spending_wait(
+    status: int | None, retry_after_header: bool, waits: bool
+) -> None:
+    """The one rule both the adapter's retries and the round's go by; a 429 is a wait
+    of its own, with the header or without."""
+    assert spending_wait(status, retry_after_header) is waits
 
 
 def test_retries_429_then_succeeds() -> None:

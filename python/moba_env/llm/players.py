@@ -17,6 +17,7 @@ from moba_env.llm.adapter import (
     Messages,
     OpenAICompatibleAdapter,
     StubAdapter,
+    spending_wait,
 )
 from moba_env.llm.config import MatchConfig, SeatConfig
 from moba_env.llm.errors import ConfigError, PreflightError
@@ -223,10 +224,9 @@ def refused(completion: Completion) -> bool:
     """Whether the failed call `completion` was refused for its request itself, so that
     made again it would be refused again: an HTTP 3xx, a redirect, which says the base
     URL is wrong, or a 4xx but those in `RETRIED_4XX` and a 402 with a `Retry-After`
-    header. That 402 is a limit on spending that clears, as OpenRouter's in-flight budget
-    does once running requests settle; a 402 without it, as when credits run out, is not."""
+    header, a limit on spending that clears (`adapter.spending_wait`)."""
     status = completion.status
-    if status == 402 and completion.retry_after_header:
+    if spending_wait(status, completion.retry_after_header):
         return False
     return status is not None and 300 <= status < 500 and status not in RETRIED_4XX
 

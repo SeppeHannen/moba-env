@@ -25,6 +25,7 @@ __all__ = [
     "StubAdapter",
     "check_base_url",
     "check_extra",
+    "spending_wait",
 ]
 
 MAX_ERROR_BODY_CHARS = 500
@@ -229,9 +230,7 @@ class OpenAICompatibleAdapter:
             else:
                 status = state.status = response.status_code
                 state.retry_after_header = "Retry-After" in response.headers
-                # A 402 that says when to try again is a limit on spending that clears, as
-                # OpenRouter's in-flight budget does once running requests settle.
-                limited = status == 429 or (status == 402 and state.retry_after_header)
+                limited = status == 429 or spending_wait(status, state.retry_after_header)
                 state.rate_limited |= limited
                 if limited or status >= 500:
                     state.last_error = _http_error(response, self._api_key)
@@ -288,6 +287,15 @@ def _quote(text: str, secret: str | None) -> str:
     if secret:
         text = text.replace(secret, "[redacted]")
     return text[:MAX_ERROR_BODY_CHARS]
+
+
+def spending_wait(status: int | None, retry_after_header: bool) -> bool:
+    """Whether a response of HTTP `status`, with a `Retry-After` header or without, is a
+    limit on spending that clears, to wait out as a 429 is: a 402 that says when to try
+    again, as OpenRouter's in-flight budget does once the requests running at once
+    settle. A 402 without the header, as when credits run out, refuses the request. The
+    adapter's retries and the round's (`players.refused`) both go by this."""
+    return status == 402 and retry_after_header
 
 
 def check_base_url(base_url: str, path: str = "base_url") -> None:
