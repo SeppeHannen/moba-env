@@ -396,10 +396,15 @@ def test_cli_config_error_exits_1(tmp_path: Path, config: str | None, message: s
     assert not out.exists()
 
 
+# The variables that hold the keys of the model configs in `matches/`.
+KEY_VARS = ("QWEN_API_KEY", "INKLING_API_KEY", "OPENROUTER_API_KEY")
+
+
 @pytest.mark.parametrize(
-    ("flags", "printed", "message"),
+    ("config", "flags", "printed", "message"),
     [
         (
+            "qwen-vs-inkling.toml",
             [],
             "preflight: checking 2 endpoints\n",
             (
@@ -407,18 +412,39 @@ def test_cli_config_error_exits_1(tmp_path: Path, config: str | None, message: s
                 ' seats 5, 6, 7, 8, 9: api key env var "INKLING_API_KEY" is not set'
             ),
         ),
-        (["--no-preflight"], "", 'error: seat 0: api key env var "QWEN_API_KEY" is not set'),
+        (
+            "qwen-vs-inkling.toml",
+            ["--no-preflight"],
+            "",
+            'error: seat 0: api key env var "QWEN_API_KEY" is not set',
+        ),
+        (
+            "first-match.toml",
+            [],
+            "preflight: checking 2 endpoints\n",
+            (
+                "error: seats 0, 1, 2, 3, 4, 5, 6, 7, 8, 9:"
+                ' api key env var "OPENROUTER_API_KEY" is not set'
+            ),
+        ),
+        (
+            "first-match.toml",
+            ["--no-preflight"],
+            "",
+            'error: seat 0: api key env var "OPENROUTER_API_KEY" is not set',
+        ),
     ],
-    ids=["preflight", "no preflight"],
+    ids=["template", "template, no preflight", "first match", "first match, no preflight"],
 )
 def test_cli_preflight_error_exits_1(
-    tmp_path: Path, flags: list[str], printed: str, message: str
+    tmp_path: Path, config: str, flags: list[str], printed: str, message: str
 ) -> None:
-    """The template, run before its keys are exported, stops before the match starts.
-    The preflight says first what it checks, as it can take as long as a call."""
-    env = {k: v for k, v in os.environ.items() if k not in ("QWEN_API_KEY", "INKLING_API_KEY")}
+    """A model config, run before its keys are exported, stops before the match starts:
+    the template, and the first match, whose two endpoints share one key. The preflight
+    says first what it checks, as it can take as long as a call."""
+    env = {k: v for k, v in os.environ.items() if k not in KEY_VARS}
     out = tmp_path / "out"
-    run = moba_env("run", MATCHES / "qwen-vs-inkling.toml", "--out", out, *flags, env=env)
+    run = moba_env("run", MATCHES / config, "--out", out, *flags, env=env)
     assert run.returncode == 1
     assert one_line(run.stderr) == message
     assert run.stdout == printed
