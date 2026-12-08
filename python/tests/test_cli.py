@@ -650,6 +650,79 @@ def test_cli_full_disk_exits_1_with_one_line(tmp_path: Path) -> None:
     assert (report.ok, report.ticks) == (True, 1190)
 
 
+# `moba-env` on a disk that fills up as the match is aborted: `FileRecorder.abort`
+# writes nothing.
+ABORT_FAILS = """
+import errno, os, sys
+from moba_env.llm.record import FileRecorder
+
+def abort(self, reason, result):
+    part = str(self.out_dir / "result.json.part")
+    raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), part)
+
+FileRecorder.abort = abort
+from moba_env.__main__ import main
+sys.exit(main(sys.argv[1:]))
+"""
+
+
+def abort_fails(tmp_path: Path, config: Path, out: Path) -> subprocess.Popen[str]:
+    script = tmp_path / "abort_fails.py"
+    script.write_text(ABORT_FAILS)
+    return subprocess.Popen(
+        [sys.executable, script, "run", config, "--out", out, "--no-preflight"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def test_cli_says_when_recording_a_refused_match_s_abort_failed(tmp_path: Path) -> None:
+    """The match is aborted as its calls are refused, and the abort cannot be recorded:
+    the one line says both, and does not claim the directory holds the match."""
+    with serving(lambda _: (401, {"error": "bad key"}, 0.0)) as base_url:
+        config = tmp_path / "refused.toml"
+        config.write_text(
+            "seed = 1\nmax_game_secs = 60\n"
+            f'[teams.blue]\nkind = "llm"\nbase_url = "{base_url}"\nmodel = "m"\n'
+            '[teams.red]\nkind = "bot"\n'
+        )
+        out = tmp_path / "out"
+        with abort_fails(tmp_path, config, out) as run:
+            _, stderr = run.communicate(timeout=60)
+    assert run.returncode == 1
+    assert one_line(stderr) == (
+        "error: the match was aborted at 0:00: model calls refused: seats 0, 1, 2, 3, 4"
+        f' (m at {base_url}): HTTP 401: {{"error": "bad key"}}; recording the abort failed'
+        f" too: OSError: [Errno 28] No space left on device: '{out / 'result.json.part'}'"
+    )
+
+
+@pytest.mark.parametrize(
+    ("signum", "interrupted"),
+    [(signal.SIGINT, "interrupted"), (signal.SIGTERM, "interrupted by SIGTERM")],
+    ids=["SIGINT", "SIGTERM"],
+)
+def test_cli_says_when_recording_a_stopped_match_s_abort_failed(
+    tmp_path: Path, signum: signal.Signals, interrupted: str
+) -> None:
+    out = tmp_path / "out"
+    with abort_fails(tmp_path, MATCHES / "bots.toml", out) as run:
+        assert run.stdout is not None
+        for line in run.stdout:
+            if PROGRESS.match(line):
+                break
+        run.send_signal(signum)
+        _, stderr = run.communicate(timeout=60)
+    assert run.returncode == 128 + signum, stderr
+    line = one_line(stderr)
+    assert re.fullmatch(
+        rf"{interrupted}: the match was aborted at \d+:\d\d; recording the abort failed too:"
+        r" OSError: \[Errno 28\] No space left on device: '.*'",
+        line,
+    ), line
+
+
 # `moba-env` with a SIGTERM sent to itself at a point where the match is over: after
 # `FileRecorder.finish` has written it, or as `asyncio.run` closes its loop.
 TERM_AT = """

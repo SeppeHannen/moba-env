@@ -22,8 +22,9 @@ kept failing (DIR then holds it so far, and `result.json` says why) or because D
 could not be written, as on a full disk, or a replay that does not verify. Ctrl-C,
 SIGTERM, or SIGHUP aborts a match, which leaves DIR holding it so far (`result.json`
 says `aborted`, and the replay verifies), and exits with 128 plus the signal's number:
-130, 143, or 129. One that comes once the match has ended leaves it ended, and says
-so. A signal the process was started ignoring, as `nohup` ignores SIGHUP, stays
+130, 143, or 129. Should recording the abort fail too, the message says so rather
+than that DIR holds the match. A signal that comes once the match has ended leaves it
+ended, and says so. A signal the process was started ignoring, as `nohup` ignores SIGHUP, stays
 ignored. Output nothing reads any more, as under `| head`, stops being printed, and
 the match plays on.
 """
@@ -168,10 +169,8 @@ def _run(config_path: Path, out: Path, clocks: Clocks, *, preflight: bool) -> in
         raise _Failure(e) from None
     except EndpointError as e:
         assert progress.snap is not None
-        raise _Failure(
-            f"the match was aborted at {_clock(progress.snap['game_secs'])}: {e};"
-            f" {out} holds the match so far"
-        ) from None
+        aborted = f"the match was aborted at {_clock(progress.snap['game_secs'])}: {e}"
+        raise _Failure(_aborted(aborted, e, out)) from None
     except OSError as e:
         # The recorder's, as printing never raises (`_say`): the disk is full, or `out`
         # went away.
@@ -180,18 +179,18 @@ def _run(config_path: Path, out: Path, clocks: Clocks, *, preflight: bool) -> in
         if progress.snap is not None:
             message = f"the match was aborted at {_clock(progress.snap['game_secs'])}: {message}"
         raise _Failure(message) from None
-    except KeyboardInterrupt:
-        return _stopped(signal.SIGINT, progress, out)
-    except asyncio.CancelledError:
+    except KeyboardInterrupt as e:
+        return _stopped(signal.SIGINT, progress, out, e)
+    except asyncio.CancelledError as e:
         if stopper.received is None:
             raise
-        return _stopped(stopper.received, progress, out)
+        return _stopped(stopper.received, progress, out, e)
     finally:
         for s in caught:
             signal.signal(s, previous[s])
     if stopper.received is not None:
         # It came as `asyncio.run` ended, once the match's task was done.
-        return _stopped(stopper.received, progress, out)
+        return _stopped(stopper.received, progress, out, None)
     _summary(result, progress)
     _say(f"\nwrote {out}")
     return 0
@@ -207,9 +206,11 @@ async def _play(
     return await run_match(config, recorder=recorder, preflight=preflight, clocks=clocks)
 
 
-def _stopped(signum: signal.Signals, progress: "_Progress", out: Path) -> int:
-    """Says that `signum` stopped the run, and whether the match had ended, was aborted,
-    or had not started; returns the exit code for it."""
+def _stopped(
+    signum: signal.Signals, progress: "_Progress", out: Path, error: BaseException | None
+) -> int:
+    """Says that `signum` stopped the run, raising `error` if anything, and whether the
+    match had ended, was aborted, or had not started; returns the exit code for it."""
     interrupted = "interrupted" if signum == signal.SIGINT else f"interrupted by {signum.name}"
     if progress.result is not None:
         _say(
@@ -219,12 +220,21 @@ def _stopped(signum: signal.Signals, progress: "_Progress", out: Path) -> int:
     elif progress.snap is None:
         _say(f"{interrupted} before the match started", err=True)
     else:
-        _say(
-            f"{interrupted}: the match was aborted at {_clock(progress.snap['game_secs'])};"
-            f" {out} holds the match so far",
-            err=True,
-        )
+        aborted = f"{interrupted}: the match was aborted at {_clock(progress.snap['game_secs'])}"
+        _say(_aborted(aborted, error, out), err=True)
     return 128 + signum
+
+
+def _aborted(message: str, error: BaseException | None, out: Path) -> str:
+    """`message`, saying the match was aborted, then the note that recording the abort
+    failed too, if `error` has one, else that `out` holds the match so far. The note can
+    be on what `error` was raised in the handling of: for Ctrl-C, `asyncio.run` cancels
+    the match, then raises a `KeyboardInterrupt` of its own."""
+    notes: list[str] = []
+    while error is not None:
+        notes += getattr(error, "__notes__", [])
+        error = error.__context__
+    return "; ".join([message, *notes]) if notes else f"{message}; {out} holds the match so far"
 
 
 def _verify(replay: Path) -> int:
