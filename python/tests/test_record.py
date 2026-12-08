@@ -816,6 +816,63 @@ class FailsAt(FileRecorder):
         super().snapshot(snap)
 
 
+class DiskFull(FailsAt):
+    """A `FailsAt` on a disk that is then full, so that `result.json` fails to write
+    too, as do the replay's lines after the first `lines_left`."""
+
+    def __init__(self, out_dir: Path, where: str, tick: int, lines_left: int) -> None:
+        super().__init__(out_dir, where, tick)
+        self.lines_left = lines_left
+        self.full = False
+
+    def snapshot(self, snap: dict[str, Any]) -> None:
+        try:
+            super().snapshot(snap)
+        except OSError:
+            self.full = True
+            raise
+
+    def _write(self, line: dict[str, Any]) -> None:
+        if self.full:
+            if self.lines_left == 0:
+                raise OSError("disk still full")
+            self.lines_left -= 1
+        super()._write(line)
+
+    def _write_result(self, result: dict[str, Any]) -> None:
+        if self.full:
+            raise OSError("no room for result.json")
+        super()._write_result(result)
+
+
+def test_an_abort_that_cannot_record_all_of_itself_records_what_it_can(tmp_path: Path) -> None:
+    """With `result.json` failing to write, the replay's tail is still written and every
+    file closed; the error raised is the match's, which says that recording the abort
+    failed too."""
+    recorder = DiskFull(tmp_path, "snapshot", 80, lines_left=3)
+    with pytest.raises(OSError, match="disk full") as raised:
+        asyncio.run(run_match(parse_config(mixed(8)), recorder=recorder))
+    assert raised.value.__notes__ == [
+        "recording the abort failed too: OSError: no room for result.json"
+    ]
+    assert not (tmp_path / "result.json").exists()
+    assert recorder._replay is None and recorder._transcripts == {}
+    assert lines(tmp_path / "replay.jsonl")[-1]["type"] == "aborted"
+    report = verify_replay(tmp_path / "replay.jsonl")
+    assert (report.ok, report.ticks) == (True, 70)
+
+
+def test_an_abort_whose_replay_tail_fails_still_writes_its_result(tmp_path: Path) -> None:
+    recorder = DiskFull(tmp_path, "snapshot", 80, lines_left=0)
+    recorder._write_result = super(DiskFull, recorder)._write_result  # type: ignore[method-assign]
+    with pytest.raises(OSError, match="disk full") as raised:
+        asyncio.run(run_match(parse_config(mixed(8)), recorder=recorder))
+    assert raised.value.__notes__ == ["recording the abort failed too: OSError: disk still full"]
+    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    assert (result["end_reason"], result["abort_reason"]) == ("aborted", "OSError: disk full")
+    assert recorder._replay is None
+
+
 def record_aborted(text: str, out: Path, where: str, tick: int, seat: int | None = None) -> None:
     with pytest.raises(OSError, match="disk full"):
         asyncio.run(run_match(parse_config(text), recorder=FailsAt(out, where, tick, seat)))

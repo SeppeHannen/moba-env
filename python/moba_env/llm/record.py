@@ -136,11 +136,18 @@ class FileRecorder:
         self._close()
 
     def abort(self, reason: str, result: dict[str, Any]) -> None:
+        """Writes `result.json` and the replay's tail, each whether or not the other
+        could be, as when the disk is full, then closes every file; raises the first
+        failure."""
+        failures: list[Exception] = []
         try:
             self._write_result(result)
-            # `start` may have failed before the replay was opened.
-            engine = self._engine
-            if self._replay is not None and engine is not None:
+        except Exception as e:  # noqa: BLE001 - raised below, once the rest is tried
+            failures.append(e)
+        # `start` may have failed before the replay was opened.
+        engine = self._engine
+        if self._replay is not None and engine is not None:
+            try:
                 # What the round or step the match stopped in issued and played,
                 # which never reached `commands` or `events`.
                 self.commands(engine.drain_command_log())
@@ -149,8 +156,14 @@ class FileRecorder:
                 self._write(
                     {"type": "aborted", "reason": reason, "tick": engine.tick, "seat_stats": stats}
                 )
-        finally:
+            except Exception as e:  # noqa: BLE001 - raised below, once the files are closed
+                failures.append(e)
+        try:
             self._close()
+        except Exception as e:  # noqa: BLE001 - raised below, after the first
+            failures.append(e)
+        if failures:
+            raise failures[0]
 
     def _write(self, line: dict[str, Any]) -> None:
         """Writes `line` to `replay.jsonl`."""
@@ -160,15 +173,27 @@ class FileRecorder:
     def _write_result(self, result: dict[str, Any]) -> None:
         path = self.out_dir / "result.json"
         part = path.with_name("result.json.part")
-        part.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        try:
+            part.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            # A part cut short by a full disk is no result.
+            part.unlink(missing_ok=True)
+            raise
         part.replace(path)
 
     def _close(self) -> None:
-        files = [self._replay, *self._transcripts.values()]
+        """Closes every file, even when closing one fails, as flushing it can on a full
+        disk; raises the first failure."""
+        files = [f for f in [self._replay, *self._transcripts.values()] if f is not None]
         self._replay, self._transcripts = None, {}
+        failure = None
         for f in files:
-            if f is not None:
+            try:
                 f.close()
+            except OSError as e:
+                failure = failure or e
+        if failure is not None:
+            raise failure
 
 
 def _dropped(attempt: Completion) -> dict[str, Any]:

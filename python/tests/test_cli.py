@@ -554,6 +554,63 @@ def test_cli_leaves_an_ignored_sighup_ignored(tmp_path: Path) -> None:
     assert json.loads((out / "result.json").read_text())["end_reason"] == "time_cap"
 
 
+# `moba-env` on a disk that fills up as the snapshot at tick 1200 is written: that write
+# fails, and then so does `result.json`'s.
+DISK_FULL = """
+import errno, os, sys
+from moba_env.llm.record import FileRecorder
+
+full = False
+
+def snapshot(original):
+    def patched(self, snap):
+        global full
+        full = full or snap["tick"] == 1200
+        if full:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        original(self, snap)
+    return patched
+
+def write_result(original):
+    def patched(self, result):
+        if full:
+            part = str(self.out_dir / "result.json.part")
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), part)
+        original(self, result)
+    return patched
+
+FileRecorder.snapshot = snapshot(FileRecorder.snapshot)
+FileRecorder._write_result = write_result(FileRecorder._write_result)
+from moba_env.__main__ import main
+sys.exit(main(sys.argv[1:]))
+"""
+
+
+def test_cli_full_disk_exits_1_with_one_line(tmp_path: Path) -> None:
+    """A disk that fills up mid-match aborts it with one line naming the error, and that
+    `result.json` could not be written either; what could be written of the replay is,
+    and verifies."""
+    script = tmp_path / "disk_full.py"
+    script.write_text(DISK_FULL)
+    out = tmp_path / "out"
+    run = subprocess.run(
+        [sys.executable, script, "run", MATCHES / "bots.toml", "--out", out],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert run.returncode == 1
+    assert one_line(run.stderr) == (
+        f"error: the match was aborted at 0:59: cannot write to {out}: No space left on device;"
+        " recording the abort failed too: OSError: [Errno 28] No space left on device:"
+        f" '{out / 'result.json.part'}'"
+    )
+    assert not (out / "result.json").exists()
+    report = verify_replay(out / "replay.jsonl")
+    assert (report.ok, report.ticks) == (True, 1190)
+
+
 # `moba-env` with a SIGTERM sent to itself at a point where the match is over: after
 # `FileRecorder.finish` has written it, or as `asyncio.run` closes its loop.
 TERM_AT = """

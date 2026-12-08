@@ -16,12 +16,13 @@ match, and its transcripts too when they sit beside it, or that there were none.
 Both exit with 0 when all is well. They exit with 1 and a one-line message on stderr
 for a config that cannot be played, a failed preflight, an out path that is a file or a
 directory that is not empty, a match aborted because its model calls were refused or
-kept failing (DIR then holds it so far, and `result.json` says why), or a replay that
-does not verify. Ctrl-C, SIGTERM, or SIGHUP aborts a match, which leaves DIR holding it
-so far (`result.json` says `aborted`, and the replay verifies), and exits with 128 plus
-the signal's number: 130, 143, or 129. One that comes once the match has ended leaves
-it ended, and says so. A signal the process was started ignoring, as `nohup` ignores
-SIGHUP, stays ignored.
+kept failing (DIR then holds it so far, and `result.json` says why) or because DIR
+could not be written, as on a full disk, or a replay that does not verify. Ctrl-C,
+SIGTERM, or SIGHUP aborts a match, which leaves DIR holding it so far (`result.json`
+says `aborted`, and the replay verifies), and exits with 128 plus the signal's number:
+130, 143, or 129. One that comes once the match has ended leaves it ended, and says
+so. A signal the process was started ignoring, as `nohup` ignores SIGHUP, stays
+ignored.
 """
 
 import argparse
@@ -167,6 +168,13 @@ def _run(config_path: Path, out: Path, clocks: Clocks, *, preflight: bool) -> in
             f"the match was aborted at {_clock(progress.snap['game_secs'])}: {e};"
             f" {out} holds the match so far"
         ) from None
+    except OSError as e:
+        # Only the recorder writes files: the disk is full, or `out` went away.
+        where = f"cannot write {e.filename}" if e.filename else f"cannot write to {out}"
+        message = "; ".join([f"{where}: {e.strerror or e}", *getattr(e, "__notes__", [])])
+        if progress.snap is not None:
+            message = f"the match was aborted at {_clock(progress.snap['game_secs'])}: {message}"
+        raise _Failure(message) from None
     except KeyboardInterrupt:
         return _stopped(signal.SIGINT, progress, out)
     except asyncio.CancelledError:

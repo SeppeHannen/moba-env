@@ -86,7 +86,8 @@ class Recorder(Protocol):
     when there are some), then `snapshot` at a multiple of 10 ticks or the game's end.
     Last comes `finish` with the result, or, when anything raises after `start`
     (`finish` included), `abort` with why and the result so far (its `end_reason`
-    `"aborted"`), before the exception goes on.
+    `"aborted"`), before the exception goes on; should `abort` raise too, the exception
+    that goes on is still the first, with a note saying so.
     """
 
     def start(self, config: MatchConfig, catalog: Catalog, engine: Engine) -> None: ...
@@ -375,7 +376,10 @@ class _Match:
             recorder.finish(result)
         except BaseException as e:
             reason = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
-            recorder.abort(reason, self._result(abort_reason=reason))
+            try:
+                recorder.abort(reason, self._result(abort_reason=reason))
+            except Exception as failure:  # noqa: BLE001 - the match's error is the one to raise
+                e.add_note(f"recording the abort failed too: {type(failure).__name__}: {failure}")
             raise
         return result
 
