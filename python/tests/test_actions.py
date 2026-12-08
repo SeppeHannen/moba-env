@@ -292,6 +292,7 @@ def assert_invalid(decision: Decision, failure: str) -> None:
         chat=None,
         chat_truncated=False,
         notes=None,
+        notes_truncated=False,
         errors=[],
     )
 
@@ -398,6 +399,7 @@ def test_empty_object_or_null_keys_is_an_empty_valid_decision(catalog: Catalog) 
             chat=None,
             chat_truncated=False,
             notes=None,
+            notes_truncated=False,
             errors=[],
         )
 
@@ -727,8 +729,9 @@ def test_chat_cut_to_200_and_flagged(catalog: Catalog) -> None:
 
 def test_notes_cut_to_2000(catalog: Catalog) -> None:
     decision = parse(catalog, {"notes": "n" * 2500})
-    assert decision.notes == "n" * 2000
-    assert parse(catalog, {"notes": "n" * 2000}).notes == "n" * 2000
+    assert (decision.notes, decision.notes_truncated) == ("n" * 2000, True)
+    kept = parse(catalog, {"notes": "n" * 2000})
+    assert (kept.notes, kept.notes_truncated) == ("n" * 2000, False)
     assert decision.errors == []
 
 

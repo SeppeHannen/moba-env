@@ -45,7 +45,7 @@ class Decision:
     none of which makes it raise: each order or action that could not be read is
     dropped, with a line in `errors` for the model's next turn. `standing_order` is
     `None` when the decision keeps the current one; `chat` and `notes` are already cut
-    to their limits, `chat_truncated` saying whether the chat was.
+    to their limits, `chat_truncated` and `notes_truncated` saying whether each was.
     """
 
     valid: bool
@@ -55,6 +55,7 @@ class Decision:
     chat: str | None
     chat_truncated: bool
     notes: str | None
+    notes_truncated: bool
     errors: list[str]
 
 
@@ -456,12 +457,13 @@ def parse_decision(text: str | None, seat: int, catalog: Catalog) -> Decision:
         chat=None if chat is None else chat[:MAX_CHAT_CHARS],
         chat_truncated=chat is not None and len(chat) > MAX_CHAT_CHARS,
         notes=None if notes is None else notes[:MAX_NOTES_CHARS],
+        notes_truncated=notes is not None and len(notes) > MAX_NOTES_CHARS,
         errors=[_clean(error) for error in errors],
     )
 
 
 def _invalid(failure: str) -> Decision:
-    return Decision(False, _clean(failure), None, [], None, False, None, [])
+    return Decision(False, _clean(failure), None, [], None, False, None, False, [])
 
 
 def _text(decision: dict[str, Any], key: str, errors: list[str]) -> str | None:

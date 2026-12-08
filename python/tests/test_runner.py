@@ -17,7 +17,7 @@ import pytest
 
 from moba_env import Engine
 from moba_env.catalog import Catalog
-from moba_env.llm.actions import MAX_CHAT_CHARS
+from moba_env.llm.actions import MAX_CHAT_CHARS, MAX_NOTES_CHARS
 from moba_env.llm.adapter import Completion, Messages, OpenAICompatibleAdapter
 from moba_env.llm.config import MatchConfig, SeatConfig, parse_config
 from moba_env.llm.errors import ConfigError, PreflightError
@@ -477,6 +477,18 @@ def test_a_cut_chat_is_reported_to_its_sender() -> None:
     assert f'seat 1 blue jungle thorn: "{kept}"' in models[0].users[1].splitlines()
     # With chat off nothing is sent, so nothing was cut.
     assert history(models[6].users[1]) == [f'0:00 {{"chat": "{kept}"}}']
+
+
+def test_cut_notes_are_reported() -> None:
+    """Notes over the limit are kept cut, as chat is, and the model is told."""
+    long = json.dumps({"notes": "n" * (MAX_NOTES_CHARS + 1)})
+    models = scripted(s2=Scripted(long, "{}"))
+    play(stubs(max_game_secs=8), adapters=models)
+    kept = "n" * MAX_NOTES_CHARS
+    assert f"your notes: {kept}" in models[2].users[1].splitlines()
+    assert history(models[2].users[1]) == [
+        f"0:00 {{}} -> notes: cut to {MAX_NOTES_CHARS} characters"
+    ]
 
 
 def ranks_by_order(order: list[str], level: int) -> list[int]:

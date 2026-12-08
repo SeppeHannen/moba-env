@@ -20,7 +20,7 @@ from typing import Any, Protocol
 
 from moba_env._core import Engine
 from moba_env.catalog import Catalog
-from moba_env.llm.actions import MAX_CHAT_CHARS, Decision, parse_decision
+from moba_env.llm.actions import MAX_CHAT_CHARS, MAX_NOTES_CHARS, Decision, parse_decision
 from moba_env.llm.adapter import Adapter, Completion
 from moba_env.llm.config import MatchConfig, SeatConfig, decision_ticks
 from moba_env.llm.errors import ConfigError
@@ -373,6 +373,8 @@ class _Match:
         results += decision.errors
         if decision.notes is not None:
             seat.notes = decision.notes
+            if decision.notes_truncated:
+                results.append(f"notes: cut to {MAX_NOTES_CHARS} characters")
         if decision.chat and seat.chat_readers:
             counts.chat_messages += 1
             for mate in self.seats.values():
