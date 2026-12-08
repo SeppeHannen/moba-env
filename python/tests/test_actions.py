@@ -1,5 +1,6 @@
 """The catalog's name lookups and the decision parser: what a model's reply becomes."""
 
+import itertools
 import json
 import random
 import time
@@ -11,6 +12,8 @@ import pytest
 from moba_env import Engine
 from moba_env.catalog import Catalog
 from moba_env.llm.actions import (
+    _ACTIONS,
+    _ORDERS,
     EXAMPLE_DECISIONS,
     MAX_REPLY_CHARS,
     Decision,
@@ -1048,6 +1051,57 @@ def test_any_decision_issues_without_raising(catalog: Catalog) -> None:
                 errors += len(decision.errors)
     # Both paths are well exercised (about 1,000 elements read and 56,000 errors).
     assert read > 500 and errors > 20_000
+
+
+# A value each command key takes, as a model might write it.
+KEY_VALUES: dict[str, Any] = {
+    "point": "top river",
+    "target": "#3",
+    "unit": 3,
+    "cast": ["q", "e"],
+    "lane": "Top",
+    "camp": "blue haste camp",
+    "objective": "ember",
+    "ally": "jungle",
+    "ability": "q",
+    "item": "Health Potion",
+}
+KIND_VALUES = {"place_ward": "sentry", "ping": "danger"}
+
+
+def command_forms() -> Iterator[tuple[str, dict[str, Any]]]:
+    """Every command type, as a standing order or an action, with each optional key
+    absent, null, or given (cast never with both a unit and a point)."""
+    for where, commands in (("standing_order", _ORDERS), ("actions", _ACTIONS)):
+        for kind, keys in commands.items():
+            values = {key: KIND_VALUES[kind] if key == "kind" else KEY_VALUES[key] for key in keys}
+            optional = [key for key, spec in keys.items() if spec.optional]
+            for choices in itertools.product(["absent", "null", "given"], repeat=len(optional)):
+                form = {"type": kind}
+                form |= {key: values[key] for key, spec in keys.items() if not spec.optional}
+                for key, choice in zip(optional, choices, strict=True):
+                    if choice != "absent":
+                        form[key] = values[key] if choice == "given" else None
+                if not (kind == "cast" and form.get("unit") and form.get("point")):
+                    yield where, form
+
+
+def test_every_parsed_command_is_the_one_the_engine_logs(catalog: Catalog) -> None:
+    """A parsed command is in the canonical form the command log gives back, so a
+    transcript's `issued` and the replay agree on every command a model can write."""
+    forms = list(command_forms())
+    for where, form in forms:
+        decision = parse(catalog, {where: form if where == "standing_order" else [form]})
+        assert decision.errors == [], form
+        (command,) = [decision.standing_order] if where == "standing_order" else decision.actions
+        assert command is not None
+        engine = Engine(1)
+        engine.issue(0, command, source="agent")
+        (entry,) = engine.drain_command_log()
+        assert entry["command"] == command, form
+    assert {form["type"] for _, form in forms} == COMMAND_TYPES
+    # attack_unit 3, cast 8 (all but a unit and a point both), place_ward 3, the rest 1.
+    assert len(forms) == 3 + 8 + 3 + len(COMMAND_TYPES) - 3
 
 
 def test_large_mixed_decision(catalog: Catalog) -> None:

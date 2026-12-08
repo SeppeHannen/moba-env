@@ -67,11 +67,11 @@ TRANSCRIPT_KEYS = {
 }
 
 
-def mixed(max_game_secs: int = 60) -> str:
-    """A config with Blue's stub seats playing `REPLIES` and Red's seats bots."""
+def mixed(max_game_secs: int = 60, replies: dict[str, dict[str, Any]] = REPLIES) -> str:
+    """A config with Blue's stub seats playing `replies` and Red's seats bots."""
     text = f'seed = 1\nmax_game_secs = {max_game_secs}\n[teams.red]\nkind = "bot"\n'
     text += '[teams.blue]\nkind = "stub"\nresponse = "{}"\n'
-    for role, reply in REPLIES.items():
+    for role, reply in replies.items():
         text += f"[teams.blue.roles.{role}]\nresponse = '{json.dumps(reply)}'\n"
     return text
 
@@ -460,6 +460,26 @@ def test_stub_match_replay_verifies(tmp_path: Path, interval: float) -> None:
     calls = 5 * math.ceil(1200 / (interval * 20))
     assert report == VerifyReport(
         ok=True, ticks=1200, snapshots_checked=121, transcript_lines=calls, mismatches=[]
+    )
+
+
+def test_attack_unit_without_cast_verifies(tmp_path: Path) -> None:
+    """A model's attack_unit without a cast, or with a null one, is issued and
+    transcribed as the replay logs it, with `cast: []`."""
+    attack: dict[str, Any] = {"type": "attack_unit", "target": 7}
+    replies = {
+        **REPLIES,
+        "top": {"standing_order": attack},
+        "mid": {"standing_order": {**attack, "cast": None}},
+    }
+    record(mixed(replies=replies), tmp_path)
+    for seat in (0, 2):
+        (first, *_) = lines(tmp_path / "transcripts" / f"seat-{seat}.jsonl")
+        command = {"type": "attack_unit", "target": 7, "cast": []}
+        assert first["issued"] == [{"command": command, "result": "not_visible"}]
+    report = verify_replay(tmp_path / "replay.jsonl")
+    assert report == VerifyReport(
+        ok=True, ticks=1200, snapshots_checked=121, transcript_lines=75, mismatches=[]
     )
 
 

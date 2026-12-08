@@ -221,8 +221,9 @@ class _Key:
 
     resolve: _Resolve
     optional: bool = False
-    # Put in an absent optional key's place; `None` leaves the key out.
-    default: str | None = None
+    # Read in place of an absent or null optional key, as if given, so the command is
+    # in the wire form the command log gives back; `None` leaves the key out.
+    default: Any = None
 
 
 _LANES = ("top", "mid", "bot")
@@ -234,7 +235,7 @@ _PING_KINDS = ("danger", "on_my_way", "assist", "objective")
 _ORDERS: dict[str, dict[str, _Key]] = {
     "hold": {},
     "move_to": {"point": _Key(_point)},
-    "attack_unit": {"target": _Key(_unit), "cast": _Key(_abilities, optional=True)},
+    "attack_unit": {"target": _Key(_unit), "cast": _Key(_abilities, optional=True, default=[])},
     "attack_move": {"point": _Key(_point)},
     "farm": {"lane": _Key(_choice(_LANES))},
     "push": {"lane": _Key(_choice(_LANES))},
@@ -565,10 +566,8 @@ def _command(ctx: _Context, value: Any, commands: dict[str, dict[str, _Key]]) ->
         raise _Invalid('cast takes "unit" or "point", not both')
     command: dict[str, Any] = {"type": kind}
     for key, spec in keys.items():
-        if key in given:
-            command[key] = spec.resolve(ctx, key, given[key])
-        elif spec.default is not None:
-            command[key] = spec.default
+        if (written := given.get(key, spec.default)) is not None:
+            command[key] = spec.resolve(ctx, key, written)
         elif not spec.optional:
             raise _Invalid(f"{kind} needs {_shown(key)}")
     return command
