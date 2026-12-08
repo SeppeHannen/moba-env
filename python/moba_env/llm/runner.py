@@ -194,20 +194,22 @@ async def run_match(
     The result: `winner`, `end_reason` (`"core_destroyed"`, `"time_cap"`, or
     `"aborted"`), `abort_reason` (why it was aborted, else `None`), `duration_secs`
     (game time), `seed`, `rules_version`, `balance_version`, `map_version`,
-    `harness_version` (`moba_env.HARNESS_VERSION`), `config` (the TOML text), `teams` (each team's final `team_stats`), and `seats`, each with
-    its seat, team, role, champion, label, and kind, its `seat_stats`, and `decisions`,
-    `invalid_decisions` (but for those cut at the output token cap, which are
-    `cap_hits`, read or not), `invalid_decision_rate` (of the replies received not cut
-    at the cap; `None` without one), `cap_hits`, `finish_reasons` (how many replies
-    ended for each reason their provider gave), `timeouts`, `rate_limited_timeouts`
-    (the timeouts of calls that got an HTTP 429, apart from the others),
-    `adapter_errors` (the failed attempts made again), `model_commands_rejected` (of the
-    model's own commands, those refused; `commands_rejected` counts every source's),
-    `chat_messages` (sent to teammates), the summed `prompt_tokens`, `cached_tokens`,
-    `completion_tokens`, and `reasoning_tokens` of every attempt (`None` when no call
-    reported them), `cost_usd` (from the prompt, cached, and completion tokens, the
-    cached ones at the input price without `cached_input_price_per_mtok`; `None` without
-    prices), and `latency_s_mean` and `latency_s_p95` (of the replies; `None` without).
+    `harness_version` (`moba_env.HARNESS_VERSION`), `config` (the TOML text), `teams`
+    (each team's final `team_stats`), and `seats`, each with its seat, team, role,
+    champion, label, and kind, its `seat_stats`, and `decisions`, `invalid_decisions`
+    (but for those cut at the output token cap, which are `cap_hits`, read or not),
+    `invalid_decision_rate` (of the replies received not cut at the cap; `None` without
+    one), `cap_hits`, `finish_reasons` (how many replies ended for each reason their
+    provider gave), `timeouts`, `rate_limited_timeouts` (the timeouts of calls that
+    got an HTTP 429, apart from the others), `adapter_errors` (the attempts their provider failed, each
+    made again but the last of a call still failing when its round aborted the match),
+    `model_commands_rejected` (of the model's own commands, those refused;
+    `commands_rejected` counts every source's), `chat_messages` (sent to teammates), the
+    summed `prompt_tokens`, `cached_tokens`, `completion_tokens`, and `reasoning_tokens`
+    of every attempt (`None` when no call reported them), `cost_usd` (from the prompt,
+    cached, and completion tokens, the cached ones at the input price without
+    `cached_input_price_per_mtok`; `None` without prices), and `latency_s_mean` and
+    `latency_s_p95` (of the replies; `None` without).
     """
     recorder = NullRecorder() if recorder is None else recorder
     given = dict(adapters or {})
