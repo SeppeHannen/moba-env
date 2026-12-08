@@ -5,6 +5,7 @@ import asyncio
 import dataclasses
 import json
 import math
+import re
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
@@ -14,13 +15,13 @@ import pytest
 
 from moba_env import HARNESS_VERSION, Engine, __version__
 from moba_env.llm import runner
-from moba_env.llm.adapter import Completion, Messages
+from moba_env.llm.adapter import Completion, Messages, StubAdapter
 from moba_env.llm.config import parse_config
 from moba_env.llm.errors import EndpointError
 from moba_env.llm.players import Clocks
 from moba_env.llm.record import FileRecorder
 from moba_env.llm.runner import CallRecord, run_match
-from moba_env.replay import VerifyReport, verify_replay
+from moba_env.replay import SNAPSHOT_TICKS, VerifyReport, verify_replay
 
 # What each Blue stub seat replies, by role; Red is bots.
 REPLIES: dict[str, dict[str, Any]] = {
@@ -852,7 +853,10 @@ DAMAGES: dict[str, tuple[Any, str]] = {
         changed("commands", 0, lambda line: first_entry(line).update(tick=1)),
         "tick 0: seat 0's command",
     ),
-    "commands dropped": (dropped("commands", 0), "tick 10: the state hash is"),
+    "commands dropped": (
+        dropped("commands", 0),
+        "line 3: tick 0: auto_level spends seat 0's skill points as",
+    ),
     "hash changed": (
         changed("snapshot", 50, lambda line: line.update(hash=line["hash"] ^ 1)),
         "tick 50: the state hash is",
@@ -871,7 +875,7 @@ DAMAGES: dict[str, tuple[Any, str]] = {
     ),
     # A rejected command changes no state, so only the seats' stats at the end show it.
     "rejected command added": (
-        changed("commands", 0, lambda line: line["entries"].append(NOT_OWNED)),
+        changed("commands", 0, lambda line: line["entries"].insert(0, NOT_OWNED)),
         "the end: seat 0's stats replay as",
     ),
     "rejected command dropped": (drop_a_rejected_command, "the end: seat"),
@@ -950,8 +954,8 @@ DAMAGES: dict[str, tuple[Any, str]] = {
     ),
     "not an object": (lambda replay: replay[:2] + [[1]] + replay[2:], "not a JSON object"),
     "commands out of order": (
-        swapped("commands", 0, 2),
-        "the commands line at tick 0 comes after tick 2",
+        swapped("commands", 2, 4),
+        "the commands line at tick 2 comes after tick 4",
     ),
     "line after the end": (lambda replay: replay + replay[-2:-1], "after the end"),
     "end missing": (lambda replay: replay[:-1], "without an end or aborted line"),
@@ -1059,6 +1063,113 @@ def test_skill_points_spent_otherwise_than_auto_level_spends_them_do_not_verify(
     report = verify_replay(tmp_path / "replay.jsonl")
     assert not report.ok
     assert "tick 0: auto_level spends seat 0's skill points as " in report.mismatches[0]
+
+
+def withholding(monkeypatch: pytest.MonkeyPatch, withheld: Callable[[int, int], bool]) -> None:
+    """Has the runner spend no skill points for a seat at a round's tick where
+    `withheld(seat, tick)`, as a runner other than this one might."""
+    spend = runner.auto_level
+
+    def forged(engine: Engine, seat: int, level_order: list[str]) -> None:
+        if not withheld(seat, engine.tick):
+            spend(engine, seat, level_order)
+
+    monkeypatch.setattr(runner, "auto_level", forged)
+
+
+@pytest.mark.parametrize(
+    ("withheld", "seat"),
+    [(lambda seat, tick: seat >= 5, 5), (lambda seat, tick: (seat, tick) == (9, 0), 9)],
+    ids=["a team's withheld", "a seat's put off a round"],
+)
+def test_skill_points_auto_level_did_not_spend_do_not_verify(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    withheld: Callable[[int, int], bool],
+    seat: int,
+) -> None:
+    """Ten stub seats that reply `{}`: the first round's skill points of Red's seats, or
+    of seat 9 alone till the next round, are not spent. Verify spends every model seat's
+    at each round, so it finds those the replay does not have."""
+    withholding(monkeypatch, withheld)
+    record(stubs(8), tmp_path)
+    report = verify_replay(tmp_path / "replay.jsonl")
+    assert not report.ok
+    [mismatch] = report.mismatches
+    assert f"tick 0: auto_level spends seat {seat}'s skill points as " in mismatch
+    assert mismatch.endswith(", recorded as nothing"), mismatch
+
+
+def test_a_round_with_no_commands_line_still_spends_skill_points(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No seat spends its first round's skill points, so the round at tick 0 issues
+    nothing and the replay has no commands line there: verify spends them there all the
+    same, and finds the replay without them."""
+    withholding(monkeypatch, lambda seat, tick: tick == 0)
+    record(stubs(8), tmp_path)
+    replay = lines(tmp_path / "replay.jsonl")
+    assert next(line["tick"] for line in replay if line["type"] == "commands") == 80
+    report = verify_replay(tmp_path / "replay.jsonl")
+    level_up = {"type": "level_up", "ability": "Q"}
+    entry = {"tick": 0, "seat": 0, "source": "auto_level", "command": level_up, "result": None}
+    spent = json.dumps(entry, separators=(",", ":"))
+    assert report.mismatches == [
+        f"line 3: tick 0: auto_level spends seat 0's skill points as {spent}, recorded as nothing"
+    ]
+
+
+def test_skill_points_withheld_at_a_round_between_snapshots_do_not_verify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rounds every 45 ticks, off the 10-tick grid but every other one: Blue pushes from
+    the first round on, issuing nothing after it, and the runner spends no skill points
+    at the rounds off the grid. Verify stops at each round's tick to spend them, so it
+    finds the first such round that should have spent some."""
+    withholding(monkeypatch, lambda seat, tick: tick % SNAPSHOT_TICKS != 0)
+    push = json.dumps({"standing_order": {"type": "push", "lane": "mid"}})
+    blue = {n: StubAdapter([push, "{}"]) for n in range(5)}
+    record("decision_interval = 2.25\n" + stubs(300), tmp_path, adapters=blue)
+    replay = lines(tmp_path / "replay.jsonl")
+    ticks = {line["tick"] for line in replay if line["type"] == "commands"}
+    assert not [tick for tick in ticks if tick % 90 == 45]
+    report = verify_replay(tmp_path / "replay.jsonl")
+    [mismatch] = report.mismatches
+    found = re.search(r"tick (\d+): auto_level spends seat [0-4]'s skill points as ", mismatch)
+    assert found is not None, mismatch
+    assert int(found[1]) % 90 == 45
+    assert mismatch.endswith(", recorded as nothing"), mismatch
+
+
+def test_an_agent_command_after_its_seat_s_skill_points_does_not_verify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model's command at a round's tick after the skill points auto_level spent for
+    its seat there, which the runner spends after the seat's decision: it does not
+    verify, even with no transcripts to check it against."""
+    forged(monkeypatch, 80, 1, MOVE, "agent")
+    record(mixed(), tmp_path / "out")
+    replay = tmp_path / "replay.jsonl"
+    replay.write_bytes((tmp_path / "out" / "replay.jsonl").read_bytes())
+    report = verify_replay(replay)
+    assert not report.ok
+    move = json.dumps(MOVE, separators=(",", ":"))
+    assert report.mismatches[0].endswith(
+        f"tick 80: seat 1's command {move} comes after its skill points auto_level spends"
+    ), report.mismatches
+
+
+def test_a_match_aborted_partway_through_a_round_verifies_without_the_seats_after(
+    tmp_path: Path,
+) -> None:
+    """Writing seat 2's transcript fails in the first round, so the runner never reaches
+    seats 3 to 9, whose skill points stay unspent: verify spends none for them."""
+    record_aborted(stubs(8), tmp_path, "call", 0, seat=2)
+    replay = lines(tmp_path / "replay.jsonl")
+    [commands] = [line for line in replay if line["type"] == "commands"]
+    assert [e["seat"] for e in commands["entries"]] == [0, 1, 2]
+    report = verify_replay(tmp_path / "replay.jsonl")
+    assert (report.ok, report.mismatches) == (True, [])
 
 
 def test_an_agent_command_between_rounds_does_not_verify(
@@ -1307,7 +1418,8 @@ def test_no_line_plays_more_than_ten_ticks(
     replay = FAR_TICKS[damage](json.loads(json.dumps(short_replay)))
     report = verify_replay(write(tmp_path / "replay.jsonl", replay))
     assert report.ok == (damage == "intact"), report.mismatches
-    assert asked and max(asked) <= 10
+    assert all(ticks <= 10 for ticks in asked)
+    assert asked or damage != "intact"
 
 
 def test_invalid_utf8_fails(tmp_path: Path, short_replay: list[Any]) -> None:

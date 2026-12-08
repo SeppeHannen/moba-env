@@ -3,19 +3,25 @@
 A replay (`replay.jsonl`, see `moba_env.llm.record`) is replayed on a fresh `Engine`
 with no bot seats and the header's seed and time cap, which issues every recorded
 command at its tick, in the order recorded and under its recorded source. First the
-header's rules version must be this engine's: rules changed since cannot reproduce
-the match, and the report says so rather than where it first differs. The header
-must agree with the config it carries (seed, time cap, and each seat's kind and label),
-and a command must come from its seat's player: from source `"bot"` for a bot's seat,
-and for a model's from `"agent"` or, with the config's `auto_level` on,
-`"auto_level"`. At each round's tick, after each model seat's agent commands, the
-skill points are spent again by the runner's own rule (`auto_level`), and the
-replay's auto_level commands must be exactly those. That reproduces the match because of how the engine logs commands, each with the tick it
-was issued on: a command issued between two `advance` calls with the tick about to be
-played, and a bot's, which `advance` issues at the start of each tick before playing
-it, with that tick. So a tick's commands in log order are those issued before
-`advance`, then the bots', just as the game got them before playing the tick, and
-issuing them in that order before playing the tick gives it the same commands.
+header's rules version must be this engine's: rules changed since cannot reproduce the
+match, and the report says so rather than where it first differs. The header must agree
+with the config it carries (seed, time cap, and each seat's kind and label), and a
+command must come from its seat's player: from source `"bot"` for a bot's seat, and for
+a model's from `"agent"` or, with the config's `auto_level` on, `"auto_level"`. With it
+on, at each round's tick each model seat has its turn, in the runner's order
+(`moba_env.llm.runner`): its agent commands, then the skill points the runner's own rule
+(`auto_level`) spends after them, spent here again on the replayed state. The replay's
+auto_level commands must be exactly those, and none where the rule spends none, at every
+round's tick, one with no commands line included, and a seat's agent command must not
+come after them. Only the round an aborted match stopped in, at the aborted line's tick,
+may leave out the seats after the last one it has commands of, as the runner may have
+stopped before their turns. That reproduces the match because of how the engine logs
+commands, each with the tick it was issued on: a command issued between two `advance`
+calls with the tick about to be played, and a bot's, which `advance` issues at the start
+of each tick before playing it, with that tick. So a tick's commands in log order are
+those issued before `advance`, then the bots', just as the game got them before playing
+the tick, and issuing them in that order before playing the tick gives it the same
+commands.
 
 The checks: each command must log again exactly as recorded, its result included; at
 each snapshot the engine's own snapshot, state hash and all, and the events since the
@@ -34,19 +40,19 @@ A replay that just stops (a crash, a cut file) does not verify.
 With a `transcripts` directory beside the replay, as a match directory has, a replay
 that verifies has its transcripts checked against it too (`moba_env.llm.record`). Each
 seat a model plays must have a line for each round, at its tick, in order: the rounds
-come every `decision_interval` of the header's config from tick 0 to the game's end,
-and the round an aborted match stopped in may have a line or not, as the match can
-stop before or while writing them. Each line's reply `text` must read again
+come every `decision_interval` of the header's config from tick 0 to the game's end, and
+the round an aborted match stopped in may have a line or not, as the match can stop
+before or while writing them. Each line's reply `text` must read again
 (`parse_decision`) as its recorded `decision`, or a call that timed out have none, and
 the commands it `issued`, with their results, must be the replay's agent commands for
 its seat at its tick, in order. A reply is read again only by the harness it was
-recorded by, the header's `harness_version` (`moba_env.HARNESS_VERSION`; a replay
-from before headers had one is read as 0), as another may read it otherwise: under
-another the report notes that it was not, and the rest is checked still. Every agent
-command in the replay must be in a transcript line, but those of the round an aborted
-match stopped in, as the match can stop between issuing a decision and writing its
-line, and only a seat a model plays may have a transcript. Without the directory the replay is checked alone, and the
-report says so. `result.json` is not checked.
+recorded by, the header's `harness_version` (`moba_env.HARNESS_VERSION`; a replay from
+before headers had one is read as 0), as another may read it otherwise: under another
+the report notes that it was not, and the rest is checked still. Every agent command in
+the replay must be in a transcript line, but those of the round an aborted match stopped
+in, as the match can stop between issuing a decision and writing its line, and only a
+seat a model plays may have a transcript. Without the directory the replay is checked
+alone, and the report says so. `result.json` is not checked.
 """
 
 import dataclasses
@@ -262,6 +268,11 @@ class _Replay:
         self.interval = 1
         self.auto_level = False
         self.level_orders: list[list[str]] = []
+        # The model seats, in the order the runner plays them in a round, and those whose
+        # skill points auto_level has yet to spend at the last round's tick reached, `round`.
+        self.models: list[int] = []
+        self.round: int | None = None
+        self.unleveled: list[int] = []
         # The harness version the header records: 0 for one recorded before it did.
         self.harness_version: Any = 0
         # The tick of the last snapshot reproduced, and how many were.
@@ -327,6 +338,7 @@ class _Replay:
                     f"the header's seat {n} is {_json(seat)}, its config's {_json(configured)}"
                 )
         self.kinds = [seat["kind"] for seat in seats]
+        self.models = [n for n, kind in enumerate(self.kinds) if kind != "bot"]
         self.interval = decision_ticks(config.decision_interval)
         self.auto_level = config.auto_level
         self.harness_version = line.get("harness_version", 0)
@@ -355,9 +367,13 @@ class _Replay:
             raise _Mismatch(f"no snapshot at tick {due}, before the commands at tick {tick}")
         self._play_to(engine, tick, what)
         i = 0
-        for seat in self._leveled(tick, entries):
-            # The seat's own commands, then the skill points auto_level spends after them,
-            # spent here again by the runner's rule.
+        unleveled = self._unleveled(tick)
+        # Each model seat's turn in the round, in the runner's order, while the commands
+        # last: its own commands, then the skill points auto_level spends after them,
+        # spent here again by the runner's rule. The seats past the commands' end spend
+        # theirs before the tick is played (`_play_to`).
+        while unleveled and i < len(entries):
+            seat = unleveled.pop(0)
             while (
                 i < len(entries)
                 and entries[i]["seat"] == seat
@@ -365,27 +381,40 @@ class _Replay:
             ):
                 self._issue(engine, tick, entries[i])
                 i += 1
-            auto_level(engine, seat, self.level_orders[seat])
-            for again in engine.drain_command_log():
-                recorded = _json(entries[i]) if i < len(entries) else "nothing"
-                if again != (entries[i] if i < len(entries) else None):
-                    raise _Mismatch(
-                        f"tick {tick}: auto_level spends seat {seat}'s skill points as"
-                        f" {_json(again)}, recorded as {recorded}"
-                    )
-                i += 1
+            i = self._level(engine, tick, seat, entries, i)
         for entry in entries[i:]:
             self._issue(engine, tick, entry)
+            if unleveled is not None and entry["source"] == SOURCE:
+                raise _Mismatch(
+                    f"tick {tick}: seat {entry['seat']}'s command {_json(entry['command'])}"
+                    " comes after its skill points auto_level spends"
+                )
 
-    def _leveled(self, tick: int, entries: list[dict[str, Any]]) -> list[int]:
-        """The model seats whose skill points auto_level spends at `tick`, in seat order:
-        each at a round's tick, with `auto_level` on, but those after the last with
-        `entries`, as a match aborted in the round may have stopped before them."""
+    def _unleveled(self, tick: int) -> list[int] | None:
+        """At a round's `tick`, with `auto_level` on, the model seats auto_level has yet
+        to spend the skill points of there, in the runner's order; else `None`."""
         if not self.auto_level or tick % self.interval:
-            return []
-        models = [n for n, kind in enumerate(self.kinds) if kind != "bot"]
-        last = max((e["seat"] for e in entries if e["seat"] in models), default=-1)
-        return [n for n in models if n <= last]
+            return None
+        if self.round != tick:
+            self.round, self.unleveled = tick, list(self.models)
+        return self.unleveled
+
+    def _level(
+        self, engine: Engine, tick: int, seat: int, entries: list[dict[str, Any]], i: int
+    ) -> int:
+        """Spends `seat`'s skill points at `tick` by the runner's rule (`auto_level`),
+        which must log `entries` from the `i`th on: the index past those it logged."""
+        auto_level(engine, seat, self.level_orders[seat])
+        for again in engine.drain_command_log():
+            recorded = entries[i] if i < len(entries) else None
+            if again != recorded:
+                raise _Mismatch(
+                    f"tick {tick}: auto_level spends seat {seat}'s skill points as"
+                    f" {_json(again)}, recorded as"
+                    f" {'nothing' if recorded is None else _json(recorded)}"
+                )
+            i += 1
+        return i
 
     def _issue(self, engine: Engine, tick: int, entry: dict[str, Any]) -> None:
         """Issues `entry` again, which must log as recorded, under a source its seat's
@@ -478,11 +507,22 @@ class _Replay:
         _check_stats(engine, stats, "the aborted line")
         self.ending = "aborted"
 
-    @staticmethod
-    def _play_to(engine: Engine, tick: int, what: str) -> None:
+    def _play_to(self, engine: Engine, tick: int, what: str) -> None:
+        """Plays on to `tick`. Before playing a round's tick, the model seats whose turn
+        the commands there did not reach spend their skill points, by the runner's rule,
+        and must spend none, as the replay has none for them. Only a match aborted at a
+        round's tick, in its round, can have stopped before their turns, so that tick is
+        never played."""
         if tick < engine.tick:
             raise _Mismatch(f"{what} comes after tick {engine.tick}")
-        engine.advance(tick - engine.tick)
+        while engine.tick < tick and engine.outcome is None:
+            here = engine.tick
+            unleveled = self._unleveled(here)
+            while unleveled:
+                self._level(engine, here, unleveled.pop(0), [], 0)
+            # On to the next round's tick at most, to spend the skill points there first.
+            ahead = (here // self.interval + 1) * self.interval if self.auto_level else tick
+            engine.advance(min(tick, ahead) - here)
         if engine.tick != tick:
             raise _Mismatch(f"the game ends at tick {engine.tick}, before {what}")
 
