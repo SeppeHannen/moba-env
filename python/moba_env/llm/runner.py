@@ -200,8 +200,9 @@ async def run_match(
     (but for those cut at the output token cap, which are `cap_hits`, read or not),
     `invalid_decision_rate` (of the replies received not cut at the cap; `None` without
     one), `cap_hits`, `finish_reasons` (how many replies ended for each reason their
-    provider gave), `timeouts`, `rate_limited_timeouts` (the timeouts of calls that
-    got an HTTP 429, apart from the others), `adapter_errors` (the attempts their provider failed, each
+    provider gave), `timeouts`, `rate_limited_timeouts` (apart from the others, the
+    timeouts of calls that got an HTTP 429 on any HTTP attempt of the attempt that
+    counts, its `attempts`), `adapter_errors` (the attempts their provider failed, each
     made again but the last of a call still failing when its round aborted the match),
     `model_commands_rejected` (of the model's own commands, those refused;
     `commands_rejected` counts every source's), `chat_messages` (sent to teammates), the
