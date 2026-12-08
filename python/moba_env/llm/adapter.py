@@ -40,11 +40,13 @@ class Completion:
     `text` is `None` when there is no answer. `latency_s` is the wall-clock time of the whole
     call, retries and backoff included, and `attempts` counts HTTP attempts. `timed_out` marks
     a call that hit its deadline, which is never retried. `status` is the HTTP status of the
-    last response the call got (`None` without one), and `rate_limited` says whether any
-    attempt got HTTP 429. `finish_reason` is why the reply ended as the provider says it
-    (`"length"` for one cut at the output token cap), and `cached_tokens` the prompt
-    tokens it served from its cache (`prompt_tokens_details.cached_tokens`), which are
-    among `prompt_tokens`; each is `None` when the provider gives none.
+    last response the call got (`None` without one), and `retry_after_header` whether that
+    response had a `Retry-After` header. `rate_limited` says whether any attempt got HTTP
+    429, or a 402 with a `Retry-After` header, as OpenRouter's in-flight spending budget
+    sends while many requests run. `finish_reason` is why the reply ended as the provider
+    says it (`"length"` for one cut at the output token cap), and `cached_tokens` the
+    prompt tokens it served from its cache (`prompt_tokens_details.cached_tokens`), which
+    are among `prompt_tokens`; each is `None` when the provider gives none.
     """
 
     text: str | None
@@ -60,6 +62,7 @@ class Completion:
     rate_limited: bool = False
     finish_reason: str | None = None
     cached_tokens: int | None = None
+    retry_after_header: bool = False
 
 
 class Adapter(Protocol):
@@ -120,11 +123,11 @@ class _Failure(Exception):
 class OpenAICompatibleAdapter:
     """Calls `{base_url}/chat/completions` on any OpenAI-compatible server, with plain text out.
 
-    `timeout_s` bounds the whole `complete` call, retries and backoff included. HTTP 429, 5xx,
-    and connection errors are retried up to `retries` times, waiting 1, 2, 4, 8 ... seconds or
-    the `Retry-After` header (at most 60 s); either wait is cut to the time left. A timeout is
-    not retried, and a redirect is not followed. The adapter owns one `httpx.AsyncClient`, made
-    on first use; call `aclose`.
+    `timeout_s` bounds the whole `complete` call, retries and backoff included. HTTP 429, a
+    402 with a `Retry-After` header, 5xx, and connection errors are retried up to `retries`
+    times, waiting 1, 2, 4, 8 ... seconds or the `Retry-After` header (at most 60 s); either
+    wait is cut to the time left. A timeout is not retried, and a redirect is not followed.
+    The adapter owns one `httpx.AsyncClient`, made on first use; call `aclose`.
     """
 
     def __init__(
@@ -201,6 +204,7 @@ class OpenAICompatibleAdapter:
         result.error = self._scrub(result.error) if result.error else None
         result.attempts = state.attempts
         result.status = state.status
+        result.retry_after_header = state.retry_after_header
         result.rate_limited = state.rate_limited
         result.latency_s = time.monotonic() - start
         return result
@@ -219,8 +223,12 @@ class OpenAICompatibleAdapter:
                 state.last_error = f"{type(e).__name__}: {e}"
             else:
                 status = state.status = response.status_code
-                state.rate_limited |= status == 429
-                if status == 429 or status >= 500:
+                state.retry_after_header = "Retry-After" in response.headers
+                # A 402 that says when to try again is a limit on spending that clears, as
+                # OpenRouter's in-flight budget does once running requests settle.
+                limited = status == 429 or (status == 402 and state.retry_after_header)
+                state.rate_limited |= limited
+                if limited or status >= 500:
                     state.last_error = _http_error(response, self._api_key)
                     retry_after = _parse_retry_after(response.headers.get("Retry-After"))
                 elif status >= 300:
@@ -243,6 +251,7 @@ class _Run:
     attempts: int = 0
     last_error: str | None = None
     status: int | None = None
+    retry_after_header: bool = False
     rate_limited: bool = False
 
 

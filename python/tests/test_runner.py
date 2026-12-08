@@ -605,6 +605,88 @@ def test_a_call_refused_for_its_request_aborts_the_match_at_once(status: int) ->
     assert clock.waits == [] and len(models[1].users) == 1
 
 
+# The 402s OpenRouter documents (https://openrouter.ai/docs/api_reference/limits): its
+# in-flight spending budget, full while many requests run at once, clears as they settle,
+# and its 402 says when to try again; a request that costs more than the whole budget
+# would be refused again, and its 402 does not.
+IN_FLIGHT_402 = {
+    "error": {
+        "code": 402,
+        "message": (
+            "This request would exceed your available credits given your current in-flight"
+            " requests. Retry after in-flight requests settle, or add credits."
+        ),
+        "metadata": {
+            "reason": "in_flight_budget_exhausted",
+            "limit_source": "openrouter_in_flight_budget",
+            "remedy_hint": "Retry after your in-flight requests settle (see the Retry-After"
+            " header).",
+        },
+    }
+}
+TOO_COSTLY_402 = {
+    "error": {
+        "code": 402,
+        "message": "This request's estimated cost exceeds your available credits.",
+        "metadata": {"reason": "weight_exceeds_budget", "limit_source": "openrouter_credits"},
+    }
+}
+
+
+def answering(responses: list[httpx.Response]) -> tuple[OpenAICompatibleAdapter, list[float]]:
+    """A real adapter with one retry, whose provider sends `responses` in turn and then
+    `{}` replies, and the waits its own retries made."""
+    waits: list[float] = []
+
+    async def wait(secs: float) -> None:
+        waits.append(secs)
+
+    left = iter(responses)
+    model = OpenAICompatibleAdapter(
+        base_url="https://api.example/v1",
+        model="m",
+        api_key_env=None,
+        retries=1,
+        transport=httpx.MockTransport(
+            lambda r: next(left, None) or httpx.Response(200, json=answer("{}"))
+        ),
+        sleep=wait,
+    )
+    return model, waits
+
+
+def test_a_402_with_retry_after_is_waited_out_and_the_call_made_again() -> None:
+    """A 402 that says when to try again is a wait, not a refusal: the adapter's retry
+    waits its `Retry-After`, and once the adapter gives up, the round makes the call
+    again, so the seat plays on and only `adapter_errors` shows it."""
+    in_flight = httpx.Response(402, json=IN_FLIGHT_402, headers={"Retry-After": "7"})
+    model, waits = answering([in_flight, in_flight])
+    clock = Clock()
+    result, rec = play(stubs(max_game_secs=4), adapters={1: model}, clocks=clock.clocks)
+    seat = result["seats"][1]
+    assert result["end_reason"] == "time_cap"
+    assert (seat["adapter_errors"], seat["invalid_decisions"], seat["timeouts"]) == (1, 0, 0)
+    assert waits == [7.0] and clock.waits == [1.0]
+    record = next(record for n, record in rec.calls if n == 1)
+    [given_up] = record.failed
+    assert given_up.error is not None
+    assert given_up.error.startswith("gave up after 2 attempts; last error: HTTP 402: ")
+    assert "in_flight_budget_exhausted" in given_up.error and given_up.rate_limited
+    assert record.completion.text == "{}"
+
+
+def test_a_402_without_retry_after_aborts_the_match_at_once() -> None:
+    """A 402 that does not say when to try again, as for a request that costs more than
+    the account can spend or credits run out, would only be refused again."""
+    model, waits = answering([httpx.Response(402, json=TOO_COSTLY_402)])
+    clock = Clock()
+    with pytest.raises(EndpointError) as raised:
+        play(stubs(max_game_secs=4), adapters={1: model}, clocks=clock.clocks)
+    assert str(raised.value).startswith("model calls refused: seat 1 (stub): HTTP 402: ")
+    assert "weight_exceeds_budget" in str(raised.value)
+    assert waits == [] and clock.waits == []
+
+
 def test_calls_failing_past_the_outage_budget_abort_the_match() -> None:
     """A provider down for good: the round keeps making seat 2's and seat 6's calls
     again, the waits doubling to a minute, until 15 minutes are spent, then aborts."""

@@ -54,7 +54,8 @@ OUTAGE_BUDGET_S = 15 * 60.0
 # The longest wait between two tries of a round's failed calls; the waits double from 1 s.
 MAX_OUTAGE_WAIT_S = 60.0
 # The HTTP 4xx statuses that making a call again can mend: a request timeout and a rate
-# limit. Every other 4xx refuses the request itself.
+# limit. Every other 4xx refuses the request itself, but a 402 that says when to try
+# again (`refused`).
 RETRIED_4XX = (408, 429)
 
 T = TypeVar("T")
@@ -221,8 +222,12 @@ async def _close(adapters: list[Adapter]) -> list[Exception]:
 def refused(completion: Completion) -> bool:
     """Whether the failed call `completion` was refused for its request itself, so that
     made again it would be refused again: an HTTP 3xx, a redirect, which says the base
-    URL is wrong, or a 4xx but those in `RETRIED_4XX`."""
+    URL is wrong, or a 4xx but those in `RETRIED_4XX` and a 402 with a `Retry-After`
+    header. That 402 is a limit on spending that clears, as OpenRouter's in-flight budget
+    does once running requests settle; a 402 without it, as when credits run out, is not."""
     status = completion.status
+    if status == 402 and completion.retry_after_header:
+        return False
     return status is not None and 300 <= status < 500 and status not in RETRIED_4XX
 
 
@@ -276,11 +281,11 @@ class Calls:
     A call that fails without timing out, after its adapter's own retries, made no
     decision: its provider failed it. Refused for its request (`refused`), it raises
     `RoundFailed` once the round's other calls are in, as making it again cannot help.
-    Otherwise (HTTP 408, 429, a 5xx, a connection error, a reply that cannot be read, or
-    an error the provider sent in place of a reply) it is made again with the round's
-    other such calls, after a wait that doubles from 1 s to `MAX_OUTAGE_WAIT_S`. Once the
-    round has spent `OUTAGE_BUDGET_S` on the steady clock, so awake, any still failing
-    raise `RoundFailed`.
+    Otherwise (HTTP 408, 429, a 402 with a `Retry-After` header, a 5xx, a connection
+    error, a reply that cannot be read, or an error the provider sent in place of a reply)
+    it is made again with the round's other such calls, after a wait that doubles from
+    1 s to `MAX_OUTAGE_WAIT_S`. Once the round has spent `OUTAGE_BUDGET_S` on the steady
+    clock, so awake, any still failing raise `RoundFailed`.
 
     Before an adapter is called after a sleep, whether during a call of its or since its
     last one ended, its connections are dropped: its pool times them on

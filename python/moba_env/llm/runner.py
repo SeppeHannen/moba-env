@@ -174,12 +174,11 @@ async def run_match(
     and `asyncio.sleep` when `None`), is made again, on new connections, and so is a
     call its provider failed, after a wait, for up to `OUTAGE_BUDGET_S` of the round
     (`Calls`); the game waits meanwhile. A call refused for its request (an HTTP 3xx, or
-    a 4xx but 408 and 429), or calls still failing once the budget is spent, abort the
-    match with
-    `EndpointError`, which names the seats, the endpoint, and the error. The seat's
-    tokens and cost count every attempt, as each was spent, but one cut off in flight,
-    as by a cancellation, which brought back nothing to count; the rest counts the
-    last.
+    a 4xx but 408, 429, and a 402 with a `Retry-After` header), or calls still failing
+    once the budget is spent, abort the match with `EndpointError`, which names the
+    seats, the endpoint, and the error. The seat's tokens and cost count every attempt,
+    as each was spent, but one cut off in flight, as by a cancellation, which brought
+    back nothing to count; the rest counts the last.
 
     Each decision is issued in seat order: its standing order (none keeps the current
     one), its actions in order, then, with `auto_level`, the skill points left are spent
@@ -201,9 +200,10 @@ async def run_match(
     `invalid_decision_rate` (of the replies received not cut at the cap; `None` without
     one), `cap_hits`, `finish_reasons` (how many replies ended for each reason their
     provider gave), `timeouts`, `rate_limited_timeouts` (apart from the others, the
-    timeouts of calls that got an HTTP 429 on any HTTP attempt of the attempt that
-    counts, its `attempts`), `adapter_errors` (the attempts their provider failed, each
-    made again but the last of a call still failing when its round aborted the match),
+    timeouts of calls that got an HTTP 429, or a 402 with a `Retry-After` header, on any
+    HTTP attempt of the attempt that counts, its `attempts`), `adapter_errors` (the
+    attempts their provider failed, each made again but the last of a call still failing
+    when its round aborted the match),
     `model_commands_rejected` (of the model's own commands, those refused;
     `commands_rejected` counts every source's), `chat_messages` (sent to teammates), the
     summed `prompt_tokens`, `cached_tokens`, `completion_tokens`, and `reasoning_tokens`

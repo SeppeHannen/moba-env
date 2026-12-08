@@ -8,9 +8,10 @@ it into DIR (`moba_env.llm.record.FileRecorder`). It says first how many endpoin
 preflight checks, if it checks any, then prints a row every game minute and at the end
 (the game time, each team's kills and enemy structures destroyed, and, when a model
 plays, the decisions models have made so far, those whose call timed out or, apart from
-them, timed out after getting an HTTP 429 on any HTTP attempt of the attempt that
-counts, the failed calls made again, and the replies that could not be read or were cut
-at the output token cap), then the result and a table of the seats.
+them, timed out after getting an HTTP 429, or a 402 with a `Retry-After` header, on any
+HTTP attempt of the attempt that counts, the failed calls made again, and the replies
+that could not be read or were cut at the output token cap), then the result and a
+table of the seats.
 `verify` plays a replay again (`moba_env.replay.verify_replay`) and says whether it
 reproduces the match, and its transcripts too when they sit beside it, or that there
 were none.
@@ -57,8 +58,9 @@ STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 MINUTE_TICKS = 60 * TICKS_PER_SEC
 # What the model seats' decisions came to, as the progress rows and the summary count
 # them: the decisions, those whose call timed out or, apart from them, timed out after
-# getting an HTTP 429 on any HTTP attempt of the attempt that counts, the failed calls
-# made again, and the replies that could not be read or were cut at the output token cap.
+# getting an HTTP 429, or a 402 with a `Retry-After` header, on any HTTP attempt of the
+# attempt that counts, the failed calls made again, and the replies that could not be
+# read or were cut at the output token cap.
 PROGRESS_COUNTS = ["decisions", "timeouts", "rate-limited", "failed", "invalid", "capped"]
 
 
