@@ -684,37 +684,40 @@ def write(path: Path, replay: list[Any]) -> Path:
     return path
 
 
-def under_harness(out: Path, version: int | None) -> None:
+def under_harness(out: Path, version: Any) -> None:
     """Rewrites the replay header in `out` as recorded under harness `version`, or, with
-    `None`, as by a harness from before headers recorded it."""
+    `ABSENT`, as by a harness from before headers recorded it."""
     replay = lines(out / "replay.jsonl")
-    if version is None:
+    if version is ABSENT:
         del replay[0]["harness_version"]
     else:
         replay[0]["harness_version"] = version
     write(out / "replay.jsonl", replay)
 
 
+# A key left out.
+ABSENT = object()
+
+
 @pytest.mark.parametrize(
-    ("version", "shown"),
-    [(None, 0), (HARNESS_VERSION + 1, HARNESS_VERSION + 1)],
-    ids=["before versions", "another version"],
+    ("version", "this", "shown"),
+    [(ABSENT, HARNESS_VERSION, 0), (1, 2, 1)],
+    ids=["before versions", "an older version"],
 )
-def test_replies_recorded_under_another_harness_are_not_read_again(
-    tmp_path: Path, version: int | None, shown: int
+def test_replies_recorded_under_an_older_harness_are_not_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: Any, this: int, shown: int
 ) -> None:
-    """A reply the harness it was recorded under read otherwise than this one reads it
-    does not fail verify, which says it did not read the replies again."""
+    """A reply an older harness read otherwise than this one reads it does not fail
+    verify, which says it did not read the replies again: one from before headers had a
+    version, or, for a build at version 2, one recorded at version 1."""
+    monkeypatch.setattr("moba_env.replay.HARNESS_VERSION", this)
     record(mixed(), tmp_path)
     seat_0 = tmp_path / "transcripts" / "seat-0.jsonl"
     transcripts = {0: lines(seat_0)}
     push_bot(transcripts)
     write(seat_0, transcripts[0])
     under_harness(tmp_path, version)
-    note = (
-        f"transcripts recorded with harness version {shown}, this is {HARNESS_VERSION}:"
-        " not re-parsed"
-    )
+    note = f"transcripts recorded with harness version {shown}, this is {this}: not re-parsed"
     assert verify_replay(tmp_path / "replay.jsonl") == VerifyReport(
         ok=True,
         ticks=1200,
@@ -723,6 +726,21 @@ def test_replies_recorded_under_another_harness_are_not_read_again(
         mismatches=[],
         notes=[note],
     )
+
+
+@pytest.mark.parametrize("version", [HARNESS_VERSION + 1, 0, -1, "1", True, 1.0, None])
+def test_a_harness_version_this_build_never_had_does_not_verify(
+    tmp_path: Path, version: Any
+) -> None:
+    """Only the versions up to this build's were ever recorded, so any other is a
+    mismatch, at the header; a header from before versions has none, rather than 0."""
+    record(mixed(8), tmp_path)
+    under_harness(tmp_path, version)
+    report = verify_replay(tmp_path / "replay.jsonl")
+    never = f"which this build never had: it is at version {HARNESS_VERSION}"
+    assert report.mismatches == [
+        f"line 1: recorded with harness version {json.dumps(version)}, {never}"
+    ]
 
 
 @pytest.mark.parametrize("tamper", [refused, no_last_line, invented_line, no_transcript])
@@ -739,7 +757,7 @@ def test_transcripts_recorded_under_another_harness_are_checked_but_their_replie
         (directory / f"seat-{n}.jsonl").unlink()
     for n, calls in transcripts.items():
         write(directory / f"seat-{n}.jsonl", calls)
-    under_harness(tmp_path, None)
+    under_harness(tmp_path, ABSENT)
     report = verify_replay(tmp_path / "replay.jsonl")
     assert (report.ok, report.mismatches) == (False, [mismatch])
 

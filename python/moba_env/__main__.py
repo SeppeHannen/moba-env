@@ -253,12 +253,11 @@ def _verify(replay: Path) -> int:
             if lines is None
             else f"{_count(lines, 'transcript line')} checked"
         )
-        _say(f"{replay}: ok, {reproduced}, {checked}")
-    else:
-        _say(f"{replay}: does not verify, {reproduced}: {report.mismatches[0]}", err=True)
-    for note in report.notes:
-        _say(f"{replay}: {note}", err=not report.ok)
-    return 0 if report.ok else FAILED
+        _say("; ".join([f"{replay}: ok, {reproduced}, {checked}", *report.notes]))
+        return 0
+    found = f"{replay}: does not verify, {reproduced}: {report.mismatches[0]}"
+    _say("; ".join([found, *report.notes]), err=True)
+    return FAILED
 
 
 class _Progress:

@@ -510,12 +510,22 @@ def test_cli_verify_checks_the_transcripts_beside_the_replay(tmp_path: Path) -> 
     replay.write_text("".join(json.dumps(line) + "\n" for line in lines))
     run = moba_env("verify", replay)
     assert run.returncode == 0, run.stderr
-    ok = f"{replay}: ok, 1200 ticks (1:00) reproduced, 121 snapshots checked"
     note = f"transcripts recorded with harness version 0, this is {HARNESS_VERSION}"
-    assert run.stdout.splitlines() == [
-        f"{ok}, 75 transcript lines checked",
-        f"{replay}: {note}: not re-parsed",
-    ]
+    assert one_line(run.stdout) == (
+        f"{replay}: ok, 1200 ticks (1:00) reproduced, 121 snapshots checked,"
+        f" 75 transcript lines checked; {note}: not re-parsed"
+    )
+
+    # A version no harness up to this one had is a mismatch at the header.
+    lines[0]["harness_version"] = HARNESS_VERSION + 1
+    replay.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    run = moba_env("verify", replay)
+    assert run.returncode == 1
+    assert one_line(run.stderr) == (
+        f"{replay}: does not verify, 0 ticks (0:00) reproduced, 0 snapshots checked: line 1:"
+        f" recorded with harness version {HARNESS_VERSION + 1}, which this build never had:"
+        f" it is at version {HARNESS_VERSION}"
+    )
 
 
 @pytest.mark.parametrize(
