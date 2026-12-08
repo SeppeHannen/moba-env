@@ -144,15 +144,15 @@ attack_unit cast: abilities to use on the target as they come up. The cast actio
 lane: "top", "mid", or "bot". camp: a camp name. objective: "ember" or "titan". ally: an ally's seat or role. item: an item's name or id.
 place_ward kind: "stealth" or "sentry" (default stealth). ping kind: "danger", "on_my_way", "assist", or "objective".
 An order or action that cannot be read is dropped and reported to you next turn.
-Examples, written for blue top at the start; use points and names that fit you:
+Examples, written for your team's top laner at the start; use points and names that fit you:
 {"standing_order": {"type": "farm", "lane": "top"}, "actions": [{"type": "level_up", "ability": "q"}, {"type": "buy", "item": "Health Potion"}]}
 {"standing_order": {"type": "attack_unit", "target": "#12", "cast": ["Q", "E"]}, "actions": [{"type": "smite", "target": 12}], "chat": "On their jungler, come help"}
-{"standing_order": {"type": "move_to", "point": "top river"}, "actions": [{"type": "place_ward", "point": [900, 1000]}]}
+{"standing_order": {"type": "move_to", "point": "top river"}, "actions": [{"type": "place_ward", "point": [11000, 11100]}]}
 {"standing_order": {"type": "attack_move", "point": [6000, 6000]}, "actions": [{"type": "cast", "ability": "W", "unit": "#7"}, {"type": "cast", "ability": "E", "point": [6100, 5900]}]}
 {"standing_order": {"type": "push", "lane": "mid"}, "actions": [{"type": "cast", "ability": "R"}]}
-{"standing_order": {"type": "clear_camp", "camp": "blue haste camp"}}
+{"standing_order": {"type": "clear_camp", "camp": "red haste camp"}}
 {"standing_order": {"type": "take_objective", "objective": "ember"}, "actions": [{"type": "ping", "point": "ember pit", "kind": "objective"}]}
 {"standing_order": {"type": "follow", "ally": "jungle"}}
-{"standing_order": {"type": "retreat"}, "actions": [{"type": "flash", "point": [1500, 1500]}, {"type": "heal"}, {"type": "use_potion"}]}
+{"standing_order": {"type": "retreat"}, "actions": [{"type": "flash", "point": [10500, 10500]}, {"type": "heal"}, {"type": "use_potion"}]}
 {"standing_order": {"type": "hold"}, "actions": [{"type": "recall"}], "notes": "Enemy jungler seen top at 4:10."}
-{"actions": [{"type": "sell", "item": "boots"}, {"type": "buy", "item": "sentry_ward"}, {"type": "place_ward", "point": [800, 1100], "kind": "sentry"}]}
+{"actions": [{"type": "sell", "item": "boots"}, {"type": "buy", "item": "sentry_ward"}, {"type": "place_ward", "point": [10900, 11200], "kind": "sentry"}]}

@@ -1,7 +1,9 @@
 """What each seat's model reads: the system prompt, and the user message of each turn.
 
 Every seat gets the same scaffold: nothing here takes or depends on which model fills a
-seat, and two seats of one role differ only in the words naming their team.
+seat, and two seats of one role differ only in the words naming their team and in the
+decision examples, each team's written for its own side of the map (Red's are Blue's
+mirrored), so a mirror match favours neither side.
 """
 
 import json
@@ -10,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from moba_env.catalog import Catalog
-from moba_env.llm.actions import ACTION_FORMAT, MAX_CHAT_CHARS
+from moba_env.llm.actions import MAX_CHAT_CHARS, action_format
 from moba_env.llm.render import (
     NEAR_STRUCTURE,
     TEAMS,
@@ -291,8 +293,8 @@ def system_prompt(
 ) -> str:
     """The rules, `seat`'s team, role, champion and full kit, the other champions in
     brief, the items, seats, and landmarks, the chat rules for the `chat_readers`
-    teammates who read the seat's chat (or, when none do, that chat is off), and
-    `ACTION_FORMAT`."""
+    teammates who read the seat's chat (or, when none do, that chat is off), and the
+    decision format as the seat's team reads it (`action_format`)."""
     me = catalog.seat(seat)
     mine = catalog.champion(me["champion"])
     summoners = {s["name"]: s["text"] for s in catalog.raw["summoners"]}
@@ -343,7 +345,7 @@ def system_prompt(
         "Landmarks (a name works wherever a point does; camp names end in camp):",
         *(_landmark(lm, aliases) for lm in catalog.raw["landmarks"]),
         chat,
-        ACTION_FORMAT,
+        action_format(me["team"], catalog),
     ]
     return "\n".join(lines)
 

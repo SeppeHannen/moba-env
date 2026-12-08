@@ -254,6 +254,7 @@ println!(
 
 The harness plays a match whose seats are models behind OpenAI-compatible chat-completions endpoints (hosted APIs, OpenRouter, or self-hosted vLLM and SGLang), scripted bots, or stubs that send a fixed reply.
 Every model seat gets the same scaffold: a system prompt with the rules, its role and champion kit, the landmarks, and the decision format, and each decision a user message with its observation as text, its notes, its last few decisions with what came of each, and its team's chat.
+The decision format's examples are written for the seat's own team: Red's are Blue's mirrored across the map, their points reflected and the team word in a camp's name swapped, so a mirror match favours neither side.
 The model seats all decide at the same tick, every `decision_interval` game seconds, with their calls running at once while the game is paused, so response time never changes play.
 A reply is plain-text JSON (a standing order, actions, an optional chat line of up to 200 characters, and notes); the last JSON object in it is the decision, and one that cannot be read keeps the previous standing order and counts as invalid.
 

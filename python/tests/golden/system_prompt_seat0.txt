@@ -144,7 +144,7 @@ attack_unit cast: abilities to use on the target as they come up. The cast actio
 lane: "top", "mid", or "bot". camp: a camp name. objective: "ember" or "titan". ally: an ally's seat or role. item: an item's name or id.
 place_ward kind: "stealth" or "sentry" (default stealth). ping kind: "danger", "on_my_way", "assist", or "objective".
 An order or action that cannot be read is dropped and reported to you next turn.
-Examples, written for blue top at the start; use points and names that fit you:
+Examples, written for your team's top laner at the start; use points and names that fit you:
 {"standing_order": {"type": "farm", "lane": "top"}, "actions": [{"type": "level_up", "ability": "q"}, {"type": "buy", "item": "Health Potion"}]}
 {"standing_order": {"type": "attack_unit", "target": "#12", "cast": ["Q", "E"]}, "actions": [{"type": "smite", "target": 12}], "chat": "On their jungler, come help"}
 {"standing_order": {"type": "move_to", "point": "top river"}, "actions": [{"type": "place_ward", "point": [900, 1000]}]}

@@ -8,6 +8,7 @@ import copy
 import difflib
 import inspect
 import itertools
+import json
 import math
 import os
 import re
@@ -20,7 +21,7 @@ import pytest
 from moba_env import Engine
 from moba_env.catalog import Catalog
 from moba_env.llm import prompt, render
-from moba_env.llm.actions import ACTION_FORMAT, MAX_CHAT_CHARS
+from moba_env.llm.actions import MAX_CHAT_CHARS, action_format, example_decisions
 from moba_env.llm.prompt import HistoryEntry, TurnInput, system_prompt, user_message
 from moba_env.llm.render import NEAR_STRUCTURE, clock, num, render_observation
 
@@ -208,7 +209,9 @@ def words(text: str) -> list[str]:
 
 def test_prompt_identical_for_any_model(catalog: Catalog) -> None:
     """No prompt function can tell which model fills a seat, and the system prompts of
-    one role on the two teams differ only in the words that name the seat's team."""
+    one role on the two teams differ only in the words that name the seat's team and in
+    the decision examples, each team's written for its own side of the map: Red's are
+    Blue's mirrored, their points reflected and the team words in their names swapped."""
     assert list(inspect.signature(system_prompt).parameters) == [
         "seat",
         "catalog",
@@ -218,15 +221,34 @@ def test_prompt_identical_for_any_model(catalog: Catalog) -> None:
     assert list(inspect.signature(render_observation).parameters) == ["obs", "catalog"]
     assert list(inspect.signature(user_message).parameters) == ["turn", "catalog"]
     blue, red = (
-        words(system_prompt(seat, catalog, decision_interval=4.0, chat_readers=4))
+        system_prompt(seat, catalog, decision_interval=4.0, chat_readers=4).splitlines()
         for seat in (0, 5)
     )
-    changes = [
-        (blue[i1:i2], red[j1:j2])
-        for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, blue, red).get_opcodes()
+    examples = {
+        team: [json.dumps(example) for example in example_decisions(team, catalog)]
+        for team in ("blue", "red")
+    }
+    assert examples["blue"] != examples["red"]
+    # The examples come last, after the line that says whom they are written for.
+    n = len(examples["blue"])
+    assert (blue[-n:], red[-n:]) == (examples["blue"], examples["red"])
+    assert (
+        blue[-n - 1]
+        == red[-n - 1]
+        == (
+            "Examples, written for your team's top laner at the start;"
+            " use points and names that fit you:"
+        )
+    )
+    changes = [(words(b), words(r)) for b, r in zip(blue[:-n], red[:-n], strict=True) if b != r]
+    assert len(changes) == 1
+    (b, r) = changes[0]
+    edits = [
+        (b[i1:i2], r[j1:j2])
+        for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, b, r).get_opcodes()
         if op != "equal"
     ]
-    assert changes == [(["0"], ["5"]), (["blue"], ["red"])]
+    assert edits == [(["0"], ["5"]), (["blue"], ["red"])]
 
 
 def test_system_prompt_with_chat_off(catalog: Catalog) -> None:
@@ -254,11 +276,12 @@ def test_system_prompt_names_the_decision_interval(catalog: Catalog) -> None:
 
 
 def test_system_prompt_shows_what_the_format_refers_to(catalog: Catalog) -> None:
-    """ACTION_FORMAT names landmarks, camps, items, seats, and roles without listing
-    them: the system prompt lists them all, and ends with the format itself."""
+    """The decision format names landmarks, camps, items, seats, and roles without listing
+    them: the system prompt lists them all, and ends with the format itself, as the
+    seat's team reads it."""
     text = system_prompt(9, catalog, decision_interval=4.0, chat_readers=4)
     lines = text.splitlines()
-    assert text.endswith("\n" + ACTION_FORMAT)
+    assert text.endswith("\n" + action_format("red", catalog))
     for lm in catalog.raw["landmarks"]:
         x, y = lm["pos"]
         assert any(line.startswith(f"{lm['name']} ({x:.0f}, {y:.0f})") for line in lines)

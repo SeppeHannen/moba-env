@@ -1,10 +1,11 @@
 """The decision format: what a model answers each turn, and how the answer becomes commands.
 
-`ACTION_FORMAT` tells the model the format; `parse_decision` reads its reply into a
+`action_format` tells a team's models the format; `parse_decision` reads a reply into a
 `Decision` whose commands are in the strict form `Engine.issue` takes. The command
 tables below are the single source for both.
 """
 
+import copy
 import json
 import math
 import re
@@ -17,13 +18,14 @@ from moba_env.catalog import Catalog, normalize_name
 from moba_env.llm.extract import extract_last_json_object, scan
 
 __all__ = [
-    "ACTION_FORMAT",
     "EXAMPLE_DECISIONS",
     "MAX_ACTIONS",
     "MAX_CHAT_CHARS",
     "MAX_NOTES_CHARS",
     "MAX_REPLY_CHARS",
     "Decision",
+    "action_format",
+    "example_decisions",
     "extract_last_json_object",
     "parse_decision",
 ]
@@ -275,9 +277,9 @@ def _reference(commands: dict[str, dict[str, _Key]]) -> str:
     return ", ".join(entry(kind, keys) for kind, keys in commands.items())
 
 
-# Whole decisions, shown in `ACTION_FORMAT` as written here. Together they use every
-# command type and every convenience; they are written for Blue top, so each element
-# reads for that seat.
+# Whole decisions, shown to Blue's seats as written here and to Red's mirrored
+# (`example_decisions`). Together they use every command type and every convenience;
+# they are written for Blue top at the start, so each element reads for that seat.
 EXAMPLE_DECISIONS: list[dict[str, Any]] = [
     {
         "standing_order": {"type": "farm", "lane": "top"},
@@ -331,49 +333,96 @@ EXAMPLE_DECISIONS: list[dict[str, Any]] = [
     },
 ]
 
-ACTION_FORMAT = "\n".join(
-    [
-        (
-            "Reply with a JSON object, after any reasoning: the last JSON object in your reply"
-            " is your decision. Its keys are all optional:"
-        ),
-        (
-            '"standing_order": one order, carried out every tick until replaced or done.'
-            " Leave it out to keep your current order."
-        ),
-        f'"actions": a list of up to {MAX_ACTIONS} actions, done now in order.',
-        f'"chat": one message to your team, up to {MAX_CHAT_CHARS} characters.',
-        (
-            '"notes": notes to yourself, shown to you every turn until you write new ones;'
-            f" up to {MAX_NOTES_CHARS} characters."
-        ),
-        (
-            'An order or action is an object with a "type" and the keys listed for it'
-            " (? marks an optional key):"
-        ),
-        f"Orders: {_reference(_ORDERS)}.",
-        f"Actions: {_reference(_ACTIONS)}.",
-        (
-            'point: [x, y] or a landmark name. target, unit: a unit id, as 12 or "#12".'
-            f" ability: {_one_of(_ABILITIES)}."
-        ),
-        (
-            "attack_unit cast: abilities to use on the target as they come up."
-            " The cast action takes a unit or a point as its ability aims, or neither, never both."
-        ),
-        (
-            f"lane: {_one_of(_LANES)}. camp: a camp name. objective: {_one_of(_OBJECTIVES)}."
-            " ally: an ally's seat or role. item: an item's name or id."
-        ),
-        (
-            f"place_ward kind: {_one_of(_WARD_KINDS)} (default {_WARD_KINDS[0]})."
-            f" ping kind: {_one_of(_PING_KINDS)}."
-        ),
-        "An order or action that cannot be read is dropped and reported to you next turn.",
-        "Examples, written for blue top at the start; use points and names that fit you:",
-        *(json.dumps(example) for example in EXAMPLE_DECISIONS),
-    ]
-)
+# The format's rules, before the examples.
+_FORMAT_RULES = [
+    (
+        "Reply with a JSON object, after any reasoning: the last JSON object in your reply"
+        " is your decision. Its keys are all optional:"
+    ),
+    (
+        '"standing_order": one order, carried out every tick until replaced or done.'
+        " Leave it out to keep your current order."
+    ),
+    f'"actions": a list of up to {MAX_ACTIONS} actions, done now in order.',
+    f'"chat": one message to your team, up to {MAX_CHAT_CHARS} characters.',
+    (
+        '"notes": notes to yourself, shown to you every turn until you write new ones;'
+        f" up to {MAX_NOTES_CHARS} characters."
+    ),
+    (
+        'An order or action is an object with a "type" and the keys listed for it'
+        " (? marks an optional key):"
+    ),
+    f"Orders: {_reference(_ORDERS)}.",
+    f"Actions: {_reference(_ACTIONS)}.",
+    (
+        'point: [x, y] or a landmark name. target, unit: a unit id, as 12 or "#12".'
+        f" ability: {_one_of(_ABILITIES)}."
+    ),
+    (
+        "attack_unit cast: abilities to use on the target as they come up."
+        " The cast action takes a unit or a point as its ability aims, or neither, never both."
+    ),
+    (
+        f"lane: {_one_of(_LANES)}. camp: a camp name. objective: {_one_of(_OBJECTIVES)}."
+        " ally: an ally's seat or role. item: an item's name or id."
+    ),
+    (
+        f"place_ward kind: {_one_of(_WARD_KINDS)} (default {_WARD_KINDS[0]})."
+        f" ping kind: {_one_of(_PING_KINDS)}."
+    ),
+    "An order or action that cannot be read is dropped and reported to you next turn.",
+]
+
+
+def example_decisions(team: str, catalog: Catalog) -> list[dict[str, Any]]:
+    """`EXAMPLE_DECISIONS` as `team`'s seats read them: Blue's as written, Red's on its
+    own side of the map, each point reflected by the map's mirror (`(size - y, size -
+    x)`, the size from `catalog`) and each team word in a name swapped, so that every
+    Red seat reads examples placed on its side as every Blue seat does."""
+    if team == "blue":
+        return copy.deepcopy(EXAMPLE_DECISIONS)
+    size = catalog.raw["map_size"]
+    return [_mirrored(example, size) for example in EXAMPLE_DECISIONS]
+
+
+def _mirrored(value: Any, size: float, key: str | None = None) -> Any:
+    """`value`, found under `key`, on Red's side: a point reflected, a camp or landmark
+    name with its team word swapped, and whole numbers kept whole."""
+    if isinstance(value, dict):
+        return {k: _mirrored(v, size, k) for k, v in value.items()}
+    if key == "point" and isinstance(value, list):
+        x, y = value
+        return [_whole(size - y), _whole(size - x)]
+    if key in ("point", "camp") and isinstance(value, str):
+        return _TEAM_WORD.sub(lambda m: _OTHER_TEAM[m[0]], value)
+    if isinstance(value, list):
+        return [_mirrored(v, size) for v in value]
+    return value
+
+
+_TEAM_WORD = re.compile(r"\b(?:blue|red)\b")
+_OTHER_TEAM = {"blue": "red", "red": "blue"}
+
+
+def _whole(x: float) -> float | int:
+    return int(x) if float(x).is_integer() else x
+
+
+def action_format(team: str, catalog: Catalog) -> str:
+    """The decision format as `team`'s seats read it, its examples theirs
+    (`example_decisions`)."""
+    return "\n".join(
+        [
+            *_FORMAT_RULES,
+            (
+                "Examples, written for your team's top laner at the start;"
+                " use points and names that fit you:"
+            ),
+            *(json.dumps(example) for example in example_decisions(team, catalog)),
+        ]
+    )
+
 
 # The decision's keys, by their names in any case and spacing.
 _DECISION_KEYS = {
@@ -382,7 +431,7 @@ _DECISION_KEYS = {
 
 
 def parse_decision(text: str | None, seat: int, catalog: Catalog) -> Decision:
-    """`seat`'s reply `text` (`None` for no reply) read as `ACTION_FORMAT` describes.
+    """`seat`'s reply `text` (`None` for no reply) read as `action_format` describes.
 
     The decision is the last JSON object in the text (`extract_last_json_object`), so only
     the text's last `MAX_REPLY_CHARS` characters are read: the scan can take time

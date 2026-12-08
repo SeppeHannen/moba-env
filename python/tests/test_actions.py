@@ -11,10 +11,11 @@ import pytest
 from moba_env import Engine
 from moba_env.catalog import Catalog
 from moba_env.llm.actions import (
-    ACTION_FORMAT,
     EXAMPLE_DECISIONS,
     MAX_REPLY_CHARS,
     Decision,
+    action_format,
+    example_decisions,
     extract_last_json_object,
     parse_decision,
 )
@@ -232,26 +233,69 @@ def issues_cleanly(engine: Engine, seat: int, decision: Decision) -> None:
         assert result is None or isinstance(result, str), (command, result)
 
 
-def test_format_example_wards_are_placeable_as_written(catalog: Catalog) -> None:
+# Each team's top laner, whom its examples are written for.
+TOPS = {"blue": 0, "red": 5}
+
+
+@pytest.mark.parametrize("team", TOPS)
+def test_format_example_wards_are_placeable_as_written(catalog: Catalog, team: str) -> None:
     """A ward point beyond placement range is refused, so every example's ward is within it
-    of Blue top at the start, where the examples are written for."""
+    of the team's top laner at the start, whom the team's examples are written for."""
+    seat = TOPS[team]
+    examples = example_decisions(team, catalog)
     placed = 0
-    for example in EXAMPLE_DECISIONS:
+    for example in examples:
         engine = Engine(1)
-        decision = parse(catalog, json.dumps(example))
+        decision = parse(catalog, json.dumps(example), seat)
         if decision.standing_order is not None:
-            engine.issue(0, decision.standing_order)
+            engine.issue(seat, decision.standing_order)
         for action in decision.actions:
-            result = engine.issue(0, action)
+            result = engine.issue(seat, action)
             if action["type"] == "place_ward":
                 assert result is None, (example, result)
                 placed += 1
     wards = sum(
         action["type"] == "place_ward"
-        for example in EXAMPLE_DECISIONS
+        for example in examples
         for action in example.get("actions", [])
     )
     assert placed == wards >= 1
+
+
+def mirrored(value: Any, key: str | None = None) -> Any:
+    """`value` on the other side of the map: each point reflected across the
+    anti-diagonal and each team word in a name swapped."""
+    size = 12000
+    if isinstance(value, dict):
+        return {k: mirrored(v, k) for k, v in value.items()}
+    if key == "point" and isinstance(value, list):
+        return [size - value[1], size - value[0]]
+    if key in ("point", "camp") and isinstance(value, str):
+        return " ".join({"blue": "red", "red": "blue"}.get(w, w) for w in value.split(" "))
+    if isinstance(value, list):
+        return [mirrored(v) for v in value]
+    return value
+
+
+def test_red_examples_are_blue_mirrored_and_play_alike(catalog: Catalog) -> None:
+    """Red's examples are Blue's on Red's side of the map, so a mirror match favours
+    neither side: each, issued for Red top at the start, gets what Blue's gets for Blue
+    top."""
+    assert example_decisions("blue", catalog) == EXAMPLE_DECISIONS
+    red = example_decisions("red", catalog)
+    assert red == [mirrored(example) for example in EXAMPLE_DECISIONS]
+    assert red != EXAMPLE_DECISIONS
+    assert {"standing_order": {"type": "clear_camp", "camp": "red haste camp"}} in red
+    results = {}
+    for team, examples in (("blue", EXAMPLE_DECISIONS), ("red", red)):
+        results[team] = []
+        for example in examples:
+            engine = Engine(1)
+            decision = parse(catalog, json.dumps(example), TOPS[team])
+            assert decision.errors == [], example
+            commands = [decision.standing_order, *decision.actions]
+            results[team].append([engine.issue(TOPS[team], c) for c in commands if c is not None])
+    assert results["red"] == results["blue"]
 
 
 def test_last_object_wins_over_earlier_examples(catalog: Catalog) -> None:
@@ -916,23 +960,24 @@ def test_actions_must_be_an_array(catalog: Catalog, actions: str) -> None:
     assert decision.errors[0].startswith("actions: must be an array, got ")
 
 
-def test_every_format_example_is_accepted_by_engine(catalog: Catalog) -> None:
-    lines = ACTION_FORMAT.splitlines()
+@pytest.mark.parametrize("team", TOPS)
+def test_every_format_example_is_accepted_by_engine(catalog: Catalog, team: str) -> None:
+    lines = action_format(team, catalog).splitlines()
     shown: list[dict[str, Any]] = []
-    for example in EXAMPLE_DECISIONS:
+    for example in example_decisions(team, catalog):
         assert json.dumps(example) in lines
         given = [example.get("standing_order"), *example.get("actions", [])]
         shown += [c for c in given if c is not None]
-        # The examples are written for Blue top: every element reads.
-        decision = parse(catalog, json.dumps(example))
+        # The examples are written for the team's top laner: every element reads.
+        decision = parse(catalog, json.dumps(example), TOPS[team])
         assert decision.errors == [], example
         assert len(decision.actions) == len(example.get("actions", []))
         assert (decision.standing_order is None) == ("standing_order" not in example)
         assert decision.chat == example.get("chat") and not decision.chat_truncated
         assert decision.notes == example.get("notes")
-        issues_cleanly(Engine(1), 0, decision)
+        issues_cleanly(Engine(1), TOPS[team], decision)
         # Every other seat issues whatever it reads (following its own role is an error).
-        for seat in range(1, 10):
+        for seat in set(range(10)) - {TOPS[team]}:
             issues_cleanly(Engine(1), seat, parse(catalog, json.dumps(example), seat))
     assert {c["type"] for c in shown} == COMMAND_TYPES
     item_ids = {item["id"] for item in catalog.raw["items"]}
@@ -947,7 +992,7 @@ def test_every_format_example_is_accepted_by_engine(catalog: Catalog) -> None:
         ],
     }
     assert all(conveniences.values()), conveniences
-    assert "\u2014" not in ACTION_FORMAT  # no em dash
+    assert "\u2014" not in action_format(team, catalog)  # no em dash
 
 
 def odd_commands() -> Iterator[Any]:
