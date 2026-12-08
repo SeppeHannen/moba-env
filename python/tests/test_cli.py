@@ -284,8 +284,12 @@ def test_cli_refused_calls_exit_1(tmp_path: Path, preflight: bool) -> None:
         "aborted",
         f"EndpointError: model calls refused: {refused}",
     )
-    report = verify_replay(out / "replay.jsonl")
-    assert report.ok, report.mismatches
+    verify = moba_env("verify", out / "replay.jsonl")
+    assert verify.returncode == 0, verify.stderr
+    assert one_line(verify.stdout) == (
+        f"{out / 'replay.jsonl'}: ok, 0 ticks (0:00) reproduced, 1 snapshot checked,"
+        " 0 transcript lines checked"
+    )
 
 
 @pytest.fixture

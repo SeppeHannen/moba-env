@@ -229,15 +229,15 @@ def _verify(replay: Path) -> int:
     except OSError as e:
         raise _Failure(f"cannot read {replay}: {e.strerror}") from None
     reproduced = (
-        f"{report.ticks} ticks ({_clock(report.ticks / TICKS_PER_SEC)}) reproduced,"
-        f" {report.snapshots_checked} snapshots checked"
+        f"{_count(report.ticks, 'tick')} ({_clock(report.ticks / TICKS_PER_SEC)}) reproduced,"
+        f" {_count(report.snapshots_checked, 'snapshot')} checked"
     )
     if report.ok:
         lines = report.transcript_lines
         checked = (
             "no transcripts beside it to check"
             if lines is None
-            else f"{lines} transcript line{'' if lines == 1 else 's'} checked"
+            else f"{_count(lines, 'transcript line')} checked"
         )
         print(f"{replay}: ok, {reproduced}, {checked}")
         return 0
@@ -441,6 +441,11 @@ def _table(headers: list[str], rows: list[list[str]], *, right: int) -> None:
                 for i, (cell, w) in enumerate(zip(cells, widths, strict=True))
             ).rstrip()
         )
+
+
+def _count(n: int, thing: str) -> str:
+    """`1 tick`, or `2 ticks`."""
+    return f"{n} {thing}{'' if n == 1 else 's'}"
 
 
 def _maybe(value: Any, shown: Callable[[Any], str]) -> str:
