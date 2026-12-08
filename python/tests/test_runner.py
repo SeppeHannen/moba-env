@@ -68,11 +68,15 @@ SEAT_KEYS = {
     "decisions",
     "invalid_decisions",
     "invalid_decision_rate",
+    "cap_hits",
+    "finish_reasons",
     "timeouts",
+    "rate_limited_timeouts",
     "adapter_errors",
     "model_commands_rejected",
     "chat_messages",
     "prompt_tokens",
+    "cached_tokens",
     "completion_tokens",
     "reasoning_tokens",
     "cost_usd",
@@ -384,8 +388,8 @@ def test_timeouts_counted() -> None:
         0,
         0,
     )
-    assert seat["latency_s_mean"] == pytest.approx(120.0 * 14 / 15)
-    assert seat["latency_s_p95"] == 120.0
+    # Latency is of the one reply.
+    assert (seat["latency_s_mean"], seat["latency_s_p95"]) == (0.0, 0.0)
     assert history(models[3].users[2])[-1] == "0:04 no reply: the call timed out"
     assert rec.game.observe(3)["me"]["order"] == {"type": "push", "lane": "bot"}
     # The harness still spends the skill points of a seat whose call timed out.
@@ -393,6 +397,87 @@ def test_timeouts_counted() -> None:
     records = [record for n, record in rec.calls if n == 3]
     assert all(r.decision is None and r.issued == [] for r in records[1:])
     assert records[1].completion is not None and records[1].completion.timed_out
+
+
+CUT = "your reply hit the output token cap"
+
+
+def test_a_reply_cut_at_the_output_cap_is_a_cap_hit() -> None:
+    """A reply that hit the cap is told so, and counts as a cap hit, apart from the
+    invalid replies: cut short of its JSON it issues nothing; whole, it issues what it
+    decided. Neither counts in the invalid decisions' rate."""
+    cut = completion('{"standing_order": {"type": "push", "lane": "to', finish_reason="length")
+    whole = completion(push("top"), finish_reason="length")
+    models = scripted(
+        s0=Scripted(cut, whole, completion(push("mid"), finish_reason="stop"), "nonsense")
+    )
+    result, rec = play(stubs(max_game_secs=16), adapters=models)
+    seat = result["seats"][0]
+    assert (seat["decisions"], seat["cap_hits"], seat["invalid_decisions"]) == (4, 2, 1)
+    assert seat["invalid_decision_rate"] == 1 / 2
+    assert seat["finish_reasons"] == {"length": 2, "stop": 1}
+    assert history(models[0].users[1]) == [f"0:00 invalid: {CUT}"]
+    assert history(models[0].users[2])[-1] == (
+        f'0:04 {{"standing_order": {{"type": "push", "lane": "top"}}}} -> push top: accepted; {CUT}'
+    )
+    assert not any(CUT in line for line in history(models[0].users[3])[-1:])
+    issued = [e["command"] for e in rec.entries if e["seat"] == 0 and e["source"] == "agent"]
+    assert issued == [{"type": "push", "lane": "top"}, {"type": "push", "lane": "mid"}]
+    assert result["seats"][1]["finish_reasons"] == {}
+
+
+def test_timeouts_that_waited_on_a_rate_limit_are_counted_apart() -> None:
+    """A call whose deadline went on waiting out HTTP 429s timed out for its provider's
+    limit, not its model's speed."""
+    limited = completion(
+        None,
+        error="timed out after 120 s; last error: HTTP 429",
+        timed_out=True,
+        rate_limited=True,
+        latency_s=120.0,
+    )
+    models = scripted(s0=Scripted(limited, TIMED_OUT, push("top"), limited))
+    result, _ = play(stubs(max_game_secs=16), adapters=models)
+    seat = result["seats"][0]
+    assert (seat["decisions"], seat["timeouts"], seat["rate_limited_timeouts"]) == (4, 1, 2)
+    assert seat["invalid_decision_rate"] == 0.0
+
+
+def test_latency_is_of_the_calls_that_brought_a_reply() -> None:
+    """A timeout's latency is its deadline, not how long its model took."""
+    models = scripted(
+        s0=Scripted(completion("{}", latency_s=3.0), TIMED_OUT, completion("{}", latency_s=5.0)),
+        s1=Scripted(TIMED_OUT),
+    )
+    result, _ = play(stubs(max_game_secs=12), adapters=models)
+    zero, one = result["seats"][:2]
+    assert (zero["latency_s_mean"], zero["latency_s_p95"]) == (4.0, 5.0)
+    assert (one["latency_s_mean"], one["latency_s_p95"]) == (None, None)
+
+
+@pytest.mark.parametrize(("cached_price", "cost"), [(0.1, 200 + 80 + 1000), (None, 1000 + 1000)])
+def test_cached_prompt_tokens_cost_their_price(cached_price: float | None, cost: int) -> None:
+    """1,000 prompt tokens, 800 of them served from the cache, and 100 completion tokens,
+    at $1, $0.10 cached, and $10 a million: without a cached price every prompt token
+    costs the input price, an upper bound."""
+    reply = completion(push("top"), prompt_tokens=1000, cached_tokens=800, completion_tokens=100)
+    config = stubs(max_game_secs=8)
+    priced = dataclasses.replace(
+        config.seats[3],
+        input_price_per_mtok=1.0,
+        output_price_per_mtok=10.0,
+        cached_input_price_per_mtok=cached_price,
+    )
+    config = dataclasses.replace(config, seats=[*config.seats[:3], priced, *config.seats[4:]])
+    result, _ = play(config, adapters=scripted(s3=Scripted(reply)))
+    seat = result["seats"][3]
+    assert (seat["prompt_tokens"], seat["cached_tokens"], seat["completion_tokens"]) == (
+        2000,
+        1600,
+        200,
+    )
+    assert seat["cost_usd"] == pytest.approx(2 * cost / 1e6)
+    assert result["seats"][2]["cached_tokens"] is None
 
 
 def test_invalid_rate_counts_only_replies() -> None:
@@ -760,12 +845,14 @@ def test_llm_timeouts_counted_end_to_end(
         kind = "bot"
     """)
     started = time.perf_counter()
-    result, _ = play(config, preflight=False)
+    result, rec = play(config, preflight=False)
     # The two rounds take about 0.4 s, and calls not cut at timeout_s would take a minute:
     # the bound sits far from both, beyond what a loaded runner adds.
     assert time.perf_counter() - started < SLOW_SERVER_S / 2
     assert [s["timeouts"] for s in result["seats"]] == [2] * 5 + [0] * 5
-    assert all(0.2 <= s["latency_s_mean"] < SLOW_SERVER_S / 2 for s in result["seats"][:5])
+    assert all(0.2 <= record.completion.latency_s < SLOW_SERVER_S / 2 for _, record in rec.calls)
+    # Latency is of the replies, and there were none.
+    assert all(s["latency_s_mean"] is None for s in result["seats"][:5])
 
 
 # How long the slow server takes to answer, far beyond the timeout it is called with.
@@ -899,7 +986,12 @@ def test_the_transcript_counts_a_call_made_again(tmp_path: Path) -> None:
 
 # What a transcript line says of `TIMED_OUT`, dropped for a sleep.
 SLEPT_LINE = {
-    "usage": {"prompt_tokens": None, "completion_tokens": None, "reasoning_tokens": None},
+    "usage": {
+        "prompt_tokens": None,
+        "cached_tokens": None,
+        "completion_tokens": None,
+        "reasoning_tokens": None,
+    },
     "latency_s": 120.0,
     "attempts": 1,
     "error": "timed out after 120 s",
@@ -1105,6 +1197,29 @@ def test_an_endpoint_refusing_a_parameter_fails_the_preflight(provider: "Provide
     assert len(provider.requests) == 1 and rec.log == []
     (probe,) = provider.requests
     assert (probe["body"]["reasoning_effort"], probe["body"]["max_tokens"]) == ("high", 300)
+
+
+@pytest.mark.parametrize(
+    ("finish", "why"),
+    [
+        ({}, "the reply has no text"),
+        ({"finish_reason": "length"}, "the reply has no text; it was cut at the output token cap"),
+    ],
+    ids=["empty", "cut"],
+)
+def test_an_endpoint_that_replies_with_no_text_fails_the_preflight(
+    provider: "Provider", monkeypatch: pytest.MonkeyPatch, finish: dict[str, str], why: str
+) -> None:
+    """A reply with no text would make every decision invalid; one cut at the output cap
+    says so, as a reasoning model whose `max_tokens` is too low for its thinking does."""
+    monkeypatch.setenv("MOBA_TEST_KEY", "sk-test")
+    reply = {"choices": [{"message": {"content": None, "reasoning_content": "hmm"}, **finish}]}
+    provider.reply = lambda body: (200, reply, 0.0)
+    with pytest.raises(PreflightError) as raised:
+        asyncio.run(run_match(llm_config(provider), recorder=Recording()))
+    assert str(raised.value) == (
+        f"preflight failed: seats 0, 1, 2, 3, 4 (m at {provider.base_url}): {why}"
+    )
 
 
 def test_a_refused_call_aborts_the_match_at_once(provider: "Provider") -> None:

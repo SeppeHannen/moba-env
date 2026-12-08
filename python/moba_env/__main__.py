@@ -7,9 +7,11 @@
 it into DIR (`moba_env.llm.record.FileRecorder`). It says first how many endpoints the
 preflight checks, if it checks any, then prints a row every game minute and at the end
 (the game time, each team's kills and enemy structures destroyed, and the decisions
-models have made so far, those whose call timed out, the failed calls made again, and
-the invalid decisions), then the result and a table of the seats. `verify` plays a
-replay again (`moba_env.replay.verify_replay`) and says whether it reproduces the match.
+models have made so far, those whose call timed out for the model or waiting out a
+rate limit, the failed calls made again, and the replies that could not be read or were
+cut at the output token cap), then the result and a table of the seats. `verify` plays
+a replay again (`moba_env.replay.verify_replay`) and says whether it reproduces the
+match.
 
 Both exit with 0 when all is well. They exit with 1 and a one-line message on stderr
 for a config that cannot be played, a failed preflight, an out path that is a file or a
@@ -47,6 +49,11 @@ INTERRUPTED = 128 + signal.SIGINT
 # The signals besides Ctrl-C's that abort a match as it does.
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 MINUTE_TICKS = 60 * TICKS_PER_SEC
+# What the model seats' decisions came to, as the progress rows and the summary count
+# them: the decisions, those whose call timed out for the model or waiting out a rate
+# limit, the failed calls made again, and the replies that could not be read or were
+# cut at the output token cap.
+PROGRESS_COUNTS = ["decisions", "timeouts", "rate-limited", "failed", "invalid", "capped"]
 
 
 class _Failure(Exception):
@@ -234,8 +241,10 @@ class _Progress:
         self.models = False
         self.decisions = 0
         self.timeouts = 0
+        self.rate_limited = 0
         self.failed = 0
         self.invalid = 0
+        self.capped = 0
         # The last snapshot, the tick of the last row printed, and the result once the
         # recorder has it.
         self.snap: dict[str, Any] | None = None
@@ -258,9 +267,7 @@ class _Progress:
             flush=True,
         )
         print("       kills       structures", flush=True)
-        self._row(
-            ["time", "blue", "red", "blue", "red", "decisions", "timeouts", "failed", "invalid"]
-        )
+        self._row(["time", "blue", "red", "blue", "red", *PROGRESS_COUNTS])
 
     def commands(self, entries: list[dict[str, Any]]) -> None:
         self.recorder.commands(entries)
@@ -280,9 +287,15 @@ class _Progress:
         self.recorder.call(seat, record)
         self.decisions += 1
         self.failed += len(record.failed)
-        if record.completion.timed_out:
-            self.timeouts += 1
-        elif record.decision is not None and not record.decision.valid:
+        completion, decision = record.completion, record.decision
+        if completion.timed_out:
+            if completion.rate_limited:
+                self.rate_limited += 1
+            else:
+                self.timeouts += 1
+        elif completion.finish_reason == "length":
+            self.capped += 1
+        elif decision is not None and not decision.valid:
             self.invalid += 1
 
     def finish(self, result: dict[str, Any]) -> None:
@@ -311,14 +324,16 @@ class _Progress:
                 red["structures_destroyed"],
                 self.decisions,
                 self.timeouts,
+                self.rate_limited,
                 self.failed,
                 self.invalid,
+                self.capped,
             ]
         )
         self.printed = snap["tick"]
 
     def _row(self, cells: list[object]) -> None:
-        widths = [5, 4, 4, 4, 4, 9, 8, 6, 7]
+        widths = [5, 4, 4, 4, 4, *map(len, PROGRESS_COUNTS)]
         print("  ".join(f"{cell:>{w}}" for cell, w in zip(cells, widths, strict=True)), flush=True)
 
 
@@ -369,15 +384,17 @@ def _summary(result: dict[str, Any], progress: _Progress) -> None:
         return
     print()
     _table(
-        ["seat", "decisions", "timeouts", "failed", "invalid", "rejected", "chat"]
+        ["seat", *PROGRESS_COUNTS, "rejected", "chat"]
         + ["tokens in", "tokens out", "cost", "latency", "p95"],
         [
             [
                 str(s["seat"]),
                 str(s["decisions"]),
                 str(s["timeouts"]),
+                str(s["rate_limited_timeouts"]),
                 str(s["adapter_errors"]),
                 str(s["invalid_decisions"]),
+                str(s["cap_hits"]),
                 str(s["model_commands_rejected"]),
                 str(s["chat_messages"]),
                 _maybe(s["prompt_tokens"], "{:,}".format),

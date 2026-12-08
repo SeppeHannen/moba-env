@@ -14,11 +14,12 @@
 - `transcripts/seat-<n>.system.txt`, the system prompt of each seat a model plays,
   and `transcripts/seat-<n>.jsonl`, one line per call of it: `tick`, `game_secs`,
   `user_message`, the reply's `text` and `reasoning`, `usage` (`prompt_tokens`,
-  `completion_tokens`, `reasoning_tokens`), `latency_s`, `attempts`, `slept_attempts`
-  and `failed_attempts` (the attempts dropped before it, because the machine slept
-  during each or its provider failed each, with each one's `usage`, `latency_s`,
-  `attempts`, `error`, and `timed_out`), `error`, `timed_out`, the parsed `decision`
-  (`None` without a reply), and `issued`, each command issued from it with its result.
+  `cached_tokens`, `completion_tokens`, `reasoning_tokens`), `latency_s`, `attempts`,
+  `slept_attempts` and `failed_attempts` (the attempts dropped before it, because the
+  machine slept during each or its provider failed each, with each one's `usage`,
+  `latency_s`, `attempts`, `error`, and `timed_out`), the reply's `finish_reason`,
+  `error`, `timed_out`, the parsed `decision` (`None` without a reply), and `issued`,
+  each command issued from it with its result.
 - `result.json`: the match's result (`run_match`), once it finishes or aborts.
 
 Every line is flushed as it is written and `result.json` is replaced whole, so a match
@@ -117,6 +118,7 @@ class FileRecorder:
                 "attempts": completion.attempts,
                 "slept_attempts": [_dropped(attempt) for attempt in record.slept],
                 "failed_attempts": [_dropped(attempt) for attempt in record.failed],
+                "finish_reason": completion.finish_reason,
                 "error": completion.error,
                 "timed_out": completion.timed_out,
                 "decision": None if decision is None else dataclasses.asdict(decision),
@@ -183,6 +185,7 @@ def _dropped(attempt: Completion) -> dict[str, Any]:
 def _usage(completion: Completion) -> dict[str, int | None]:
     return {
         "prompt_tokens": completion.prompt_tokens,
+        "cached_tokens": completion.cached_tokens,
         "completion_tokens": completion.completion_tokens,
         "reasoning_tokens": completion.reasoning_tokens,
     }

@@ -54,8 +54,9 @@ class SeatConfig:
     engine's scripted bot (`bot`), or a fixed reply (`stub`, `response`).
 
     `label` names the player in results. The keys from `base_url` to
-    `output_price_per_mtok` are an `llm` seat's: they go to `OpenAICompatibleAdapter`,
-    and the prices (USD per million prompt and completion tokens) give the seat's cost.
+    `cached_input_price_per_mtok` are an `llm` seat's: they go to
+    `OpenAICompatibleAdapter`, and the prices (USD per million prompt, completion, and
+    cached prompt tokens) give the seat's cost.
     """
 
     kind: Literal["llm", "bot", "stub"]
@@ -70,6 +71,7 @@ class SeatConfig:
     extra: dict[str, Any] = field(default_factory=dict)
     input_price_per_mtok: float | None = None
     output_price_per_mtok: float | None = None
+    cached_input_price_per_mtok: float | None = None
     response: str | None = None
 
 
@@ -245,6 +247,7 @@ _SEAT_KEYS: dict[str, _Check] = {
     "extra": _extra,
     "input_price_per_mtok": _number(0),
     "output_price_per_mtok": _number(0),
+    "cached_input_price_per_mtok": _number(0),
     "response": _text,
 }
 _TEAM_KEYS: dict[str, _Check] = {"chat": _flag, "roles": _table}
@@ -299,6 +302,12 @@ def _seat(team: dict[str, Any], role: dict[str, Any], team_path: str, role_path:
         _needed(merged, key, path)
     if kind == "llm" and ("input_price_per_mtok" in merged) != ("output_price_per_mtok" in merged):
         raise ConfigError(f"{path}: input_price_per_mtok and output_price_per_mtok go together")
+    if (
+        kind == "llm"
+        and "cached_input_price_per_mtok" in merged
+        and "input_price_per_mtok" not in merged
+    ):
+        raise ConfigError(f"{path}: cached_input_price_per_mtok needs input_price_per_mtok")
     values = {key: value for key, value in merged.items() if key in _USES[kind]}
     values.setdefault("label", merged["model"] if kind == "llm" else kind)
     return SeatConfig(**values)

@@ -33,6 +33,7 @@ timeout_s = 120.0           # wall-clock seconds per decision, retries included
 retries = 4                 # retries after HTTP 429, a 5xx, or a connection error
 # input_price_per_mtok = 0.0    # USD per million prompt tokens, for the cost estimate
 # output_price_per_mtok = 0.0   # USD per million completion tokens (both or neither)
+# cached_input_price_per_mtok = 0.0  # USD per million cached prompt tokens; else the input price
 # extra = { top_p = 0.95 }      # more request parameters, sent as given
 chat = true                 # team chat between this team's seats
 
@@ -48,5 +49,6 @@ timeout_s = 120.0
 retries = 4
 # input_price_per_mtok = 0.0
 # output_price_per_mtok = 0.0
+# cached_input_price_per_mtok = 0.0
 # extra = { top_p = 0.95 }
 chat = true

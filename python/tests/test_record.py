@@ -58,6 +58,7 @@ TRANSCRIPT_KEYS = {
     "attempts",
     "slept_attempts",
     "failed_attempts",
+    "finish_reason",
     "error",
     "timed_out",
     "decision",
@@ -102,6 +103,8 @@ def completion(text: str | None, reasoning: str | None = None) -> Completion:
         error=None,
         timed_out=False,
         attempts=1,
+        finish_reason="stop",
+        cached_tokens=80,
     )
 
 
@@ -217,9 +220,11 @@ def test_transcripts_have_every_call(tmp_path: Path) -> None:
     assert (first["text"], first["reasoning"]) == (reply.text, "push top")
     assert first["usage"] == {
         "prompt_tokens": 100,
+        "cached_tokens": 80,
         "completion_tokens": 20,
         "reasoning_tokens": None,
     }
+    assert first["finish_reason"] == "stop"
     assert (first["latency_s"], first["attempts"], first["error"], first["timed_out"]) == (
         0.25,
         1,
@@ -274,11 +279,17 @@ def test_transcripts_of_calls_that_timed_out(tmp_path: Path) -> None:
         } == {
             "text": None,
             "reasoning": None,
-            "usage": {"prompt_tokens": None, "completion_tokens": None, "reasoning_tokens": None},
+            "usage": {
+                "prompt_tokens": None,
+                "cached_tokens": None,
+                "completion_tokens": None,
+                "reasoning_tokens": None,
+            },
             "decision": None,
             "issued": [],
             "slept_attempts": [],
             "failed_attempts": [],
+            "finish_reason": None,
             "attempts": 1,
             **fields,
         }
@@ -317,6 +328,7 @@ def test_transcripts_list_the_failed_attempts_made_again(tmp_path: Path) -> None
             {
                 "usage": {
                     "prompt_tokens": None,
+                    "cached_tokens": None,
                     "completion_tokens": None,
                     "reasoning_tokens": None,
                 },

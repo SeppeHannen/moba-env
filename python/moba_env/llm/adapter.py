@@ -40,7 +40,11 @@ class Completion:
     `text` is `None` when there is no answer. `latency_s` is the wall-clock time of the whole
     call, retries and backoff included, and `attempts` counts HTTP attempts. `timed_out` marks
     a call that hit its deadline, which is never retried. `status` is the HTTP status of the
-    last response the call got (`None` without one).
+    last response the call got (`None` without one), and `rate_limited` says whether any
+    attempt got HTTP 429. `finish_reason` is why the reply ended as the provider says it
+    (`"length"` for one cut at the output token cap), and `cached_tokens` the prompt
+    tokens it served from its cache (`prompt_tokens_details.cached_tokens`), which are
+    among `prompt_tokens`; each is `None` when the provider gives none.
     """
 
     text: str | None
@@ -53,6 +57,9 @@ class Completion:
     timed_out: bool
     attempts: int
     status: int | None = None
+    rate_limited: bool = False
+    finish_reason: str | None = None
+    cached_tokens: int | None = None
 
 
 class Adapter(Protocol):
@@ -192,6 +199,7 @@ class OpenAICompatibleAdapter:
         result.error = self._scrub(result.error) if result.error else None
         result.attempts = state.attempts
         result.status = state.status
+        result.rate_limited = state.rate_limited
         result.latency_s = time.monotonic() - start
         return result
 
@@ -209,6 +217,7 @@ class OpenAICompatibleAdapter:
                 state.last_error = f"{type(e).__name__}: {e}"
             else:
                 status = state.status = response.status_code
+                state.rate_limited |= status == 429
                 if status == 429 or status >= 500:
                     state.last_error = _http_error(response, self._api_key)
                     retry_after = _parse_retry_after(response.headers.get("Retry-After"))
@@ -232,6 +241,7 @@ class _Run:
     attempts: int = 0
     last_error: str | None = None
     status: int | None = None
+    rate_limited: bool = False
 
 
 def _failed(error: str, *, timed_out: bool = False) -> Completion:
@@ -356,6 +366,9 @@ def _parse(response: httpx.Response, secret: str | None) -> Completion:
     usage = usage if isinstance(usage, dict) else {}
     details = usage.get("completion_tokens_details")
     details = details if isinstance(details, dict) else {}
+    prompt_details = usage.get("prompt_tokens_details")
+    prompt_details = prompt_details if isinstance(prompt_details, dict) else {}
+    finish_reason = choice.get("finish_reason")
     return Completion(
         text=text,
         reasoning=reasoning,
@@ -366,4 +379,6 @@ def _parse(response: httpx.Response, secret: str | None) -> Completion:
         error=None,
         timed_out=False,
         attempts=0,
+        finish_reason=finish_reason if isinstance(finish_reason, str) else None,
+        cached_tokens=_int(prompt_details.get("cached_tokens")),
     )

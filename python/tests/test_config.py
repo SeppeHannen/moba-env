@@ -96,6 +96,7 @@ def test_every_key_reads() -> None:
         extra = { reasoning = { effort = "high" } }
         input_price_per_mtok = 0.2
         output_price_per_mtok = 0.6
+        cached_input_price_per_mtok = 0.05
         chat = false
 
         [teams.red]
@@ -124,6 +125,7 @@ def test_every_key_reads() -> None:
         extra={"reasoning": {"effort": "high"}},
         input_price_per_mtok=0.2,
         output_price_per_mtok=0.6,
+        cached_input_price_per_mtok=0.05,
     )
     push = '{"standing_order": {"type": "push", "lane": "mid"}}'
     assert config.seats[5] == SeatConfig(kind="stub", label="stub", response=push)
@@ -251,6 +253,14 @@ def test_unknown_key_raises_with_path(text: str, path: str) -> None:
         (
             EXAMPLE.replace("max_tokens", "input_price_per_mtok = 1.0\nmax_tokens"),
             "teams.blue: input_price_per_mtok and output_price_per_mtok go together",
+        ),
+        (
+            EXAMPLE.replace("max_tokens", "cached_input_price_per_mtok = 0.1\nmax_tokens"),
+            "teams.blue: cached_input_price_per_mtok needs input_price_per_mtok",
+        ),
+        (
+            EXAMPLE.replace("max_tokens", "cached_input_price_per_mtok = -1\nmax_tokens"),
+            "teams.blue.cached_input_price_per_mtok: must be",
         ),
         ("seed = ", "not valid TOML"),
         (

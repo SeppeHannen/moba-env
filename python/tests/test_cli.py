@@ -112,11 +112,9 @@ def model_table(printed: str) -> list[list[str]]:
     lines = printed.splitlines()
     start = next(i for i, line in enumerate(lines) if line.startswith("seat  decisions"))
     rows = [re.split(" {2,}", line.strip()) for line in lines[start:]]
-    header = (
-        "seat|decisions|timeouts|failed|invalid|rejected|chat|tokens in|tokens out|cost|latency|p95"
-    )
-    assert rows[0] == header.split("|")
-    return [row[:10] for row in itertools.takewhile(lambda row: row != [""], rows[1:])]
+    header = "seat|decisions|timeouts|rate-limited|failed|invalid|capped|rejected|chat"
+    assert rows[0] == (header + "|tokens in|tokens out|cost|latency|p95").split("|")
+    return [row[:12] for row in itertools.takewhile(lambda row: row != [""], rows[1:])]
 
 
 # How a local endpoint answers a request, by its JSON body: the status, the JSON reply,
@@ -173,25 +171,29 @@ def seat_of(body: dict[str, object]) -> int:
     return int(m[1])
 
 
-def test_cli_counts_timeouts_failed_calls_and_invalid_replies(
+def test_cli_counts_each_way_a_call_brings_no_decision(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Blue's llm seats call an endpoint that fails each one's first request, but for the
-    jungler's, which it answers each time too late, and its stub support replies with no
-    JSON. Each failed call is made again in its round, so it costs no decision; the
-    progress rows and the summary say how many there were apart from the timeouts and
-    the invalid replies."""
-    first = set(range(5))
-    lock = threading.Lock()
+    """Blue's llm seats call an endpoint that fails the top laner's first request, makes
+    the jungler wait past its timeout, rate-limits the mid laner past its timeout, and
+    cuts each of the bot laner's replies at the output cap; the stub support replies with
+    no JSON. The failed call is made again in its round, so it costs no decision; the
+    progress rows and the summary count each way apart."""
+    failed_once = threading.Event()
+    cut = {"choices": [{"message": {"content": PUSH_MID[:20]}, "finish_reason": "length"}]}
 
     def respond(body: dict[str, object]) -> tuple[int, object, float]:
         seat = seat_of(body)
+        if seat == 0 and not failed_once.is_set():
+            failed_once.set()
+            return 503, {"error": "overloaded"}, 0.0
         if seat == 1:
             return 200, push_mid(), 1.0
-        with lock:
-            again = seat not in first
-            first.discard(seat)
-        return (200, push_mid(), 0.0) if again else (503, {"error": "overloaded"}, 0.0)
+        if seat == 2:
+            return 429, {"error": "slow down"}, 0.0
+        if seat == 3:
+            return 200, cut, 0.0
+        return 200, push_mid(), 0.0
 
     async def instant(secs: float) -> None:
         pass
@@ -202,6 +204,7 @@ def test_cli_counts_timeouts_failed_calls_and_invalid_replies(
             "seed = 1\nmax_game_secs = 60\n\n"
             f'[teams.blue]\nkind = "llm"\nlabel = "flaky"\nbase_url = "{base_url}"\n'
             'model = "m"\nretries = 0\n\n[teams.blue.roles.jungle]\ntimeout_s = 0.2\n\n'
+            "[teams.blue.roles.mid]\ntimeout_s = 0.2\nretries = 1\n\n"
             '[teams.blue.roles.support]\nkind = "stub"\nresponse = "no json here"\n\n'
             '[teams.red]\nkind = "bot"\n'
         )
@@ -212,16 +215,17 @@ def test_cli_counts_timeouts_failed_calls_and_invalid_replies(
     assert code == 0, printed.err
     assert printed.err == ""
     rows = [line.split() for line in printed.out.splitlines() if PROGRESS.match(line)]
-    assert [(row[0], row[5:]) for row in rows] == [("1:00", ["75", "15", "3", "15"])]
+    assert [(row[0], row[5:]) for row in rows] == [("1:00", ["75", "15", "15", "1", "15", "15"])]
     assert re.search(
         r"\(time cap\) at 1:00, balance version \d+, played in \d+\.\d s\n", printed.out
     )
+    # decisions, timeouts, rate-limited, failed, invalid, capped
     seats = {
-        0: ["15", "0", "1", "0"],
-        1: ["15", "15", "0", "0"],
-        2: ["15", "0", "1", "0"],
-        3: ["15", "0", "1", "0"],
-        4: ["15", "0", "0", "15"],
+        0: ["15", "0", "0", "1", "0", "0"],
+        1: ["15", "15", "0", "0", "0", "0"],
+        2: ["15", "0", "15", "0", "0", "0"],
+        3: ["15", "0", "0", "0", "0", "15"],
+        4: ["15", "0", "0", "0", "15", "0"],
     }
     assert model_table(printed.out) == [
         [str(seat), *counts, "0", "0", "-", "-", "-"] for seat, counts in seats.items()
@@ -232,6 +236,9 @@ def test_cli_counts_timeouts_failed_calls_and_invalid_replies(
     assert (
         failed["error"] == 'gave up after 1 attempt; last error: HTTP 503: {"error": "overloaded"}'
     )
+    capped = json.loads((out / "transcripts" / "seat-3.jsonl").read_text().splitlines()[1])
+    assert capped["finish_reason"] == "length"
+    assert "0:00 invalid: your reply hit the output token cap" in capped["user_message"]
 
 
 REFUSED = {"error": {"message": "Unsupported parameter: reasoning_effort"}}
@@ -303,11 +310,11 @@ def test_cli_sums_tokens_and_cost(tmp_path: Path, endpoint: str) -> None:
     assert run.stderr == ""
     assert run.stdout.startswith("preflight: checking 1 endpoint\nBlue local vs Red bot, seed 1,")
     rows = [line.split() for line in run.stdout.splitlines() if PROGRESS.match(line)]
-    assert [(row[0], row[5:]) for row in rows] == [("1:00", ["75", "0", "0", "0"])]
+    assert [(row[0], row[5:]) for row in rows] == [("1:00", ["75", "0", "0", "0", "0", "0"])]
     # 15 calls each: 30,000 prompt and 7,500 completion tokens, so $0.60 at 10 and 40
     # dollars a million, $0.000375 at a cent a million, and nothing at no price.
     assert model_table(run.stdout) == [
-        [str(seat), "15", "0", "0", "0", "0", "0", "30,000", "7,500", cost]
+        [str(seat), "15", "0", "0", "0", "0", "0", "0", "0", "30,000", "7,500", cost]
         for seat, cost in [(0, "<$0.01"), (1, "$0.00"), (2, "$0.60"), (3, "$0.60"), (4, "$0.60")]
     ]
 

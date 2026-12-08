@@ -51,6 +51,8 @@ STEP_TICKS = 10
 # spends for one.
 SOURCE = "agent"
 AUTO_LEVEL_SOURCE = "auto_level"
+# What a seat's history says of a reply its provider cut at the output token cap.
+CAP_HIT = "your reply hit the output token cap"
 
 
 @dataclass(frozen=True)
@@ -174,14 +176,18 @@ async def run_match(
     (game time), `seed`, `rules_version`, `balance_version`, `map_version`, `config`
     (the TOML text), `teams` (each team's final `team_stats`), and `seats`, each with
     its seat, team, role, champion, label, and kind, its `seat_stats`, and `decisions`,
-    `invalid_decisions`, `invalid_decision_rate` (of the replies received, which are
-    the decisions less the timeouts; `None` without one), `timeouts`, `adapter_errors`
-    (the failed attempts made again), `model_commands_rejected` (of the model's own
-    commands, those refused; `commands_rejected` counts every source's),
-    `chat_messages` (sent to teammates), the summed `prompt_tokens`,
+    `invalid_decisions` (but for those cut at the output token cap, which are
+    `cap_hits`, read or not), `invalid_decision_rate` (of the replies received not cut
+    at the cap; `None` without one), `cap_hits`, `finish_reasons` (how many replies
+    ended for each reason their provider gave), `timeouts`, `rate_limited_timeouts`
+    (the timeouts of calls that got an HTTP 429, apart from the others),
+    `adapter_errors` (the failed attempts made again), `model_commands_rejected` (of the
+    model's own commands, those refused; `commands_rejected` counts every source's),
+    `chat_messages` (sent to teammates), the summed `prompt_tokens`, `cached_tokens`,
     `completion_tokens`, and `reasoning_tokens` of every attempt (`None` when no call
-    reported them), `cost_usd` (from the prompt and completion tokens; `None` without
-    prices), and `latency_s_mean` and `latency_s_p95` (`None` without calls).
+    reported them), `cost_usd` (from the prompt, cached, and completion tokens, the
+    cached ones at the input price without `cached_input_price_per_mtok`; `None` without
+    prices), and `latency_s_mean` and `latency_s_p95` (of the replies; `None` without).
     """
     recorder = NullRecorder() if recorder is None else recorder
     given = dict(adapters or {})
@@ -209,13 +215,18 @@ class _Counts:
 
     decisions: int = 0
     invalid_decisions: int = 0
+    cap_hits: int = 0
+    finish_reasons: dict[str, int] = field(default_factory=dict)
     timeouts: int = 0
+    rate_limited_timeouts: int = 0
     adapter_errors: int = 0
     model_commands_rejected: int = 0
     chat_messages: int = 0
     prompt_tokens: int | None = None
+    cached_tokens: int | None = None
     completion_tokens: int | None = None
     reasoning_tokens: int | None = None
+    # Of the replies: a timeout's latency is its deadline.
     latencies: list[float] = field(default_factory=list)
 
     def add(self, answer: Answer) -> None:
@@ -224,9 +235,13 @@ class _Counts:
         completion = answer.completion
         self.decisions += 1
         self.adapter_errors += len(answer.failed)
-        self.latencies.append(completion.latency_s)
+        if not completion.timed_out:
+            self.latencies.append(completion.latency_s)
+            if (reason := completion.finish_reason) is not None:
+                self.finish_reasons[reason] = self.finish_reasons.get(reason, 0) + 1
         for attempt in [*answer.slept, *answer.failed, completion]:
             self.prompt_tokens = _plus(self.prompt_tokens, attempt.prompt_tokens)
+            self.cached_tokens = _plus(self.cached_tokens, attempt.cached_tokens)
             self.completion_tokens = _plus(self.completion_tokens, attempt.completion_tokens)
             self.reasoning_tokens = _plus(self.reasoning_tokens, attempt.reasoning_tokens)
 
@@ -236,18 +251,27 @@ class _Counts:
         tokens = (self.prompt_tokens, self.completion_tokens)
         if prompt_price is not None and completion_price is not None and tokens != (None, None):
             prompt, completion = (t or 0 for t in tokens)
-            cost = (prompt * prompt_price + completion * completion_price) / 1e6
+            cached = min(self.cached_tokens or 0, prompt)
+            cached_price = config.cached_input_price_per_mtok
+            cached_price = prompt_price if cached_price is None else cached_price
+            cost = (prompt - cached) * prompt_price + cached * cached_price
+            cost = (cost + completion * completion_price) / 1e6
         latencies = sorted(self.latencies)
-        replies = self.decisions - self.timeouts
+        # The replies the rate is of: those not cut at the output cap.
+        whole = self.decisions - self.timeouts - self.rate_limited_timeouts - self.cap_hits
         return {
             "decisions": self.decisions,
             "invalid_decisions": self.invalid_decisions,
-            "invalid_decision_rate": self.invalid_decisions / replies if replies else None,
+            "invalid_decision_rate": self.invalid_decisions / whole if whole else None,
+            "cap_hits": self.cap_hits,
+            "finish_reasons": dict(sorted(self.finish_reasons.items())),
             "timeouts": self.timeouts,
+            "rate_limited_timeouts": self.rate_limited_timeouts,
             "adapter_errors": self.adapter_errors,
             "model_commands_rejected": self.model_commands_rejected,
             "chat_messages": self.chat_messages,
             "prompt_tokens": self.prompt_tokens,
+            "cached_tokens": self.cached_tokens,
             "completion_tokens": self.completion_tokens,
             "reasoning_tokens": self.reasoning_tokens,
             "cost_usd": cost,
@@ -419,10 +443,17 @@ class _Match:
         and the decision and its results as the seat's history shows them."""
         counts = seat.counts
         if completion.timed_out:
-            counts.timeouts += 1
+            if completion.rate_limited:
+                counts.rate_limited_timeouts += 1
+            else:
+                counts.timeouts += 1
             return None, [], "no reply: the call timed out", []
+        capped = completion.finish_reason == "length"
+        counts.cap_hits += capped
         decision = parse_decision(completion.text, seat.seat, self.catalog)
         if not decision.valid:
+            if capped:
+                return decision, [], f"invalid: {CAP_HIT}", []
             counts.invalid_decisions += 1
             return decision, [], f"invalid: {decision.failure}", []
         issued = []
@@ -448,6 +479,8 @@ class _Match:
                     mate.inbox.append((seat.seat, decision.chat))
             if decision.chat_truncated:
                 results.append(f"chat: cut to {MAX_CHAT_CHARS} characters")
+        if capped:
+            results.append(CAP_HIT)
         return decision, issued, _shown(decision), results
 
     def _auto_level(self, seat: _Seat, me: dict[str, Any], issued: list[dict[str, Any]]) -> None:

@@ -91,27 +91,65 @@ def test_success_parses_text_usage_latency() -> None:
     assert sent == {"model": "m", "messages": MESSAGES, "temperature": 0.5, "max_tokens": 64}
 
 
+@pytest.mark.parametrize(
+    ("extra", "finish_reason", "cached_tokens"),
+    [
+        ({"finish_reason": "length"}, "length", 1500),
+        ({"finish_reason": "stop"}, "stop", 1500),
+        ({}, None, 1500),
+    ],
+    ids=["length", "stop", "none"],
+)
+def test_the_finish_reason_and_cached_prompt_tokens_are_read(
+    extra: dict[str, Any], finish_reason: str | None, cached_tokens: int
+) -> None:
+    """Why the reply ended, so a reply cut at the output cap is told apart, and the
+    prompt tokens the provider served from its cache, which most price lower."""
+    body = {"choices": [{"message": {"content": "x"}, **extra}]}
+    body["usage"] = {
+        "prompt_tokens": 2000,
+        "completion_tokens": 10,
+        "prompt_tokens_details": {"cached_tokens": cached_tokens},
+    }
+    c = run(adapter(lambda r: httpx.Response(200, json=body)))
+    assert (c.finish_reason, c.cached_tokens, c.prompt_tokens) == (
+        finish_reason,
+        cached_tokens,
+        2000,
+    )
+
+
+@pytest.mark.parametrize(
+    "usage", [{}, {"prompt_tokens_details": None}, {"prompt_tokens_details": {"cached": 3}}]
+)
+def test_no_cached_tokens_without_them_in_the_usage(usage: dict[str, Any]) -> None:
+    body = {**ok_body(), "usage": usage}
+    c = run(adapter(lambda r: httpx.Response(200, json=body)))
+    assert c.cached_tokens is None
+
+
 def test_reasoning_field_fallback() -> None:
     c = run(adapter(lambda r: httpx.Response(200, json=ok_body("x", reasoning="why"))))
     assert c.reasoning == "why"
 
 
 @pytest.mark.parametrize(
-    ("respond", "status"),
+    ("respond", "status", "rate_limited"),
     [
-        (lambda n: httpx.Response(200, json=ok_body()), 200),
-        (lambda n: httpx.Response(402, text="no credits"), 402),
-        (lambda n: httpx.Response(200, text="not json"), 200),
-        (lambda n: httpx.Response(503 if n == 1 else 429), 429),
-        (lambda n: httpx.Response(429) if n == 1 else httpx.Response(500), 500),
-        (lambda n: (_ for _ in ()).throw(httpx.ConnectError("refused")), None),
+        (lambda n: httpx.Response(200, json=ok_body()), 200, False),
+        (lambda n: httpx.Response(402, text="no credits"), 402, False),
+        (lambda n: httpx.Response(200, text="not json"), 200, False),
+        (lambda n: httpx.Response(503 if n == 1 else 429), 429, True),
+        (lambda n: httpx.Response(429) if n == 1 else httpx.Response(500), 500, True),
+        (lambda n: (_ for _ in ()).throw(httpx.ConnectError("refused")), None, False),
     ],
     ids=["ok", "402", "bad 200", "503 then 429", "429 then 500", "no connection"],
 )
-def test_a_call_says_the_status_it_ended_on(
-    respond: Callable[[int], httpx.Response], status: int | None
+def test_a_call_says_the_status_it_ended_on_and_whether_it_was_rate_limited(
+    respond: Callable[[int], httpx.Response], status: int | None, rate_limited: bool
 ) -> None:
-    """What the runner tells a refused call apart by."""
+    """What the runner tells a refused call apart by, and a timeout spent waiting on a
+    rate limit."""
     calls: list[int] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -119,7 +157,7 @@ def test_a_call_says_the_status_it_ended_on(
         return respond(len(calls))
 
     c = run(adapter(handler, retries=1))
-    assert c.status == status
+    assert (c.status, c.rate_limited) == (status, rate_limited)
 
 
 def test_retries_429_then_succeeds() -> None:

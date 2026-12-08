@@ -173,6 +173,8 @@ async def run_preflight(
                 why = answer.error
             elif not (answer.text or "").strip():
                 why = "the reply has no text"
+                if answer.finish_reason == "length":
+                    why += "; it was cut at the output token cap"
             else:
                 continue
             failures.append(f"{seat_list(ns)} ({endpoint_name(by_seat[ns[0]])}): {one_line(why)}")
