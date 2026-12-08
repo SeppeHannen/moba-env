@@ -86,7 +86,8 @@ class Recorder(Protocol):
     """Where a match goes as it is played.
 
     Once the engine exists the runner calls `start`, then `snapshot` for tick 0. Each
-    round it calls `call` for every model call, in seat order. Play then stops at each
+    round it calls `call` for every model call, in seat order; in a round whose calls
+    abort the match, for each that got a reply or timed out. Play then stops at each
     multiple of 10 ticks up to the next round, and at the round: after each stop come
     `commands` with the command log drained and `events` with the new events (each only
     when there are some), then `snapshot` at a multiple of 10 ticks or the game's end.
