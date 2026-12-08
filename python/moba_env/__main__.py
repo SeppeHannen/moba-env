@@ -11,7 +11,7 @@ models have made so far, those whose call timed out for the model or waiting out
 rate limit, the failed calls made again, and the replies that could not be read or were
 cut at the output token cap), then the result and a table of the seats. `verify` plays
 a replay again (`moba_env.replay.verify_replay`) and says whether it reproduces the
-match.
+match, and its transcripts too when they sit beside it, or that there were none.
 
 Both exit with 0 when all is well. They exit with 1 and a one-line message on stderr
 for a config that cannot be played, a failed preflight, an out path that is a file or a
@@ -224,7 +224,13 @@ def _verify(replay: Path) -> int:
         f" {report.snapshots_checked} snapshots checked"
     )
     if report.ok:
-        print(f"{replay}: ok, {reproduced}")
+        lines = report.transcript_lines
+        checked = (
+            "no transcripts beside it to check"
+            if lines is None
+            else f"{lines} transcript line{'' if lines == 1 else 's'} checked"
+        )
+        print(f"{replay}: ok, {reproduced}, {checked}")
         return 0
     print(f"{replay}: does not verify, {reproduced}: {report.mismatches[0]}", file=sys.stderr)
     return FAILED

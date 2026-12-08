@@ -426,12 +426,15 @@ A replay is large: its snapshots, every 10 ticks, come to about 1.7 MB a game mi
 ### Verifying a replay
 
 `moba-env verify REPLAY` plays a replay again on a fresh engine, issuing every recorded command at its tick, and checks that each snapshot, event, and command result comes out exactly as recorded, as do the outcome and each seat's stats at the end.
+In a match directory, where the transcripts sit beside the replay, it checks them against it too: each transcript line's reply must read again as the decision recorded beside it, and the commands the line issued, with their results, must be the replay's model commands for its seat and tick, in order.
+Every model command in the replay must be in a transcript line, but those of the round an aborted match stopped in, as the match can stop between issuing a decision and writing its line.
+A replay on its own is checked alone, and `verify` says so; `result.json` is not checked.
 It exits with 0 when the replay reproduces the match, and with 1 and the first difference on stderr when it does not.
 A replay recorded under other rules (its header's `rules_version`, bumped with every change to how a match plays out) cannot reproduce the match, and `verify` says so before playing anything: `recorded with rules version 1, this engine is 2`.
 
 ```console
 $ uv run moba-env verify runs/stub/replay.jsonl
-runs/stub/replay.jsonl: ok, 26276 ticks (21:53) reproduced, 2629 snapshots checked
+runs/stub/replay.jsonl: ok, 26276 ticks (21:53) reproduced, 2629 snapshots checked, 1645 transcript lines checked
 ```
 
 ### From Python

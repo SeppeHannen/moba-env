@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import math
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
@@ -394,7 +395,7 @@ def test_aborted_match_leaves_valid_files(tmp_path: Path) -> None:
         "transcripts",
     ]
     assert verify_replay(tmp_path / "replay.jsonl") == VerifyReport(
-        ok=True, ticks=160, snapshots_checked=17, mismatches=[]
+        ok=True, ticks=160, snapshots_checked=17, transcript_lines=20, mismatches=[]
     )
 
 
@@ -414,7 +415,9 @@ def test_bot_match_replay_verifies(tmp_path: Path) -> None:
     }
     assert sources == {"bot"}
     report = verify_replay(tmp_path / "replay.jsonl")
-    assert report == VerifyReport(ok=True, ticks=6000, snapshots_checked=601, mismatches=[])
+    assert report == VerifyReport(
+        ok=True, ticks=6000, snapshots_checked=601, transcript_lines=0, mismatches=[]
+    )
 
 
 def end_line(path: Path) -> dict[str, Any]:
@@ -436,7 +439,9 @@ def test_core_destroyed_replay_verifies(tmp_path: Path) -> None:
         pytest.fail("no bot match of seeds 1 to 10 ends by a core destroyed off the grid")
     end = outcome["tick"]
     # Snapshots at every multiple of 10 up to the end, then one at the end.
-    expected = VerifyReport(ok=True, ticks=end, snapshots_checked=end // 10 + 2, mismatches=[])
+    expected = VerifyReport(
+        ok=True, ticks=end, snapshots_checked=end // 10 + 2, transcript_lines=0, mismatches=[]
+    )
     assert verify_replay(replay) == expected
 
 
@@ -451,7 +456,85 @@ def test_stub_match_replay_verifies(tmp_path: Path, interval: float) -> None:
     }
     assert sources == {"agent", "auto_level", "bot"}
     report = verify_replay(tmp_path / "replay.jsonl")
-    assert report == VerifyReport(ok=True, ticks=1200, snapshots_checked=121, mismatches=[])
+    # A line for each of the 5 stub seats' rounds, at ticks 0, 80, ... or 0, 45, ...
+    calls = 5 * math.ceil(1200 / (interval * 20))
+    assert report == VerifyReport(
+        ok=True, ticks=1200, snapshots_checked=121, transcript_lines=calls, mismatches=[]
+    )
+
+
+def test_verify_without_transcripts_checks_the_replay_alone(tmp_path: Path) -> None:
+    record(mixed(), tmp_path / "out")
+    replay = tmp_path / "replay.jsonl"
+    replay.write_bytes((tmp_path / "out" / "replay.jsonl").read_bytes())
+    report = verify_replay(replay)
+    assert report == VerifyReport(
+        ok=True, ticks=1200, snapshots_checked=121, transcript_lines=None, mismatches=[]
+    )
+
+
+Transcripts = dict[int, list[dict[str, Any]]]
+
+
+def push_bot(transcripts: Transcripts) -> str:
+    """Seat 0's second reply rewritten to push bot, which is not what it decided."""
+    transcripts[0][1]["text"] = json.dumps({"standing_order": {"type": "push", "lane": "bot"}})
+    return (
+        "transcripts/seat-0.jsonl line 2: its decision's standing_order is"
+        ' {"type":"push","lane":"top"}, and its text reads as {"type":"push","lane":"bot"}'
+    )
+
+
+def other_chat(transcripts: Transcripts) -> str:
+    transcripts[2][0]["decision"]["chat"] = "top"
+    return (
+        'transcripts/seat-2.jsonl line 1: its decision\'s chat is "top",'
+        ' and its text reads as "mid"'
+    )
+
+
+def refused(transcripts: Transcripts) -> str:
+    """Seat 1's third command recorded as refused, which the replay accepted."""
+    issued = transcripts[1][2]["issued"]
+    issued[0]["result"] = "dead"
+    command = '{"command":{"type":"clear_camp","camp":"blue haste camp"}'
+    return (
+        f'transcripts/seat-1.jsonl line 3: it issued [{command},"result":"dead"}}], and the'
+        f' replay has seat 1\'s commands at tick 160 as [{command},"result":null}}]'
+    )
+
+
+def dropped(transcripts: Transcripts) -> str:
+    """Seat 4's first line gone: its second then stands first, and the commands of the
+    first are in no line."""
+    del transcripts[4][0]
+    return (
+        "the replay has seat 4's commands at tick 0,"
+        ' [{"command":{"type":"follow","ally":3},"result":null}], in no transcript line'
+    )
+
+
+def bot_seat(transcripts: Transcripts) -> str:
+    transcripts[7] = transcripts[0]
+    return "transcripts/seat-7.jsonl: seat 7 is a bot's, which makes no calls"
+
+
+@pytest.mark.parametrize("tamper", [push_bot, other_chat, refused, dropped, bot_seat])
+def test_a_tampered_transcript_does_not_verify(
+    tmp_path: Path, tamper: Callable[[Transcripts], str]
+) -> None:
+    """Each transcript line's reply must read again as its decision, and what it issued
+    must be the replay's commands for its seat and tick, and every one of them must be
+    in a line."""
+    record(mixed(), tmp_path)
+    directory = tmp_path / "transcripts"
+    transcripts = {n: lines(directory / f"seat-{n}.jsonl") for n in range(5)}
+    mismatch = tamper(transcripts)
+    for n, calls in transcripts.items():
+        write(directory / f"seat-{n}.jsonl", calls)
+    report = verify_replay(tmp_path / "replay.jsonl")
+    assert (report.ok, report.ticks, report.snapshots_checked) == (False, 1200, 121)
+    assert report.mismatches == [mismatch]
 
 
 def write(path: Path, replay: list[Any]) -> Path:
@@ -748,8 +831,11 @@ def test_aborted_replay_keeps_the_round_it_stopped_in(tmp_path: Path) -> None:
     assert {e["seat"] for e in last[0]["entries"]} == {0, 1, 2, 3}
     assert {e["tick"] for e in last[0]["entries"]} == {80}
     assert (last[1]["reason"], last[1]["tick"]) == ("OSError: disk full", 80)
+    # Seat 3's transcript line at tick 80 is missing, as its write failed.
     report = verify_replay(tmp_path / "replay.jsonl")
-    assert report == VerifyReport(ok=True, ticks=80, snapshots_checked=9, mismatches=[])
+    assert report == VerifyReport(
+        ok=True, ticks=80, snapshots_checked=9, transcript_lines=8, mismatches=[]
+    )
 
 
 @pytest.fixture(scope="module")
@@ -766,7 +852,9 @@ def test_aborted_replay_verifies_its_tail(tmp_path: Path, aborted_replay: list[A
     assert [line["type"] for line in aborted_replay[-3:]] == ["snapshot", "event", "aborted"]
     assert aborted_replay[-3]["tick"] == 150 and aborted_replay[-1]["tick"] == 160
     report = verify_replay(write(tmp_path / "replay.jsonl", aborted_replay))
-    assert report == VerifyReport(ok=True, ticks=150, snapshots_checked=16, mismatches=[])
+    assert report == VerifyReport(
+        ok=True, ticks=150, snapshots_checked=16, transcript_lines=None, mismatches=[]
+    )
 
 
 def aborted_line(change: Callable[[dict[str, Any]], Any]) -> Any:

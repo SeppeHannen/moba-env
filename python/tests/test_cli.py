@@ -103,7 +103,8 @@ def test_cli_runs_bots_and_verifies(bots_run: tuple[Path, str]) -> None:
     assert verify.returncode == 0, verify.stderr
     assert verify.stderr == ""
     assert one_line(verify.stdout) == (
-        f"{out / 'replay.jsonl'}: ok, 6000 ticks (5:00) reproduced, 601 snapshots checked"
+        f"{out / 'replay.jsonl'}: ok, 6000 ticks (5:00) reproduced, 601 snapshots checked,"
+        " 0 transcript lines checked"
     )
 
 
@@ -451,6 +452,42 @@ def test_cli_verify_failure_exits_1(bots_run: tuple[Path, str], tmp_path: Path) 
     missing = moba_env("verify", tmp_path / "none.jsonl")
     assert missing.returncode == 1
     assert one_line(missing.stderr).startswith(f"error: cannot read {tmp_path / 'none.jsonl'}: ")
+
+
+def test_cli_verify_checks_the_transcripts_beside_the_replay(tmp_path: Path) -> None:
+    """In a match directory the transcripts are checked too, so one changed after the
+    match does not verify; a replay on its own is checked alone, and `verify` says so."""
+    out = tmp_path / "out"
+    assert moba_env("run", short("stub.toml", tmp_path, 60), "--out", out).returncode == 0
+    replay = out / "replay.jsonl"
+    run = moba_env("verify", replay)
+    assert run.returncode == 0, run.stderr
+    assert one_line(run.stdout) == (
+        f"{replay}: ok, 1200 ticks (1:00) reproduced, 121 snapshots checked,"
+        " 75 transcript lines checked"
+    )
+
+    alone = tmp_path / "alone" / "replay.jsonl"
+    alone.parent.mkdir()
+    alone.write_bytes(replay.read_bytes())
+    run = moba_env("verify", alone)
+    assert run.returncode == 0, run.stderr
+    assert one_line(run.stdout) == (
+        f"{alone}: ok, 1200 ticks (1:00) reproduced, 121 snapshots checked,"
+        " no transcripts beside it to check"
+    )
+
+    transcript = out / "transcripts" / "seat-2.jsonl"
+    calls = [json.loads(line) for line in transcript.read_text().splitlines()]
+    calls[3]["text"] = '{"standing_order": {"type": "push", "lane": "top"}}'
+    transcript.write_text("".join(json.dumps(call) + "\n" for call in calls))
+    run = moba_env("verify", replay)
+    assert run.returncode == 1
+    assert one_line(run.stderr) == (
+        f"{replay}: does not verify, 1200 ticks (1:00) reproduced, 121 snapshots checked:"
+        " transcripts/seat-2.jsonl line 4: its decision's standing_order is"
+        ' {"type":"push","lane":"mid"}, and its text reads as {"type":"push","lane":"top"}'
+    )
 
 
 @pytest.mark.parametrize(
