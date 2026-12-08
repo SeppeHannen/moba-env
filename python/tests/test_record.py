@@ -55,7 +55,7 @@ TRANSCRIPT_KEYS = {
     "usage",
     "latency_s",
     "attempts",
-    "sleep_redos",
+    "slept_attempts",
     "error",
     "timed_out",
     "decision",
@@ -220,7 +220,7 @@ def test_transcripts_have_every_call(tmp_path: Path) -> None:
         None,
         False,
     )
-    assert first["sleep_redos"] == 0
+    assert first["slept_attempts"] == []
     assert first["decision"]["valid"] is True
     assert first["decision"]["standing_order"] == REPLIES["top"]["standing_order"]
     assert first["issued"] == [
@@ -283,7 +283,7 @@ def test_transcripts_of_calls_without_a_reply(tmp_path: Path, call: str) -> None
             "usage": {"prompt_tokens": None, "completion_tokens": None, "reasoning_tokens": None},
             "decision": None,
             "issued": [],
-            "sleep_redos": 0,
+            "slept_attempts": [],
             **fields,
         }
 

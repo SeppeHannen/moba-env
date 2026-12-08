@@ -175,22 +175,22 @@ async def _close(adapters: list[Adapter]) -> list[Exception]:
 
 async def call_awake(
     adapter: Adapter, messages: Messages, clocks: Clocks
-) -> tuple[Completion, int]:
+) -> tuple[Completion, list[Completion]]:
     """`adapter.complete(messages)`, made again each time the machine slept during it, up
-    to `MAX_SLEEP_REDOS` times: the last attempt's completion, and how many were made
-    again.
+    to `MAX_SLEEP_REDOS` times: the last attempt's completion, and those dropped before
+    it, in order.
 
     The game waits for the round, so an attempt made again decides on the same state.
     One the machine slept during is dropped whatever it got, as the sleep can have cost
     it its connection, retries, or timeout, which its latency and counts would show."""
-    redos = 0
+    slept: list[Completion] = []
     while True:
         wall, steady = clocks.wall(), clocks.steady()
         completion = await adapter.complete(messages)
-        slept = (clocks.wall() - wall) - (clocks.steady() - steady) > SLEEP_GAP_S
-        if not slept or redos == MAX_SLEEP_REDOS:
-            return completion, redos
-        redos += 1
+        asleep = (clocks.wall() - wall) - (clocks.steady() - steady) > SLEEP_GAP_S
+        if not asleep or len(slept) == MAX_SLEEP_REDOS:
+            return completion, slept
+        slept.append(completion)
 
 
 async def call_all(calls: list[Awaitable[T]]) -> list[T]:

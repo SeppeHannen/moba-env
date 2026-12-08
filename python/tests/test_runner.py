@@ -2,6 +2,7 @@
 OpenAI-compatible server."""
 
 import asyncio
+import dataclasses
 import json
 import re
 import threading
@@ -659,11 +660,12 @@ def test_a_call_the_machine_slept_during_is_made_again() -> None:
     assert (seat["invalid_decisions"], seat["latency_s_mean"]) == (0, 0.0)
     assert len(models[3].users) == 16 and models[3].users[0] == models[3].users[1]
     records = [record for n, record in rec.calls if n == 3]
-    assert [record.sleep_redos for record in records] == [1] + [0] * 14
+    assert [len(record.slept) for record in records] == [1] + [0] * 14
+    assert records[0].slept == [TIMED_OUT]
     assert records[0].completion.text == push("bot")
     # The other seats are untouched.
     assert all(len(models[n].users) == 15 for n in range(10) if n != 3)
-    assert all(record.sleep_redos == 0 for n, record in rec.calls if n != 3)
+    assert all(record.slept == [] for n, record in rec.calls if n != 3)
 
 
 def test_every_call_in_flight_across_a_sleep_is_made_again() -> None:
@@ -671,7 +673,7 @@ def test_every_call_in_flight_across_a_sleep_is_made_again() -> None:
     models = {n: Scripted(delays=(0.05,)) for n in range(10)}
     models[3] = Sleepy(clock, sleeps_on={1})
     _, rec = play(stubs(max_game_secs=4), adapters=models, clocks=clock.clocks)
-    assert [record.sleep_redos for _, record in rec.calls] == [1] * 10
+    assert [len(record.slept) for _, record in rec.calls] == [1] * 10
     assert [len(model.users) for model in models.values()] == [2] * 10
 
 
@@ -682,7 +684,7 @@ def test_a_reply_that_came_across_a_sleep_is_asked_for_again() -> None:
     models = scripted(s3=Sleepy(clock, push("top"), push("bot"), sleeps_on={1}))
     _, rec = play(stubs(max_game_secs=4), adapters=models, clocks=clock.clocks)
     (record,) = [record for n, record in rec.calls if n == 3]
-    assert (record.completion.text, record.sleep_redos) == (push("bot"), 1)
+    assert (record.completion.text, len(record.slept)) == (push("bot"), 1)
     assert rec.game.observe(3)["me"]["order"] == {"type": "push", "lane": "bot"}
 
 
@@ -692,7 +694,7 @@ def test_a_call_is_made_again_at_most_max_sleep_redos_times() -> None:
     result, rec = play(stubs(max_game_secs=4), adapters=models, clocks=clock.clocks)
     assert len(models[3].users) == 1 + MAX_SLEEP_REDOS
     (record,) = [record for n, record in rec.calls if n == 3]
-    assert record.sleep_redos == MAX_SLEEP_REDOS
+    assert record.slept == [TIMED_OUT] * MAX_SLEEP_REDOS
     assert result["seats"][3]["timeouts"] == 1
 
 
@@ -703,7 +705,7 @@ def test_a_wall_clock_step_under_the_sleep_gap_is_not_a_sleep() -> None:
     result, rec = play(stubs(max_game_secs=4), adapters=models, clocks=clock.clocks)
     assert len(models[3].users) == 1
     assert result["seats"][3]["timeouts"] == 1
-    assert all(record.sleep_redos == 0 for _, record in rec.calls)
+    assert all(record.slept == [] for _, record in rec.calls)
 
 
 def test_the_transcript_counts_a_call_made_again(tmp_path: Path) -> None:
@@ -715,8 +717,40 @@ def test_the_transcript_counts_a_call_made_again(tmp_path: Path) -> None:
     )
     for n in range(10):
         calls = (tmp_path / "out" / "transcripts" / f"seat-{n}.jsonl").read_text().splitlines()
-        redos = [json.loads(call)["sleep_redos"] for call in calls]
-        assert redos == ([1, 0] if n == 3 else [0, 0])
+        slept = [json.loads(call)["slept_attempts"] for call in calls]
+        assert slept == ([[SLEPT_LINE], []] if n == 3 else [[], []])
+
+
+# What a transcript line says of `TIMED_OUT`, dropped for a sleep.
+SLEPT_LINE = {
+    "usage": {"prompt_tokens": None, "completion_tokens": None, "reasoning_tokens": None},
+    "latency_s": 120.0,
+    "attempts": 1,
+    "error": "timed out after 120 s",
+    "timed_out": True,
+}
+
+
+def test_the_tokens_of_an_attempt_dropped_for_a_sleep_are_counted() -> None:
+    """They were spent, so the seat's tokens and cost count every attempt; its latency,
+    timeouts, and decision come from the last."""
+    clock = Clock()
+    slept = completion(push("top"), prompt_tokens=1000, completion_tokens=300, latency_s=40.0)
+    last = completion(push("bot"), prompt_tokens=1000, completion_tokens=100, latency_s=2.0)
+    models = scripted(s3=Sleepy(clock, slept, last, sleeps_on={1}))
+    config = stubs(max_game_secs=4)
+    priced = dataclasses.replace(
+        config.seats[3], input_price_per_mtok=1.0, output_price_per_mtok=10.0
+    )
+    config = dataclasses.replace(config, seats=[*config.seats[:3], priced, *config.seats[4:]])
+    result, rec = play(config, adapters=models, clocks=clock.clocks)
+    seat = result["seats"][3]
+    assert (seat["prompt_tokens"], seat["completion_tokens"]) == (2000, 400)
+    assert seat["cost_usd"] == pytest.approx((2000 * 1.0 + 400 * 10.0) / 1e6)
+    assert (seat["decisions"], seat["timeouts"], seat["latency_s_mean"]) == (1, 0, 2.0)
+    ((_, record),) = [(n, record) for n, record in rec.calls if n == 3]
+    assert (record.completion, record.slept) == (last, [slept])
+    assert rec.game.observe(3)["me"]["order"] == {"type": "push", "lane": "bot"}
 
 
 def test_adapters_called_concurrently() -> None:

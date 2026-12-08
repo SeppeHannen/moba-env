@@ -14,7 +14,9 @@
 - `transcripts/seat-<n>.system.txt`, the system prompt of each seat a model plays,
   and `transcripts/seat-<n>.jsonl`, one line per call of it: `tick`, `game_secs`,
   `user_message`, the reply's `text` and `reasoning`, `usage` (`prompt_tokens`,
-  `completion_tokens`, `reasoning_tokens`), `latency_s`, `attempts`, `error`,
+  `completion_tokens`, `reasoning_tokens`), `latency_s`, `attempts`, `slept_attempts`
+  (the attempts dropped before it because the machine slept during each, with each
+  one's `usage`, `latency_s`, `attempts`, `error`, and `timed_out`), `error`,
   `timed_out`, the parsed `decision` (`None` without a reply), and `issued`, each
   command issued from it with its result.
 - `result.json`: the match's result (`run_match`), once it finishes or aborts.
@@ -34,6 +36,7 @@ from typing import Any, TextIO
 
 from moba_env._core import Engine, __version__
 from moba_env.catalog import Catalog
+from moba_env.llm.adapter import Completion
 from moba_env.llm.config import MatchConfig
 from moba_env.llm.runner import CallRecord
 
@@ -108,14 +111,19 @@ class FileRecorder:
                 "user_message": record.user_message,
                 "text": completion.text,
                 "reasoning": completion.reasoning,
-                "usage": {
-                    "prompt_tokens": completion.prompt_tokens,
-                    "completion_tokens": completion.completion_tokens,
-                    "reasoning_tokens": completion.reasoning_tokens,
-                },
+                "usage": _usage(completion),
                 "latency_s": completion.latency_s,
                 "attempts": completion.attempts,
-                "sleep_redos": record.sleep_redos,
+                "slept_attempts": [
+                    {
+                        "usage": _usage(attempt),
+                        "latency_s": attempt.latency_s,
+                        "attempts": attempt.attempts,
+                        "error": attempt.error,
+                        "timed_out": attempt.timed_out,
+                    }
+                    for attempt in record.slept
+                ],
                 "error": completion.error,
                 "timed_out": completion.timed_out,
                 "decision": None if decision is None else dataclasses.asdict(decision),
@@ -166,6 +174,14 @@ class FileRecorder:
         for f in files:
             if f is not None:
                 f.close()
+
+
+def _usage(completion: Completion) -> dict[str, int | None]:
+    return {
+        "prompt_tokens": completion.prompt_tokens,
+        "completion_tokens": completion.completion_tokens,
+        "reasoning_tokens": completion.reasoning_tokens,
+    }
 
 
 def _open(path: Path) -> TextIO:

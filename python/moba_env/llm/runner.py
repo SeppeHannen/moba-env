@@ -50,10 +50,10 @@ AUTO_LEVEL_SOURCE = "auto_level"
 class CallRecord:
     """One model call: the round's tick and game time, the prompts sent, the completion,
     what was read of it (`None` when the call timed out or failed), each command issued
-    from it, as `{"command", "result"}` with `None` or the reason it was refused, and how
-    many times the call was made again because the machine slept during it (the
-    completion is the last attempt's). The skill points spent for the seat afterwards are
-    in the command log only."""
+    from it, as `{"command", "result"}` with `None` or the reason it was refused, and the
+    attempts dropped before the completion's because the machine slept during each,
+    whose tokens count in the seat's too. The skill points spent for the seat afterwards
+    are in the command log only."""
 
     tick: int
     game_secs: float
@@ -62,7 +62,7 @@ class CallRecord:
     completion: Completion
     decision: Decision | None
     issued: list[dict[str, Any]]
-    sleep_redos: int
+    slept: list[Completion]
 
 
 class Recorder(Protocol):
@@ -142,7 +142,8 @@ async def run_match(
     seats and the problem.
 
     A call during which the machine slept, by `clocks` (`time.time` and `time.monotonic`
-    when `None`), is made again, and only its last attempt counts (`call_awake`).
+    when `None`), is made again (`call_awake`). The seat's tokens and cost count every
+    attempt, as each was spent; the rest counts the last.
 
     Each decision is issued in seat order: its standing order (none keeps the current
     one), its actions in order, then, with `auto_level`, the skill points left are spent
@@ -160,7 +161,8 @@ async def run_match(
     which are the decisions less the timeouts and failed calls; `None` without one),
     `timeouts`, `adapter_errors`, `rejects` (of the model's own commands),
     `chat_messages` (sent to teammates), the summed `prompt_tokens`,
-    `completion_tokens`, and `reasoning_tokens` (`None` when no call reported them),
+    `completion_tokens`, and `reasoning_tokens` of every attempt (`None` when no call
+    reported them),
     `cost_usd` (from the prompt and completion tokens; `None` without prices), and
     `latency_s_mean` and `latency_s_p95` (`None` without calls).
     """
@@ -198,12 +200,15 @@ class _Counts:
     reasoning_tokens: int | None = None
     latencies: list[float] = field(default_factory=list)
 
-    def add(self, completion: Completion) -> None:
+    def add(self, completion: Completion, slept: list[Completion]) -> None:
+        """Counts a decision by its last attempt, `completion`, and the tokens of those
+        dropped before it for a sleep, `slept`, too."""
         self.decisions += 1
         self.latencies.append(completion.latency_s)
-        self.prompt_tokens = _plus(self.prompt_tokens, completion.prompt_tokens)
-        self.completion_tokens = _plus(self.completion_tokens, completion.completion_tokens)
-        self.reasoning_tokens = _plus(self.reasoning_tokens, completion.reasoning_tokens)
+        for attempt in [*slept, completion]:
+            self.prompt_tokens = _plus(self.prompt_tokens, attempt.prompt_tokens)
+            self.completion_tokens = _plus(self.completion_tokens, attempt.completion_tokens)
+            self.reasoning_tokens = _plus(self.reasoning_tokens, attempt.reasoning_tokens)
 
     def result(self, config: SeatConfig) -> dict[str, Any]:
         cost = None
@@ -336,12 +341,13 @@ class _Match:
                 for seat, _, user in turns
             ]
         )
-        for (seat, obs, user), (completion, redos) in zip(turns, calls, strict=True):
+        for (seat, obs, user), (completion, slept) in zip(turns, calls, strict=True):
+            seat.counts.add(completion, slept)
             decision, issued, shown, results = self._decide(seat, completion)
             if self.config.auto_level:
                 self._auto_level(seat, obs["me"], issued)
             seat.history.append(HistoryEntry(game_secs=secs, decision=shown, results=results))
-            record = CallRecord(tick, secs, seat.system, user, completion, decision, issued, redos)
+            record = CallRecord(tick, secs, seat.system, user, completion, decision, issued, slept)
             self.recorder.call(seat.seat, record)
 
     def _decide(
@@ -350,7 +356,6 @@ class _Match:
         """Reads `completion` and issues what it decided: what was read, what was issued,
         and the decision and its results as the seat's history shows them."""
         counts = seat.counts
-        counts.add(completion)
         if completion.timed_out:
             counts.timeouts += 1
             return None, [], "no reply: the call timed out", []
