@@ -633,23 +633,30 @@ TOO_COSTLY_402 = {
 }
 
 
-def answering(responses: list[httpx.Response]) -> tuple[OpenAICompatibleAdapter, list[float]]:
+def answering(
+    responses: list[httpx.Response],
+    then: Callable[[], httpx.Response] = lambda: httpx.Response(200, json=answer("{}")),
+) -> tuple[OpenAICompatibleAdapter, list[float]]:
     """A real adapter with one retry, whose provider sends `responses` in turn and then
-    `{}` replies, and the waits its own retries made."""
+    what `then` makes (a `{}` reply) to each request after them, and the waits its own
+    retries made."""
     waits: list[float] = []
 
     async def wait(secs: float) -> None:
         waits.append(secs)
 
     left = iter(responses)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        response = next(left, None)
+        return then() if response is None else response
+
     model = OpenAICompatibleAdapter(
         base_url="https://api.example/v1",
         model="m",
         api_key_env=None,
         retries=1,
-        transport=httpx.MockTransport(
-            lambda r: next(left, None) or httpx.Response(200, json=answer("{}"))
-        ),
+        transport=httpx.MockTransport(respond),
         sleep=wait,
     )
     return model, waits
@@ -684,6 +691,37 @@ def test_a_402_without_retry_after_aborts_the_match_at_once() -> None:
         play(stubs(max_game_secs=4), adapters={1: model}, clocks=clock.clocks)
     assert str(raised.value).startswith("model calls refused: seat 1 (stub): HTTP 402: ")
     assert "weight_exceeds_budget" in str(raised.value)
+    assert waits == [] and clock.waits == []
+
+
+def test_a_402_with_retry_after_still_failing_past_the_outage_budget_aborts_as_an_outage() -> None:
+    """A 402 that keeps saying when to try again is waited out for as long as an outage
+    is, then aborts the match as an outage does, not as a refusal."""
+    model, waits = answering(
+        [], then=lambda: httpx.Response(402, json=IN_FLIGHT_402, headers={"Retry-After": "7"})
+    )
+    clock = Clock()
+    with pytest.raises(EndpointError) as raised:
+        play(stubs(max_game_secs=4), adapters={1: model}, clocks=clock.clocks)
+    assert str(raised.value).startswith(
+        "model calls still failing after 15 min:"
+        " seat 1 (stub): gave up after 2 attempts; last error: HTTP 402: "
+    )
+    assert OUTAGE_BUDGET_S <= sum(clock.waits) < OUTAGE_BUDGET_S + MAX_OUTAGE_WAIT_S
+    # Each try of the call waited out the header once, between its two attempts.
+    assert set(waits) == {7.0} and len(waits) == len(clock.waits) + 1
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404])
+def test_another_4xx_with_retry_after_is_still_refused_at_once(status: int) -> None:
+    """Only a 402 that says when to try again is a wait; any other refusal is one,
+    whatever headers it carries."""
+    body = {"error": {"code": status, "message": "no"}}
+    model, waits = answering([httpx.Response(status, json=body, headers={"Retry-After": "7"})])
+    clock = Clock()
+    with pytest.raises(EndpointError) as raised:
+        play(stubs(max_game_secs=4), adapters={1: model}, clocks=clock.clocks)
+    assert str(raised.value).startswith(f"model calls refused: seat 1 (stub): HTTP {status}: ")
     assert waits == [] and clock.waits == []
 
 
