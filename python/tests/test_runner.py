@@ -1282,6 +1282,8 @@ def test_the_transcript_counts_a_call_made_again(tmp_path: Path) -> None:
 
 # What a transcript line says of `TIMED_OUT`, dropped for a sleep.
 SLEPT_LINE = {
+    "provider": None,
+    "model": None,
     "usage": {
         "prompt_tokens": None,
         "cached_tokens": None,

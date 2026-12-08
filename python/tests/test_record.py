@@ -58,6 +58,8 @@ TRANSCRIPT_KEYS = {
     "user_message",
     "text",
     "reasoning",
+    "provider",
+    "model",
     "usage",
     "latency_s",
     "attempts",
@@ -285,6 +287,8 @@ def test_transcripts_of_calls_that_timed_out(tmp_path: Path) -> None:
         } == {
             "text": None,
             "reasoning": None,
+            "provider": None,
+            "model": None,
             "usage": {
                 "prompt_tokens": None,
                 "cached_tokens": None,
@@ -332,6 +336,8 @@ def test_transcripts_list_the_failed_attempts_made_again(tmp_path: Path) -> None
     assert [line["failed_attempts"] for line in calls] == [
         [
             {
+                "provider": None,
+                "model": None,
                 "usage": {
                     "prompt_tokens": None,
                     "cached_tokens": None,
@@ -347,6 +353,43 @@ def test_transcripts_list_the_failed_attempts_made_again(tmp_path: Path) -> None
         [],
     ]
     assert calls[0]["text"] == "{}" and calls[0]["error"] is None
+
+
+def test_a_transcript_line_says_who_served_its_reply_and_each_failed_attempt(
+    tmp_path: Path,
+) -> None:
+    """The provider and model a response names, as OpenRouter names the provider it
+    routed the call to, are in the line of the attempt that counts and in each failed
+    attempt that carried them, so a quantized endpoint's calls can be found; the match
+    still verifies, its replies read again."""
+    failed = dataclasses.replace(
+        completion(None),
+        error="provider error: {'code': 502, 'message': 'Provider returned error'}",
+        status=200,
+        provider="Modal",
+        model="thinkingmachines/inkling",
+    )
+    served = dataclasses.replace(
+        completion("{}"), provider="Together", model="thinkingmachines/inkling"
+    )
+
+    async def instant(secs: float) -> None:
+        pass
+
+    adapters = {0: Model(failed, served)}
+    record(stubs(8), tmp_path, adapters=adapters, clocks=Clocks(sleep=instant))
+    calls = lines(tmp_path / "transcripts" / "seat-0.jsonl")
+    assert [(line["provider"], line["model"]) for line in calls] == [
+        ("Together", "thinkingmachines/inkling")
+    ] * 2
+    assert [(a["provider"], a["model"]) for a in calls[0]["failed_attempts"]] == [
+        ("Modal", "thinkingmachines/inkling")
+    ]
+    stub = lines(tmp_path / "transcripts" / "seat-1.jsonl")
+    assert {(line["provider"], line["model"]) for line in stub} == {(None, None)}
+    assert verify_replay(tmp_path / "replay.jsonl") == VerifyReport(
+        ok=True, ticks=160, snapshots_checked=17, transcript_lines=20, mismatches=[]
+    )
 
 
 def test_refuses_non_empty_out_dir(tmp_path: Path) -> None:

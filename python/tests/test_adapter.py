@@ -364,8 +364,9 @@ OPENROUTER_USAGE = {
 def test_an_openrouter_reply_gives_its_text_reasoning_usage_and_finish_reason() -> None:
     """A reply in the shape OpenRouter documents for chat completions: the reasoning
     in `message.reasoning` beside its structured `reasoning_details`, the normalized
-    `finish_reason` beside the provider's own, and the usage with the cached prompt
-    tokens and the reasoning tokens."""
+    `finish_reason` beside the provider's own, the usage with the cached prompt tokens
+    and the reasoning tokens, and who served it, the provider OpenRouter routed the call
+    to and the model."""
     body = {
         "id": "gen-1795430642-6gWd5yqNOcR4rpmZj49T",
         "object": "chat.completion",
@@ -402,6 +403,7 @@ def test_an_openrouter_reply_gives_its_text_reasoning_usage_and_finish_reason() 
     assert c.text == '{"standing_order": {"type": "push", "lane": "mid"}}'
     assert c.reasoning == "The wave is pushing; hold mid."
     assert c.finish_reason == "stop"
+    assert (c.provider, c.model) == ("Together", "thinkingmachines/inkling")
     assert (c.prompt_tokens, c.cached_tokens, c.completion_tokens, c.reasoning_tokens) == (
         6012,
         4096,
@@ -415,7 +417,7 @@ def test_an_error_openrouter_puts_on_the_choice_is_the_providers_and_keeps_its_t
     either at the top level or on the choice beside the partial content
     (https://openrouter.ai/docs/api_reference/errors-and-debugging).
     The partial content is no reply of the model's, so the call failed, but its tokens
-    were spent and count."""
+    were spent and count, and who served it is kept."""
     body = {
         "id": "gen-1795430642-6gWd5yqNOcR4rpmZj49T",
         "object": "chat.completion",
@@ -443,12 +445,25 @@ def test_an_error_openrouter_puts_on_the_choice_is_the_providers_and_keeps_its_t
     assert "Provider returned error" in c.error and "connection reset" in c.error
     assert not c.timed_out and (c.status, c.attempts) == (200, 1)
     assert c.finish_reason == "error"
+    assert (c.provider, c.model) == ("Together", "thinkingmachines/inkling")
     assert (c.prompt_tokens, c.cached_tokens, c.completion_tokens, c.reasoning_tokens) == (
         6012,
         4096,
         1840,
         1700,
     )
+
+
+@pytest.mark.parametrize(
+    "served",
+    [{}, {"provider": None, "model": None}, {"provider": 7, "model": ["m"]}],
+    ids=["absent", "null", "not text"],
+)
+def test_who_served_a_reply_is_none_when_the_response_does_not_say(
+    served: dict[str, Any],
+) -> None:
+    c = run(adapter(lambda r: httpx.Response(200, json={**ok_body(), **served})))
+    assert c.text == "hello" and (c.provider, c.model) == (None, None)
 
 
 @pytest.mark.parametrize(

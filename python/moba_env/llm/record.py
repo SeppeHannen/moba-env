@@ -14,11 +14,13 @@
   `moba_env.replay.verify_replay` plays it again.
 - `transcripts/seat-<n>.system.txt`, the system prompt of each seat a model plays,
   and `transcripts/seat-<n>.jsonl`, one line per call of it: `tick`, `game_secs`,
-  `user_message`, the reply's `text` and `reasoning`, `usage` (`prompt_tokens`,
-  `cached_tokens`, `completion_tokens`, `reasoning_tokens`), `latency_s`, `attempts`,
-  `slept_attempts` and `failed_attempts` (the attempts dropped before it, because the
-  machine slept during each or its provider failed each, with each one's `usage`,
-  `latency_s`, `attempts`, `error`, and `timed_out`), the reply's `finish_reason`,
+  `user_message`, the reply's `text` and `reasoning`, the `provider` and `model` that
+  served it as the response names them (`None` when it names none), `usage`
+  (`prompt_tokens`, `cached_tokens`, `completion_tokens`, `reasoning_tokens`),
+  `latency_s`, `attempts`, `slept_attempts` and `failed_attempts` (the attempts dropped
+  before it, because the machine slept during each or its provider failed each, with
+  each one's `provider`, `model`, `usage`, `latency_s`, `attempts`, `error`, and
+  `timed_out`), the reply's `finish_reason`,
   `error`, `timed_out`, the parsed `decision` (`None` without a reply), and `issued`,
   each command issued from it with its result.
 - `result.json`: the match's result (`run_match`), once it finishes or aborts.
@@ -116,6 +118,8 @@ class FileRecorder:
                 "user_message": record.user_message,
                 "text": completion.text,
                 "reasoning": completion.reasoning,
+                "provider": completion.provider,
+                "model": completion.model,
                 "usage": _usage(completion),
                 "latency_s": completion.latency_s,
                 "attempts": completion.attempts,
@@ -205,6 +209,8 @@ class FileRecorder:
 def _dropped(attempt: Completion) -> dict[str, Any]:
     """An attempt dropped before the one that counts, as a transcript line lists it."""
     return {
+        "provider": attempt.provider,
+        "model": attempt.model,
         "usage": _usage(attempt),
         "latency_s": attempt.latency_s,
         "attempts": attempt.attempts,

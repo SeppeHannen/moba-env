@@ -46,7 +46,10 @@ class Completion:
     sends while many requests run. `finish_reason` is why the reply ended as the provider
     says it (`"length"` for one cut at the output token cap), and `cached_tokens` the
     prompt tokens it served from its cache (`prompt_tokens_details.cached_tokens`), which
-    are among `prompt_tokens`; each is `None` when the provider gives none.
+    are among `prompt_tokens`; each is `None` when the provider gives none. `provider` and
+    `model` say who served the reply, as the response's top-level `provider` and `model`
+    name them (OpenRouter's `provider` is the one it routed the call to); each is `None`
+    when the response names none.
     """
 
     text: str | None
@@ -63,6 +66,8 @@ class Completion:
     finish_reason: str | None = None
     cached_tokens: int | None = None
     retry_after_header: bool = False
+    provider: str | None = None
+    model: str | None = None
 
 
 class Adapter(Protocol):
@@ -360,6 +365,7 @@ def _parse(response: httpx.Response, secret: str | None) -> Completion:
     prompt_details = usage.get("prompt_tokens_details")
     prompt_details = prompt_details if isinstance(prompt_details, dict) else {}
     finish_reason = choice.get("finish_reason")
+    provider, model = data.get("provider"), data.get("model")
     return Completion(
         text=text,
         reasoning=reasoning,
@@ -372,6 +378,8 @@ def _parse(response: httpx.Response, secret: str | None) -> Completion:
         attempts=0,
         finish_reason=finish_reason if isinstance(finish_reason, str) else None,
         cached_tokens=_int(prompt_details.get("cached_tokens")),
+        provider=provider if isinstance(provider, str) else None,
+        model=model if isinstance(model, str) else None,
     )
 
 
