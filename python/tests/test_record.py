@@ -146,6 +146,7 @@ def test_replay_has_header_snapshots_commands_events_and_end(tmp_path: Path) -> 
         "format": 1,
         "seed": 1,
         "max_game_secs": 60,
+        "rules_version": catalog["rules_version"],
         "map_version": catalog["map_version"],
         "balance_version": catalog["balance_version"],
         "engine_version": __version__,
@@ -589,6 +590,12 @@ DAMAGES: dict[str, tuple[Any, str]] = {
         lambda replay: sourced(replay, "bot", "agent"),
         'has source "agent", and the header says seat 5 is "bot"',
     ),
+    # Rules changed since: the verifier says so before replaying anything.
+    "other rules": (
+        changed("header", None, lambda line: line.update(rules_version=line["rules_version"] - 1)),
+        "line 1: recorded with rules version 0, this engine is 1",
+    ),
+    "rules missing": (changed("header", None, lambda line: line.pop("rules_version")), "KeyError"),
     "other map": (
         changed("header", None, lambda line: line.update(map_version=line["map_version"] + 1)),
         "map_version",

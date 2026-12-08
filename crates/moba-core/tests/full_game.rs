@@ -7,7 +7,7 @@
 
 use moba_core::bots::{run_bot_match, run_bot_match_with};
 use moba_core::metrics::{MatchMetrics, Metric, collect_metrics, duels, summarize, target_misses};
-use moba_core::{Balance, BotSeats, Game, GameConfig, Seat, TICKS_PER_SEC, Tick};
+use moba_core::{Balance, BotSeats, Game, GameConfig, RULES_VERSION, Seat, TICKS_PER_SEC, Tick};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -17,8 +17,12 @@ const DECIDE_EVERY: u32 = 10;
 const SECS: u32 = 300;
 const HASH_EVERY: Tick = 100;
 /// The final state hash of the default bot match for seed 1. It changes only with a
-/// deliberate rule or balance change, and the commit that changes it says why.
+/// deliberate rule or balance change, and the commit that changes it says why and
+/// bumps `RULES_VERSION` with it (`golden_hash_changes_with_the_rules_version`).
 pub const GOLDEN_SEED1_HASH: u64 = 0xf131_b8d0_26f8_e5ff;
+/// Every rules version with the golden hash it was pinned at, oldest first. A new
+/// golden hash comes with a new rules version, appended here.
+const GOLDEN_HISTORY: &[(u32, u64)] = &[(1, 0xf131_b8d0_26f8_e5ff)];
 
 fn config(seed: u64) -> GameConfig {
     GameConfig {
@@ -109,6 +113,35 @@ fn golden_full_match_hash() {
     assert!(game.outcome.is_some(), "the match finished");
     let hash = game.state_hash();
     assert_eq!(hash, GOLDEN_SEED1_HASH, "final hash {hash:#018x}");
+}
+
+/// `GOLDEN_SEED1_HASH` and `RULES_VERSION` change together, so a replay's rules version
+/// names the rules it was played under: the newest entry of `GOLDEN_HISTORY` is the
+/// pair, and no hash or version comes twice.
+#[test]
+fn golden_hash_changes_with_the_rules_version() {
+    let newest = GOLDEN_HISTORY.last().copied();
+    assert_eq!(
+        newest,
+        Some((RULES_VERSION, GOLDEN_SEED1_HASH)),
+        "GOLDEN_SEED1_HASH is {GOLDEN_SEED1_HASH:#018x} under RULES_VERSION {RULES_VERSION}, \
+         and GOLDEN_HISTORY ends at {newest:x?}: a new golden hash needs RULES_VERSION \
+         bumped, and the pair appended to GOLDEN_HISTORY"
+    );
+    for pair in GOLDEN_HISTORY.windows(2) {
+        assert!(
+            pair[0].0 < pair[1].0,
+            "GOLDEN_HISTORY's versions rise: {pair:x?}"
+        );
+    }
+    for (i, (_, hash)) in GOLDEN_HISTORY.iter().enumerate() {
+        assert!(
+            GOLDEN_HISTORY[..i]
+                .iter()
+                .all(|(_, earlier)| earlier != hash),
+            "GOLDEN_HISTORY pins {hash:#018x} twice: a rules version bump changes the hash"
+        );
+    }
 }
 
 /// The metrics of one bot match per seed in `1..=last`, played on

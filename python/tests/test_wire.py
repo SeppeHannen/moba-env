@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from moba_env import Engine
+from moba_env._core import RULES_VERSION
 
 OBSERVATION_KEYS = {
     "seat",
@@ -600,6 +601,7 @@ def test_every_command_type_replays_from_its_log(command: dict[str, Any]) -> Non
 
 
 CATALOG_KEYS = {
+    "rules_version",
     "balance_version",
     "map_version",
     "ticks_per_sec",
@@ -627,6 +629,7 @@ def test_catalog_lists_everything() -> None:
         1,
     )
     assert isinstance(catalog["balance_version"], int)
+    assert catalog["rules_version"] == RULES_VERSION >= 1
     assert catalog["seats"][0] == {"seat": 0, "team": "blue", "role": "top", "champion": "gravel"}
     assert catalog["seats"][9] == {
         "seat": 9,

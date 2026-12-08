@@ -33,6 +33,7 @@ RESULT_KEYS = {
     "end_reason",
     "duration_secs",
     "seed",
+    "rules_version",
     "balance_version",
     "map_version",
     "config",
@@ -225,7 +226,8 @@ def test_stub_match_runs_to_time_cap() -> None:
     assert result["winner"] in ("blue", "red", None)
     assert (result["seed"], result["config"]) == (1, config.source_text)
     catalog = rec.game.catalog()
-    assert (result["balance_version"], result["map_version"]) == (
+    assert (result["rules_version"], result["balance_version"], result["map_version"]) == (
+        catalog["rules_version"],
         catalog["balance_version"],
         catalog["map_version"],
     )

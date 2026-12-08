@@ -147,7 +147,8 @@ async def run_match(
     the teammates a model plays read chat: a seat with none has chat off.
 
     The result: `winner`, `end_reason` (`"core_destroyed"`, `"time_cap"`, or
-    `"aborted"`), `duration_secs` (game time), `seed`, `balance_version`, `map_version`,
+    `"aborted"`), `duration_secs` (game time), `seed`, `rules_version`,
+    `balance_version`, `map_version`,
     `config` (the TOML text), `teams` (each team's final `team_stats`), and `seats`, each
     with its seat, team, role, champion, label, and kind, its `seat_stats`, and
     `decisions`, `invalid_decisions`, `invalid_decision_rate` (of the replies received,
@@ -446,6 +447,7 @@ class _Match:
             "end_reason": "aborted" if outcome is None else outcome["reason"],
             "duration_secs": engine.game_secs,
             "seed": config.seed,
+            "rules_version": self.catalog.raw["rules_version"],
             "balance_version": self.catalog.raw["balance_version"],
             "map_version": self.catalog.raw["map_version"],
             "config": config.source_text,

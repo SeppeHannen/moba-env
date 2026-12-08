@@ -2,9 +2,9 @@
 
 - `config.toml`: the config as it was read.
 - `replay.jsonl`: one JSON object per line, each with a `type`. First the `header`
-  (`format`, `seed`, `max_game_secs`, `map_version`, `balance_version`,
-  `engine_version`, `config` as the TOML text, and `seats`, each seat's `kind` and
-  `label`); then, in the order they come, `commands` (a `tick` and the command log
+  (`format`, `seed`, `max_game_secs`, `rules_version`, `map_version`,
+  `balance_version`, `engine_version`, `config` as the TOML text, and `seats`, each
+  seat's `kind` and `label`); then, in the order they come, `commands` (a `tick` and the command log
   `entries` issued on it, in issue order), `event` (`tick`, `event`), and `snapshot`
   (`Engine.snapshot()`, at tick 0, every 10 ticks, and at the game's end); and last
   `end` (`outcome`) or, when the match did not finish, `aborted` (`reason` and the
@@ -72,6 +72,7 @@ class FileRecorder:
                 "format": REPLAY_FORMAT,
                 "seed": config.seed,
                 "max_game_secs": config.max_game_secs,
+                "rules_version": catalog.raw["rules_version"],
                 "map_version": catalog.raw["map_version"],
                 "balance_version": catalog.raw["balance_version"],
                 "engine_version": __version__,

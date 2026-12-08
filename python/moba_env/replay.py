@@ -2,7 +2,9 @@
 
 A replay (`replay.jsonl`, see `moba_env.llm.record`) is replayed on a fresh `Engine`
 with no bot seats and the header's seed and time cap, which issues every recorded
-command at its tick, in the order recorded and under its recorded source. The header
+command at its tick, in the order recorded and under its recorded source. First the
+header's rules version must be this engine's: rules changed since cannot reproduce
+the match, and the report says so rather than where it first differs. The header
 must agree with the config it carries (seed, time cap, and each seat's kind and label),
 and a command must come from source `"bot"` if and only if a bot plays its seat. That
 reproduces the match because of how the engine logs commands, each with the tick it
@@ -33,7 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from moba_env._core import Engine
+from moba_env._core import RULES_VERSION, Engine
 from moba_env.llm.config import parse_config
 from moba_env.llm.errors import ConfigError
 
@@ -153,6 +155,11 @@ class _Replay:
     def _header(self, line: dict[str, Any]) -> Engine:
         if line["format"] != FORMAT:
             raise _Mismatch(f"replay format {_json(line['format'])}, not {FORMAT}")
+        if line["rules_version"] != RULES_VERSION:
+            raise _Mismatch(
+                f"recorded with rules version {_json(line['rules_version'])},"
+                f" this engine is {RULES_VERSION}"
+            )
         try:
             config = parse_config(line["config"])
         except ConfigError as e:

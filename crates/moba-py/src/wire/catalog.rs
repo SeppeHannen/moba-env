@@ -14,12 +14,13 @@ use moba_core::map::{
 };
 use moba_core::stats::{HASTE_SCALE, RESIST_SCALE};
 use moba_core::unit::{MinionKind, MonsterKind};
-use moba_core::{Game, Role, Seat, Slot, TICKS_PER_SEC, Team, Vec2};
+use moba_core::{Game, RULES_VERSION, Role, Seat, Slot, TICKS_PER_SEC, Team, Vec2};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
 #[derive(Serialize)]
 pub(crate) struct Catalog {
+    rules_version: u32,
     balance_version: u32,
     map_version: u32,
     ticks_per_sec: u32,
@@ -261,6 +262,7 @@ pub(crate) fn catalog(game: &Game) -> Catalog {
     let map = &game.map;
     let balance = game.balance();
     Catalog {
+        rules_version: RULES_VERSION,
         balance_version: balance.version,
         map_version: MAP_VERSION,
         ticks_per_sec: TICKS_PER_SEC,
