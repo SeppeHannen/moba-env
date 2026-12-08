@@ -13,6 +13,7 @@ import math
 import os
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -553,6 +554,24 @@ def test_user_message_parts_in_order(
     empty = TurnInput(obs=obs, notes=None, history=[], chat=[])
     assert user_message(empty, catalog) == render_observation(obs, catalog)
     assert user_message(TurnInput(obs, "", [], []), catalog) == render_observation(obs, catalog)
+
+
+def test_dropped_chat_and_events_are_noted_before_the_chat(
+    catalog: Catalog, observations: dict[str, dict[str, Any]]
+) -> None:
+    """A message that leaves out older chat or events says so, once, after the history."""
+    obs = observations["seat0_1m30s"]
+    turn = full_turn(obs)
+    lines = user_message(replace(turn, dropped_since=252.0), catalog).splitlines()
+    note = "older chat and events since 4:12 were dropped"
+    assert lines.count(note) == 1
+    assert lines[lines.index(note) + 1] == "team chat since your last decision:"
+    assert lines[lines.index(note) - 1].startswith("1:26 ")
+    assert note not in user_message(turn, catalog)
+    alone = user_message(TurnInput(obs, None, [], [], dropped_since=0.0), catalog)
+    assert alone == "older chat and events since 0:00 were dropped\n" + render_observation(
+        obs, catalog
+    )
 
 
 def test_each_decision_shows_once_with_what_came_of_it(

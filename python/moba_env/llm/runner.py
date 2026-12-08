@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from moba_env._core import Engine
+from moba_env._core import TICKS_PER_SEC, Engine
 from moba_env.catalog import Catalog
 from moba_env.llm.actions import MAX_CHAT_CHARS, MAX_NOTES_CHARS, Decision, parse_decision
 from moba_env.llm.adapter import Adapter, Completion, Messages
@@ -53,6 +53,12 @@ SOURCE = "agent"
 AUTO_LEVEL_SOURCE = "auto_level"
 # What a seat's history says of a reply its provider cut at the output token cap.
 CAP_HIT = "your reply hit the output token cap"
+# The most chat messages a seat's message carries: five rounds of four teammates
+# chatting, so a seat whose calls keep timing out is not sent ever longer messages.
+MAX_CARRIED_CHAT = 20
+# The most rounds back a seat's message carries announcements and pings from, for the
+# same reason.
+MAX_CARRIED_ROUNDS = 5
 
 
 @dataclass(frozen=True)
@@ -357,9 +363,23 @@ class _Match:
         return _messages(self.seats[seat].system, user)
 
     def _turn(self, seat: _Seat) -> tuple[dict[str, Any], str]:
-        """`seat`'s observation now and its user message."""
+        """`seat`'s observation now and its user message, which carries the chat and the
+        announcements and pings since the seat last replied: the newest
+        `MAX_CARRIED_CHAT` messages of it and `MAX_CARRIED_ROUNDS` rounds of them."""
         obs = self.engine.observe(seat.seat, seat.since)
-        turn = TurnInput(obs=obs, notes=seat.notes, history=list(seat.history), chat=seat.inbox)
+        start = self.engine.tick - MAX_CARRIED_ROUNDS * self.interval
+        dropped = len(seat.inbox) > MAX_CARRIED_CHAT
+        for key in ("announcements", "pings"):
+            kept = [entry for entry in obs[key] if entry["tick"] >= start]
+            dropped |= len(kept) < len(obs[key])
+            obs[key] = kept
+        turn = TurnInput(
+            obs=obs,
+            notes=seat.notes,
+            history=list(seat.history),
+            chat=seat.inbox[-MAX_CARRIED_CHAT:],
+            dropped_since=seat.since / TICKS_PER_SEC if dropped else None,
+        )
         return obs, user_message(turn, self.catalog)
 
     async def play(self, players: dict[int, Adapter]) -> dict[str, Any]:

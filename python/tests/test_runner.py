@@ -315,6 +315,35 @@ def test_a_seat_whose_call_timed_out_reads_what_it_missed_next_round() -> None:
         assert shown(n) == [(False, False), (True, True), (False, False), (False, False)]
 
 
+@pytest.mark.parametrize("chat", [True, False])
+def test_a_seat_long_without_a_reply_is_shown_only_the_newest_chat_and_events(
+    chat: bool,
+) -> None:
+    """Seat 1 replies in the first two rounds, then its calls time out, while its
+    teammates chat and seat 0 pings every round. Its messages carry the newest 20 chat
+    messages and the pings of the last 5 rounds, and say so once older ones are left
+    out: 7 rounds after its last reply, at 0:04, for the pings alone with chat off."""
+
+    def chatty(n: int) -> Scripted:
+        ping = [{"type": "ping", "point": "ember pit", "kind": "objective"}] * (n == 0)
+        return Scripted(*(json.dumps({"chat": f"s{n} r{r}", "actions": ping}) for r in range(12)))
+
+    models = scripted(**{f"s{n}": chatty(n) for n in (0, 2, 3, 4)})
+    models[1] = Scripted("{}", "{}", TIMED_OUT)
+    play(stubs(max_game_secs=48, chat={"blue": chat, "red": True}), adapters=models)
+    users = models[1].users
+    assert len(users) == 12
+    note = "older chat and events since 0:04 were dropped"
+    for r, user in enumerate(users):
+        # The rounds whose chat and pings it has not replied to, the newest 5 of them.
+        rounds = [0] if r == 1 else list(range(max(1, r - 5), r))
+        shown = sorted({int(k) for k in re.findall(r'"s\d r(\d+)"', user)})
+        assert shown == (rounds if chat else []), r
+        assert len(re.findall(r'"s\d r\d+"', user)) == 4 * len(rounds) * chat, r
+        assert user.count("pinged objective") == len(rounds), r
+        assert (note in user.splitlines()) == (r >= 7), r
+
+
 def test_chat_off_team_delivers_nothing() -> None:
     models = {n: Scripted(f'{{"chat": "from seat {n}"}}') for n in range(10)}
     result, rec = play(stubs(max_game_secs=12, chat={"blue": False, "red": True}), adapters=models)

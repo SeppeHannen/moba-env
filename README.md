@@ -350,6 +350,7 @@ Any other HTTP 4xx, such as 400, 401, 402, 403, 404, or 422, refuses the request
 An aborted match's `result.json` has `end_reason` `"aborted"` and an `abort_reason` that names the seats, the endpoint (its model and base URL, never the key), the HTTP status, and what the endpoint said; the replay verifies up to where it stopped, and `run` exits with 1.
 A call that times out is the model's, as a slow model plays slowly: it counts as a timeout and keeps the previous standing order.
 As the model never read that call's message, its next one shows again the chat and the announcements and pings it held.
+A message carries at most the newest 20 chat messages and the announcements and pings of the last 5 rounds, so a seat whose calls keep timing out is not sent ever longer messages; one that leaves older ones out says so in a line.
 
 ### Both sides of the map
 

@@ -366,18 +366,21 @@ class HistoryEntry:
 class TurnInput:
     """What one decision's user message is made of: the seat's observation, its notes,
     its last few decisions oldest first, the newest being the previous decision, each
-    with what came of it, and the team chat, as (seat, message), received since then."""
+    with what came of it, and the team chat, as (seat, message), received since then.
+    `dropped_since` is the game time of the seat's last reply when the chat or the
+    observation's announcements and pings leave out older ones received since then."""
 
     obs: dict[str, Any]
     notes: str | None
     history: list[HistoryEntry]
     chat: list[tuple[int, str]]
+    dropped_since: float | None = None
 
 
 def user_message(turn: TurnInput, catalog: Catalog) -> str:
     """The seat's notes, its history oldest first, each decision on one line with its
-    results, the chat received, then the observation; a part with nothing in it leaves
-    no line."""
+    results, what was dropped, the chat received, then the observation; a part with
+    nothing in it leaves no line."""
     lines = []
     if turn.notes:
         lines.append(f"your notes: {turn.notes}")
@@ -386,6 +389,8 @@ def user_message(turn: TurnInput, catalog: Catalog) -> str:
         for entry in turn.history:
             results = f" -> {'; '.join(entry.results)}" if entry.results else ""
             lines.append(f"{clock(entry.game_secs)} {entry.decision}{results}")
+    if turn.dropped_since is not None:
+        lines.append(f"older chat and events since {clock(turn.dropped_since)} were dropped")
     if turn.chat:
         lines.append("team chat since your last decision:")
         lines += [
