@@ -339,6 +339,38 @@ def _parse(response: httpx.Response, secret: str | None) -> Completion:
     if not isinstance(choices, list) or not choices:
         raise _Failure(f"response has no choices: {_quote(response.text, secret)}")
     choice = choices[0]
+    # OpenRouter puts an error that happens during generation on the choice, beside the
+    # partial content: the provider failed the call, though the tokens were spent.
+    error = choice.get("error") if isinstance(choice, dict) else None
+    text, reasoning = (None, None) if error is not None else _message(choice, response, secret)
+
+    usage = data.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    details = usage.get("completion_tokens_details")
+    details = details if isinstance(details, dict) else {}
+    prompt_details = usage.get("prompt_tokens_details")
+    prompt_details = prompt_details if isinstance(prompt_details, dict) else {}
+    finish_reason = choice.get("finish_reason")
+    return Completion(
+        text=text,
+        reasoning=reasoning,
+        latency_s=0,
+        prompt_tokens=_int(usage.get("prompt_tokens")),
+        completion_tokens=_int(usage.get("completion_tokens")),
+        reasoning_tokens=_int(details.get("reasoning_tokens")),
+        error=None if error is None else f"provider error: {_quote(str(error), secret)}",
+        timed_out=False,
+        attempts=0,
+        finish_reason=finish_reason if isinstance(finish_reason, str) else None,
+        cached_tokens=_int(prompt_details.get("cached_tokens")),
+    )
+
+
+def _message(
+    choice: Any, response: httpx.Response, secret: str | None
+) -> tuple[str | None, str | None]:
+    """The text and the reasoning of `choice`, the first of `response`'s; `_Failure` for
+    a choice without a message or with content of an unexpected type."""
     message = choice.get("message") if isinstance(choice, dict) else None
     if not isinstance(message, dict):
         raise _Failure(f"choice has no message: {_quote(response.text, secret)}")
@@ -366,24 +398,4 @@ def _parse(response: httpx.Response, secret: str | None) -> Completion:
         )
     else:
         raise _Failure(f"message content has unexpected type {type(content).__name__}")
-
-    usage = data.get("usage")
-    usage = usage if isinstance(usage, dict) else {}
-    details = usage.get("completion_tokens_details")
-    details = details if isinstance(details, dict) else {}
-    prompt_details = usage.get("prompt_tokens_details")
-    prompt_details = prompt_details if isinstance(prompt_details, dict) else {}
-    finish_reason = choice.get("finish_reason")
-    return Completion(
-        text=text,
-        reasoning=reasoning,
-        latency_s=0,
-        prompt_tokens=_int(usage.get("prompt_tokens")),
-        completion_tokens=_int(usage.get("completion_tokens")),
-        reasoning_tokens=_int(details.get("reasoning_tokens")),
-        error=None,
-        timed_out=False,
-        attempts=0,
-        finish_reason=finish_reason if isinstance(finish_reason, str) else None,
-        cached_tokens=_int(prompt_details.get("cached_tokens")),
-    )
+    return text, reasoning

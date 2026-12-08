@@ -345,7 +345,7 @@ The monotonic clock stops while the machine sleeps and the wall clock does not, 
 After a sleep, whether during a call or between two, an adapter closes its pooled connections before its next call, as one that looks fresh to the pool may have been dropped by a NAT or firewall while the machine slept.
 
 A call its provider fails is not the model's decision, so it is made again within its round while the game waits.
-That is a call that still fails after the adapter's own `retries` with an HTTP 408, 429, or 5xx, a connection error, or a reply that cannot be read.
+That is a call that still fails after the adapter's own `retries` with an HTTP 408, 429, or 5xx, a connection error, a reply that cannot be read, or an error the provider sends in place of a reply, as OpenRouter does with HTTP 200 when generation fails partway.
 The round tries its failed calls again after 1 second, then 2, 4, and so on up to 60 seconds between tries, for up to 15 minutes awake: most provider incidents clear within that, and a longer one aborts the match rather than leave it paused for hours.
 `run` prints a line as the round starts waiting, naming the seats, their endpoint, and the error, as in `4:12 waiting on seat 2 (m at URL): gave up after 5 attempts; last error: HTTP 503: ...; trying again for up to 15 min`, and another once they answer again.
 Each failed attempt counts in the seat's `adapter_errors`, and its tokens, if any, in the seat's tokens too.

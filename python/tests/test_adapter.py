@@ -348,6 +348,109 @@ def test_http_200_error_body_is_error() -> None:
     assert c.attempts == 1
 
 
+# The usage OpenRouter sends with every reply, as its API reference documents it
+# (https://openrouter.ai/docs/api_reference/overview, `ResponseUsage`).
+OPENROUTER_USAGE = {
+    "prompt_tokens": 6012,
+    "completion_tokens": 1840,
+    "total_tokens": 7852,
+    "prompt_tokens_details": {"cached_tokens": 4096},
+    "completion_tokens_details": {"reasoning_tokens": 1700},
+    "cost": 0.0151,
+    "is_byok": False,
+}
+
+
+def test_an_openrouter_reply_gives_its_text_reasoning_usage_and_finish_reason() -> None:
+    """A reply in the shape OpenRouter documents for chat completions: the reasoning
+    in `message.reasoning` beside its structured `reasoning_details`, the normalized
+    `finish_reason` beside the provider's own, and the usage with the cached prompt
+    tokens and the reasoning tokens."""
+    body = {
+        "id": "gen-1795430642-6gWd5yqNOcR4rpmZj49T",
+        "object": "chat.completion",
+        "created": 1795430642,
+        "model": "thinkingmachines/inkling",
+        "provider": "Together",
+        "system_fingerprint": None,
+        "choices": [
+            {
+                "index": 0,
+                "logprobs": None,
+                "finish_reason": "stop",
+                "native_finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": '{"standing_order": {"type": "push", "lane": "mid"}}',
+                    "refusal": None,
+                    "reasoning": "The wave is pushing; hold mid.",
+                    "reasoning_details": [
+                        {
+                            "type": "reasoning.text",
+                            "text": "The wave is pushing; hold mid.",
+                            "format": "unknown",
+                            "index": 0,
+                        }
+                    ],
+                },
+            }
+        ],
+        "usage": OPENROUTER_USAGE,
+    }
+    c = run(adapter(lambda r: httpx.Response(200, json=body)))
+    assert c.error is None
+    assert c.text == '{"standing_order": {"type": "push", "lane": "mid"}}'
+    assert c.reasoning == "The wave is pushing; hold mid."
+    assert c.finish_reason == "stop"
+    assert (c.prompt_tokens, c.cached_tokens, c.completion_tokens, c.reasoning_tokens) == (
+        6012,
+        4096,
+        1840,
+        1700,
+    )
+
+
+def test_an_error_openrouter_puts_on_the_choice_is_the_providers_and_keeps_its_tokens() -> None:
+    """OpenRouter reports an error that happens during generation in an HTTP 200 reply,
+    either at the top level or on the choice beside the partial content
+    (https://openrouter.ai/docs/api_reference/errors-and-debugging).
+    The partial content is no reply of the model's, so the call failed, but its tokens
+    were spent and count."""
+    body = {
+        "id": "gen-1795430642-6gWd5yqNOcR4rpmZj49T",
+        "object": "chat.completion",
+        "created": 1795430642,
+        "model": "thinkingmachines/inkling",
+        "provider": "Together",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "error",
+                "native_finish_reason": "error",
+                "message": {"role": "assistant", "content": '{"standing_order": {"ty'},
+                "error": {
+                    "code": 502,
+                    "message": "Provider returned error",
+                    "metadata": {"provider_name": "Together", "raw": "connection reset"},
+                },
+            }
+        ],
+        "usage": OPENROUTER_USAGE,
+    }
+    c = run(adapter(lambda r: httpx.Response(200, json=body)))
+    assert c.text is None and c.reasoning is None
+    assert c.error is not None and c.error.startswith("provider error: ")
+    assert "Provider returned error" in c.error and "connection reset" in c.error
+    assert not c.timed_out and (c.status, c.attempts) == (200, 1)
+    assert c.finish_reason == "error"
+    assert (c.prompt_tokens, c.cached_tokens, c.completion_tokens, c.reasoning_tokens) == (
+        6012,
+        4096,
+        1840,
+        1700,
+    )
+
+
 @pytest.mark.parametrize(
     "response",
     [

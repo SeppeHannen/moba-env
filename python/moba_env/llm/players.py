@@ -276,10 +276,11 @@ class Calls:
     A call that fails without timing out, after its adapter's own retries, made no
     decision: its provider failed it. Refused for its request (`refused`), it raises
     `RoundFailed` once the round's other calls are in, as making it again cannot help.
-    Otherwise (HTTP 408, 429, a 5xx, a connection error, or a reply that cannot be read)
-    it is made again with the round's other such calls, after a wait that doubles from
-    1 s to `MAX_OUTAGE_WAIT_S`. Once the round has spent `OUTAGE_BUDGET_S` on the steady
-    clock, so awake, any still failing raise `RoundFailed`.
+    Otherwise (HTTP 408, 429, a 5xx, a connection error, a reply that cannot be read, or
+    an error the provider sent in place of a reply) it is made again with the round's
+    other such calls, after a wait that doubles from 1 s to `MAX_OUTAGE_WAIT_S`. Once the
+    round has spent `OUTAGE_BUDGET_S` on the steady clock, so awake, any still failing
+    raise `RoundFailed`.
 
     Before an adapter is called after a sleep, whether during a call of its or since its
     last one ended, its connections are dropped: its pool times them on
