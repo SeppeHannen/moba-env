@@ -11,11 +11,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from moba_env import HARNESS_VERSION, Engine, __version__
 from moba_env.llm import runner
-from moba_env.llm.adapter import Completion, Messages, StubAdapter
+from moba_env.llm.adapter import Completion, Messages, OpenAICompatibleAdapter, StubAdapter
 from moba_env.llm.config import parse_config
 from moba_env.llm.errors import EndpointError
 from moba_env.llm.players import Clocks
@@ -390,6 +391,91 @@ def test_a_transcript_line_says_who_served_its_reply_and_each_failed_attempt(
     assert verify_replay(tmp_path / "replay.jsonl") == VerifyReport(
         ok=True, ticks=160, snapshots_checked=17, transcript_lines=20, mismatches=[]
     )
+
+
+def test_a_top_level_error_names_who_served_it_and_its_tokens_count(tmp_path: Path) -> None:
+    """An HTTP 200 reply with its error at the top level, one of the two forms OpenRouter
+    gives a generation that failed: the line's failed attempt names the provider and model
+    that served it, and its tokens count in the seat's tokens and cost."""
+    failure = {
+        "id": "gen-1795430642-6gWd5yqNOcR4rpmZj49T",
+        "object": "chat.completion",
+        "model": "thinkingmachines/inkling",
+        "provider": "Modal",
+        "error": {"code": 502, "message": "Provider returned error"},
+        "usage": {
+            "prompt_tokens": 6000,
+            "completion_tokens": 500,
+            "prompt_tokens_details": {"cached_tokens": 2000},
+        },
+    }
+    reply = {
+        "object": "chat.completion",
+        "model": "thinkingmachines/inkling",
+        "provider": "Together",
+        "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "{}"}}],
+        "usage": {
+            "prompt_tokens": 6000,
+            "completion_tokens": 300,
+            "prompt_tokens_details": {"cached_tokens": 4000},
+        },
+    }
+    bodies = iter([failure])
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        body = next(bodies, None)
+        return httpx.Response(200, json=reply if body is None else body)
+
+    async def instant(secs: float) -> None:
+        pass
+
+    model = OpenAICompatibleAdapter(
+        base_url="https://api.example/v1",
+        model="thinkingmachines/inkling",
+        api_key_env=None,
+        transport=httpx.MockTransport(provider),
+    )
+    config = """
+        seed = 1
+        max_game_secs = 8
+        [teams.blue]
+        kind = "llm"
+        base_url = "https://api.example/v1"
+        model = "thinkingmachines/inkling"
+        input_price_per_mtok = 1.0
+        output_price_per_mtok = 4.0
+        cached_input_price_per_mtok = 0.25
+        [teams.red]
+        kind = "bot"
+    """
+    adapters = {0: model, **{n: StubAdapter("{}") for n in range(1, 5)}}
+    result = record(config, tmp_path, adapters=adapters, clocks=Clocks(sleep=instant))
+    first, second = lines(tmp_path / "transcripts" / "seat-0.jsonl")
+    [failed] = first["failed_attempts"]
+    assert (failed["provider"], failed["model"]) == ("Modal", "thinkingmachines/inkling")
+    assert failed["usage"] == {
+        "prompt_tokens": 6000,
+        "cached_tokens": 2000,
+        "completion_tokens": 500,
+        "reasoning_tokens": None,
+    }
+    assert failed["error"].startswith("provider error: ") and not failed["timed_out"]
+    assert (first["provider"], second["provider"], second["failed_attempts"]) == (
+        "Together",
+        "Together",
+        [],
+    )
+    seat = result["seats"][0]
+    assert (seat["adapter_errors"], seat["invalid_decisions"]) == (1, 0)
+    assert (seat["prompt_tokens"], seat["cached_tokens"], seat["completion_tokens"]) == (
+        18000,
+        10000,
+        1100,
+    )
+    # The failed attempt's tokens, then the two replies', at the prompt, cached, and
+    # completion prices.
+    spent = (4000 * 1.0 + 2000 * 0.25 + 500 * 4.0) + 2 * (2000 * 1.0 + 4000 * 0.25 + 300 * 4.0)
+    assert seat["cost_usd"] == pytest.approx(spent / 1e6)
 
 
 def test_refuses_non_empty_out_dir(tmp_path: Path) -> None:

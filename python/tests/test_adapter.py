@@ -454,6 +454,66 @@ def test_an_error_openrouter_puts_on_the_choice_is_the_providers_and_keeps_its_t
     )
 
 
+def tokens(c: Completion) -> tuple[int | None, ...]:
+    return (c.prompt_tokens, c.cached_tokens, c.completion_tokens, c.reasoning_tokens)
+
+
+def test_an_error_openrouter_puts_at_the_top_level_keeps_who_served_it_and_its_tokens() -> None:
+    """The other form OpenRouter gives an error during generation in an HTTP 200 reply,
+    at the top level, is read as the one on the choice is: the provider's failure, with
+    who served it and the tokens it spent."""
+    body = {
+        "id": "gen-1795430642-6gWd5yqNOcR4rpmZj49T",
+        "object": "chat.completion",
+        "created": 1795430642,
+        "model": "thinkingmachines/inkling",
+        "provider": "Modal",
+        "error": {
+            "code": 502,
+            "message": "Provider returned error",
+            "metadata": {"provider_name": "Modal", "raw": "upstream timeout"},
+        },
+        "usage": OPENROUTER_USAGE,
+    }
+    c = run(adapter(lambda r: httpx.Response(200, json=body)))
+    assert c.text is None and c.reasoning is None and not c.timed_out
+    assert c.error is not None and c.error.startswith("provider error: ")
+    assert "Provider returned error" in c.error and "upstream timeout" in c.error
+    assert (c.provider, c.model) == ("Modal", "thinkingmachines/inkling")
+    assert tokens(c) == (6012, 4096, 1840, 1700)
+    assert (c.status, c.attempts, c.finish_reason) == (200, 1, None)
+
+
+def test_a_reply_that_ended_in_an_error_is_the_providers_failure() -> None:
+    """OpenRouter's normalized finish reason `"error"` says generation failed partway,
+    with or without an error object beside it: the partial content is no reply of the
+    model's."""
+    body = {
+        "id": "gen-1795430642-6gWd5yqNOcR4rpmZj49T",
+        "object": "chat.completion",
+        "model": "thinkingmachines/inkling",
+        "provider": "Together",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "error",
+                "native_finish_reason": "error",
+                "message": {"role": "assistant", "content": '{"standing_order": {"ty'},
+            }
+        ],
+        "usage": OPENROUTER_USAGE,
+    }
+    c = run(adapter(lambda r: httpx.Response(200, json=body)))
+    assert c.text is None and c.reasoning is None
+    assert c.error == 'provider error: the reply ended with finish_reason "error"'
+    assert (c.finish_reason, c.provider, c.model) == (
+        "error",
+        "Together",
+        "thinkingmachines/inkling",
+    )
+    assert tokens(c) == (6012, 4096, 1840, 1700)
+
+
 @pytest.mark.parametrize(
     "served",
     [{}, {"provider": None, "model": None}, {"provider": 7, "model": ["m"]}],

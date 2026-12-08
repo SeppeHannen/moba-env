@@ -347,16 +347,28 @@ def _parse(response: httpx.Response, secret: str | None) -> Completion:
         raise _Failure(f"response is not JSON: {_quote(response.text, secret)}") from None
     if not isinstance(data, dict):
         raise _Failure(f"response is not a JSON object: {_quote(response.text, secret)}")
-    if data.get("error") is not None:
-        raise _Failure(f"provider error: {_quote(str(data['error']), secret)}")
     choices = data.get("choices")
-    if not isinstance(choices, list) or not choices:
+    choice = choices[0] if isinstance(choices, list) and choices else None
+    finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+    finish_reason = finish_reason if isinstance(finish_reason, str) else None
+    # OpenRouter reports an error that happens during generation in an HTTP 200 reply,
+    # at the top level or on the choice beside the partial content, and ends such a
+    # reply with the finish reason "error": the provider failed the call, though the
+    # tokens may have been spent.
+    error = data.get("error")
+    if error is None and isinstance(choice, dict):
+        error = choice.get("error")
+    text: str | None = None
+    reasoning: str | None = None
+    if error is not None:
+        failure: str | None = f"provider error: {_quote(str(error), secret)}"
+    elif finish_reason == "error":
+        failure = 'provider error: the reply ended with finish_reason "error"'
+    elif choice is None:
         raise _Failure(f"response has no choices: {_quote(response.text, secret)}")
-    choice = choices[0]
-    # OpenRouter puts an error that happens during generation on the choice, beside the
-    # partial content: the provider failed the call, though the tokens were spent.
-    error = choice.get("error") if isinstance(choice, dict) else None
-    text, reasoning = (None, None) if error is not None else _message(choice, response, secret)
+    else:
+        failure = None
+        text, reasoning = _message(choice, response, secret)
 
     usage = data.get("usage")
     usage = usage if isinstance(usage, dict) else {}
@@ -364,7 +376,6 @@ def _parse(response: httpx.Response, secret: str | None) -> Completion:
     details = details if isinstance(details, dict) else {}
     prompt_details = usage.get("prompt_tokens_details")
     prompt_details = prompt_details if isinstance(prompt_details, dict) else {}
-    finish_reason = choice.get("finish_reason")
     provider, model = data.get("provider"), data.get("model")
     return Completion(
         text=text,
@@ -373,10 +384,10 @@ def _parse(response: httpx.Response, secret: str | None) -> Completion:
         prompt_tokens=_int(usage.get("prompt_tokens")),
         completion_tokens=_int(usage.get("completion_tokens")),
         reasoning_tokens=_int(details.get("reasoning_tokens")),
-        error=None if error is None else f"provider error: {_quote(str(error), secret)}",
+        error=failure,
         timed_out=False,
         attempts=0,
-        finish_reason=finish_reason if isinstance(finish_reason, str) else None,
+        finish_reason=finish_reason,
         cached_tokens=_int(prompt_details.get("cached_tokens")),
         provider=provider if isinstance(provider, str) else None,
         model=model if isinstance(model, str) else None,
