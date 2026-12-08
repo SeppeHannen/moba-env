@@ -432,6 +432,8 @@ A replay is large: its snapshots, every 10 ticks, come to about 1.7 MB a game mi
 ### Verifying a replay
 
 `moba-env verify REPLAY` plays a replay again on a fresh engine, issuing every recorded command at its tick, and checks that each snapshot, event, and command result comes out exactly as recorded, as do the outcome and each seat's stats at the end.
+Each command must come from its seat's player: from source `bot` for a bot's seat, and for a model's from `agent` or, with `auto_level` on, `auto_level`.
+At each round's tick, `verify` spends each model seat's skill points again by the runner's own `auto_level` rule, and the replay's `auto_level` commands must be exactly those.
 In a match directory, where the transcripts sit beside the replay, it checks them against it too.
 Each seat a model plays must have a transcript line for each round, at the round's tick, in order, but the round an aborted match stopped in, which may have a line or not.
 Each transcript line's reply must read again as the decision recorded beside it, and the commands the line issued, with their results, must be the replay's model commands for its seat and tick, in order.

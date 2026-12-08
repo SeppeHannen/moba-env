@@ -42,7 +42,7 @@ from moba_env.llm.players import (
 from moba_env.llm.prompt import HistoryEntry, TurnInput, system_prompt, user_message
 from moba_env.llm.render import clock, num
 
-__all__ = ["CallRecord", "NullRecorder", "Recorder", "run_match"]
+__all__ = ["CallRecord", "NullRecorder", "Recorder", "auto_level", "run_match"]
 
 # The ticks between two snapshots; the engine stops at each multiple of them, and at
 # each round, to hand what it played to the recorder.
@@ -373,13 +373,12 @@ class _Match:
     def messages(self, seat: int) -> Messages:
         """The messages `seat` would be sent were a round to start now: before the match,
         those of its first round."""
-        _, user = self._turn(self.seats[seat])
-        return _messages(self.seats[seat].system, user)
+        return _messages(self.seats[seat].system, self._turn(self.seats[seat]))
 
-    def _turn(self, seat: _Seat) -> tuple[dict[str, Any], str]:
-        """`seat`'s observation now and its user message, which carries the chat and the
-        announcements and pings since the seat last replied: the newest
-        `MAX_CARRIED_CHAT` messages of it and `MAX_CARRIED_ROUNDS` rounds of them."""
+    def _turn(self, seat: _Seat) -> str:
+        """`seat`'s user message now, which carries the chat and the announcements and
+        pings since the seat last replied: the newest `MAX_CARRIED_CHAT` messages of it
+        and `MAX_CARRIED_ROUNDS` rounds of them."""
         obs = self.engine.observe(seat.seat, seat.since)
         start = self.engine.tick - MAX_CARRIED_ROUNDS * self.interval
         dropped = len(seat.inbox) > MAX_CARRIED_CHAT
@@ -394,7 +393,7 @@ class _Match:
             chat=seat.inbox[-MAX_CARRIED_CHAT:],
             dropped_since=seat.since / TICKS_PER_SEC if dropped else None,
         )
-        return obs, user_message(turn, self.catalog)
+        return user_message(turn, self.catalog)
 
     async def play(self, players: dict[int, Adapter]) -> dict[str, Any]:
         """Plays the match, each model seat by its adapter in `players`."""
@@ -422,9 +421,8 @@ class _Match:
         tick, secs = engine.tick, engine.game_secs
         turns = []
         for seat in self.seats.values():
-            obs, user = self._turn(seat)
             # The chat the message shows: what comes in this round goes after it.
-            turns.append((seat, obs, user, len(seat.inbox)))
+            turns.append((seat, self._turn(seat), len(seat.inbox)))
         seats = [turn[0] for turn in turns]
         started = self.calls.clocks.steady()
 
@@ -438,12 +436,12 @@ class _Match:
             answers = await self.calls.round(
                 [
                     (self.players[seat.seat], _messages(seat.system, user))
-                    for seat, _, user, _ in turns
+                    for seat, user, _ in turns
                 ],
                 waiting,
             )
         except RoundFailed as failed:
-            self._spent(tick, secs, [(seat, user) for seat, _, user, _ in turns], failed)
+            self._spent(tick, secs, [(seat, user) for seat, user, _ in turns], failed)
             raise EndpointError(self._failure(failed, seats)) from None
         if again := [
             seat.seat for seat, answer in zip(seats, answers, strict=True) if answer.failed
@@ -452,7 +450,7 @@ class _Match:
             self.recorder.notice(
                 f"{clock(secs)} {self._endpoints(again)} answered again after {waited:.0f} s"
             )
-        for (seat, obs, user, read), answer in zip(turns, answers, strict=True):
+        for (seat, user, read), answer in zip(turns, answers, strict=True):
             seat.counts.add(answer)
             completion = answer.completion
             if not completion.timed_out:
@@ -462,7 +460,7 @@ class _Match:
                 seat.since = tick
             decision, issued, shown, results = self._decide(seat, completion)
             if self.config.auto_level:
-                self._auto_level(seat, obs["me"], issued)
+                auto_level(engine, seat.seat, seat.level_order)
             seat.history.append(HistoryEntry(game_secs=secs, decision=shown, results=results))
             record = CallRecord(
                 tick,
@@ -572,26 +570,6 @@ class _Match:
             results.append(CAP_HIT)
         return decision, issued, _shown(decision), results
 
-    def _auto_level(self, seat: _Seat, me: dict[str, Any], issued: list[dict[str, Any]]) -> None:
-        """Spends the skill points `seat` left unspent, each on the first slot to try
-        (`_to_try`) whose level_up is accepted, as the bots spend theirs."""
-        ranks = dict(zip("QWER", me["ranks"], strict=True))
-        points = me["skill_points"]
-        for entry in issued:
-            command = entry["command"]
-            if command["type"] == "level_up" and entry["result"] is None:
-                ranks[command["ability"]] += 1
-                points -= 1
-        while points > 0:
-            for slot in _to_try(seat.level_order, ranks):
-                command = {"type": "level_up", "ability": slot}
-                if self.engine.issue(seat.seat, command, source=AUTO_LEVEL_SOURCE) is None:
-                    ranks[slot] += 1
-                    points -= 1
-                    break
-            else:
-                return
-
     def _play_to(self, target: int) -> None:
         """Plays on to tick `target` or the game's end in steps that stop at each multiple
         of `STEP_TICKS`, snapshotting at those and at the end."""
@@ -647,6 +625,25 @@ class _Match:
 
 def _messages(system: str, user: str) -> Messages:
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def auto_level(engine: Engine, seat: int, level_order: list[str]) -> None:
+    """Spends the skill points `seat` has left, each on the first slot to try
+    (`_to_try`, by the champion's `level_order`) whose level_up is accepted, as the bots
+    spend theirs, under `AUTO_LEVEL_SOURCE`. The runner calls it after each model
+    seat's decision, with `auto_level` on, and `verify_replay` to check the replay's."""
+    me = engine.observe(seat, engine.tick)["me"]
+    ranks = dict(zip("QWER", me["ranks"], strict=True))
+    points = me["skill_points"]
+    while points > 0:
+        for slot in _to_try(level_order, ranks):
+            command = {"type": "level_up", "ability": slot}
+            if engine.issue(seat, command, source=AUTO_LEVEL_SOURCE) is None:
+                ranks[slot] += 1
+                points -= 1
+                break
+        else:
+            return
 
 
 def _to_try(order: list[str], ranks: dict[str, int]) -> list[str]:

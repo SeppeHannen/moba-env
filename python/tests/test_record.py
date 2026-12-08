@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from moba_env import Engine, __version__
+from moba_env.llm import runner
 from moba_env.llm.adapter import Completion, Messages
 from moba_env.llm.config import parse_config
 from moba_env.llm.errors import EndpointError
@@ -915,6 +916,86 @@ def test_damaged_replay_fails(tmp_path: Path, short_replay: list[Any], damage: s
     assert not report.ok
     assert len(report.mismatches) == 1
     assert said in report.mismatches[0], report.mismatches
+
+
+# The ticks between two rounds, at the default decision_interval.
+ROUND_TICKS = 80
+
+
+def forged(
+    monkeypatch: pytest.MonkeyPatch,
+    tick: int,
+    seat: int,
+    command: dict[str, Any],
+    source: str,
+) -> None:
+    """Has the match issue `command` for `seat` under `source` at `tick`, after the
+    round's commands at a round's tick, else after the snapshot at it, so the replay
+    holds it as if a player had issued it."""
+    play_to, snapshot = runner._Match._play_to, FileRecorder.snapshot
+
+    def forging_play_to(self: Any, target: int) -> None:
+        if self.engine.tick == tick:
+            self.engine.issue(seat, command, source=source)
+        play_to(self, target)
+
+    def forging_snapshot(self: Any, snap: dict[str, Any]) -> None:
+        snapshot(self, snap)
+        if snap["tick"] == tick and tick % ROUND_TICKS:
+            self._engine.issue(seat, command, source=source)
+
+    monkeypatch.setattr(runner._Match, "_play_to", forging_play_to)
+    monkeypatch.setattr(FileRecorder, "snapshot", forging_snapshot)
+
+
+MOVE = {"type": "move_to", "point": [9000.0, 9000.0]}
+
+
+@pytest.mark.parametrize(
+    ("auto_level", "tick", "source", "mismatch"),
+    [
+        (True, 90, "xyz", 'has source "xyz", which is not "agent", "auto_level", or "bot"'),
+        (True, 80, "auto_level", "is not one auto_level spends for seat 1 at tick 80"),
+        (True, 90, "auto_level", "is not one auto_level spends for seat 1 at tick 90"),
+        (False, 80, "auto_level", 'has source "auto_level", and the header\'s config has it off'),
+    ],
+    ids=["unknown source", "auto_level at a round", "auto_level between rounds", "auto_level off"],
+)
+def test_a_command_under_a_source_no_player_issues_it_under_does_not_verify(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    auto_level: bool,
+    tick: int,
+    source: str,
+    mismatch: str,
+) -> None:
+    """Only the runner's sources may be in a replay: `agent` for a model's commands, which
+    the transcripts check, `auto_level` for the skill points it spends for a model seat,
+    which verify spends again to check, and `bot`."""
+    forged(monkeypatch, tick, 1, MOVE, source)
+    record(f"auto_level = {str(auto_level).lower()}\n" + mixed(), tmp_path)
+    report = verify_replay(tmp_path / "replay.jsonl")
+    assert not report.ok
+    what = f"tick {tick}: seat 1's command {json.dumps(MOVE, separators=(',', ':'))} "
+    assert report.mismatches[0].endswith(what + mismatch), report.mismatches
+
+
+def test_skill_points_spent_otherwise_than_auto_level_spends_them_do_not_verify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A runner that spent seat 0's skill points by another level order: verify spends
+    them by the champion's and finds the replay's are not those."""
+    init = runner._Match.__init__
+
+    def reversed_order(self: Any, *args: Any) -> None:
+        init(self, *args)
+        self.seats[0].level_order = self.seats[0].level_order[::-1]
+
+    monkeypatch.setattr(runner._Match, "__init__", reversed_order)
+    record(mixed(), tmp_path)
+    report = verify_replay(tmp_path / "replay.jsonl")
+    assert not report.ok
+    assert "tick 0: auto_level spends seat 0's skill points as " in report.mismatches[0]
 
 
 def test_snapshot_off_the_grid_fails(tmp_path: Path) -> None:

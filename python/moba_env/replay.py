@@ -6,8 +6,11 @@ command at its tick, in the order recorded and under its recorded source. First 
 header's rules version must be this engine's: rules changed since cannot reproduce
 the match, and the report says so rather than where it first differs. The header
 must agree with the config it carries (seed, time cap, and each seat's kind and label),
-and a command must come from source `"bot"` if and only if a bot plays its seat. That
-reproduces the match because of how the engine logs commands, each with the tick it
+and a command must come from its seat's player: from source `"bot"` for a bot's seat,
+and for a model's from `"agent"` or, with the config's `auto_level` on,
+`"auto_level"`. At each round's tick, after each model seat's agent commands, the
+skill points are spent again by the runner's own rule (`auto_level`), and the
+replay's auto_level commands must be exactly those. That reproduces the match because of how the engine logs commands, each with the tick it
 was issued on: a command issued between two `advance` calls with the tick about to be
 played, and a bot's, which `advance` issues at the start of each tick before playing
 it, with that tick. So a tick's commands in log order are those issued before
@@ -55,6 +58,7 @@ from moba_env.catalog import Catalog
 from moba_env.llm.actions import parse_decision
 from moba_env.llm.config import decision_ticks, parse_config
 from moba_env.llm.errors import ConfigError
+from moba_env.llm.runner import AUTO_LEVEL_SOURCE, SOURCE, auto_level
 
 __all__ = ["VerifyReport", "verify_replay"]
 
@@ -62,6 +66,9 @@ __all__ = ["VerifyReport", "verify_replay"]
 FORMAT = 1
 # The ticks between two snapshots.
 SNAPSHOT_TICKS = 10
+# The sources a command can have: a model's, the skill points the runner spends for a
+# model seat, and a bot's.
+SOURCES = (SOURCE, AUTO_LEVEL_SOURCE, "bot")
 
 
 @dataclass
@@ -232,9 +239,13 @@ class _Replay:
 
     def __init__(self) -> None:
         self.engine: Engine | None = None
-        # Each seat's kind, as the header gives it, and the ticks between two rounds.
+        # Each seat's kind, as the header gives it, the ticks between two rounds, and
+        # whether the runner spends a model seat's skill points, by its champion's
+        # level order.
         self.kinds: list[str] = []
         self.interval = 1
+        self.auto_level = False
+        self.level_orders: list[list[str]] = []
         # The tick of the last snapshot reproduced, and how many were.
         self.last: int | None = None
         self.snapshots = 0
@@ -299,6 +310,7 @@ class _Replay:
                 )
         self.kinds = [seat["kind"] for seat in seats]
         self.interval = decision_ticks(config.decision_interval)
+        self.auto_level = config.auto_level
         engine = Engine(line["seed"], max_game_secs=line["max_game_secs"])
         catalog = engine.catalog()
         for key in ("map_version", "balance_version"):
@@ -306,6 +318,10 @@ class _Replay:
                 raise _Mismatch(
                     f"recorded with {key} {_json(line[key])}, and this engine's is {catalog[key]}"
                 )
+        champions = Catalog(catalog)
+        self.level_orders = [
+            champions.champion(seat["champion"])["level_order"] for seat in catalog["seats"]
+        ]
         return engine
 
     def _commands(self, engine: Engine, tick: int, entries: list[dict[str, Any]]) -> None:
@@ -319,25 +335,71 @@ class _Replay:
         if self.last != due:
             raise _Mismatch(f"no snapshot at tick {due}, before the commands at tick {tick}")
         self._play_to(engine, tick, what)
-        for entry in entries:
-            seat, command = entry["seat"], entry["command"]
-            what = f"tick {tick}: seat {seat}'s command {_json(command)}"
-            try:
-                engine.issue(seat, command, source=entry["source"])
-            except (TypeError, ValueError) as e:
-                raise _Mismatch(f"{what} raised {type(e).__name__}: {e}") from None
-            [again] = engine.drain_command_log()
-            if again != entry:
-                raise _Mismatch(f"{what} logs as {_json(again)}, recorded as {_json(entry)}")
-            kind = self.kinds[again["seat"]]
-            if (again["source"] == "bot") != (kind == "bot"):
+        i = 0
+        for seat in self._leveled(tick, entries):
+            # The seat's own commands, then the skill points auto_level spends after them,
+            # spent here again by the runner's rule.
+            while (
+                i < len(entries)
+                and entries[i]["seat"] == seat
+                and entries[i]["source"] != AUTO_LEVEL_SOURCE
+            ):
+                self._issue(engine, tick, entries[i])
+                i += 1
+            auto_level(engine, seat, self.level_orders[seat])
+            for again in engine.drain_command_log():
+                recorded = _json(entries[i]) if i < len(entries) else "nothing"
+                if again != (entries[i] if i < len(entries) else None):
+                    raise _Mismatch(
+                        f"tick {tick}: auto_level spends seat {seat}'s skill points as"
+                        f" {_json(again)}, recorded as {recorded}"
+                    )
+                i += 1
+        for entry in entries[i:]:
+            self._issue(engine, tick, entry)
+
+    def _leveled(self, tick: int, entries: list[dict[str, Any]]) -> list[int]:
+        """The model seats whose skill points auto_level spends at `tick`, in seat order:
+        each at a round's tick, with `auto_level` on, but those after the last with
+        `entries`, as a match aborted in the round may have stopped before them."""
+        if not self.auto_level or tick % self.interval:
+            return []
+        models = [n for n, kind in enumerate(self.kinds) if kind != "bot"]
+        last = max((e["seat"] for e in entries if e["seat"] in models), default=-1)
+        return [n for n in models if n <= last]
+
+    def _issue(self, engine: Engine, tick: int, entry: dict[str, Any]) -> None:
+        """Issues `entry` again, which must log as recorded, under a source its seat's
+        player issues commands under; outside `_commands`' auto_level, none is
+        `AUTO_LEVEL_SOURCE`'s."""
+        seat, command = entry["seat"], entry["command"]
+        what = f"tick {tick}: seat {seat}'s command {_json(command)}"
+        try:
+            engine.issue(seat, command, source=entry["source"])
+        except (TypeError, ValueError) as e:
+            raise _Mismatch(f"{what} raised {type(e).__name__}: {e}") from None
+        [again] = engine.drain_command_log()
+        if again != entry:
+            raise _Mismatch(f"{what} logs as {_json(again)}, recorded as {_json(entry)}")
+        source, kind = again["source"], self.kinds[again["seat"]]
+        if source not in SOURCES:
+            raise _Mismatch(
+                f'{what} has source {_json(source)}, which is not "agent", "auto_level", or "bot"'
+            )
+        if (source == "bot") != (kind == "bot"):
+            raise _Mismatch(
+                f"{what} has source {_json(source)}, and the header says seat"
+                f" {again['seat']} is {_json(kind)}"
+            )
+        if source == AUTO_LEVEL_SOURCE:
+            if not self.auto_level:
                 raise _Mismatch(
-                    f"{what} has source {_json(again['source'])}, and the header says seat"
-                    f" {again['seat']} is {_json(kind)}"
+                    f'{what} has source "auto_level", and the header\'s config has it off'
                 )
-            if again["source"] == "agent":
-                issued = {"command": again["command"], "result": again["result"]}
-                self.agent.setdefault((again["seat"], tick), []).append(issued)
+            raise _Mismatch(f"{what} is not one auto_level spends for seat {seat} at tick {tick}")
+        if source == SOURCE:
+            issued = {"command": again["command"], "result": again["result"]}
+            self.agent.setdefault((again["seat"], tick), []).append(issued)
 
     def _snapshot(self, engine: Engine, snap: dict[str, Any]) -> None:
         tick = snap["tick"]
