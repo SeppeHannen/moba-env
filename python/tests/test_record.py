@@ -516,6 +516,27 @@ def test_attack_unit_without_cast_verifies(tmp_path: Path) -> None:
     )
 
 
+def test_points_finer_than_the_engine_keeps_verify(tmp_path: Path) -> None:
+    """A point the engine's 32-bit floats cannot hold is issued and transcribed as the
+    replay logs it: the nearest such floats."""
+    replies = {
+        **REPLIES,
+        "top": {"standing_order": {"type": "move_to", "point": [5333.3333, 4666.6667]}},
+        "mid": {"actions": [{"type": "ping", "point": [16777217, 1.1], "kind": "danger"}]},
+    }
+    record(mixed(replies=replies), tmp_path)
+    issued = {
+        n: lines(tmp_path / "transcripts" / f"seat-{n}.jsonl")[0]["issued"][0]["command"]
+        for n in (0, 2)
+    }
+    assert issued[0]["point"] == [5333.3335, 4666.6665]
+    assert issued[2]["point"] == [16777216.0, 1.1]
+    report = verify_replay(tmp_path / "replay.jsonl")
+    assert report == VerifyReport(
+        ok=True, ticks=1200, snapshots_checked=121, transcript_lines=75, mismatches=[]
+    )
+
+
 def test_verify_without_transcripts_checks_the_replay_alone(tmp_path: Path) -> None:
     record(mixed(), tmp_path / "out")
     replay = tmp_path / "replay.jsonl"

@@ -246,3 +246,12 @@ def bot_match_hash(seed: int, decide_every_ticks: int = 10) -> int:
 
     The GIL is released while the match plays.
     """
+
+def canonical_command(command: dict[str, Any]) -> dict[str, Any]:
+    """`command` as the command log holds it once `Engine.issue` has issued it.
+
+    It is read as `issue` reads it, raising `TypeError` or `ValueError` as `issue` does,
+    and written back out, so every value is in the engine's own form: a point's
+    coordinates are the 32-bit floats the engine keeps (`5333.3333` reads `5333.3335`),
+    and `attack_unit` always has its `cast`. Unit ids stay as given.
+    """

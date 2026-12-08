@@ -1,7 +1,7 @@
-//! `Engine`, one match driven from Python, and `bot_match_hash`.
+//! `Engine`, one match driven from Python, `bot_match_hash`, and `canonical_command`.
 //!
-//! Both run the simulation with the GIL released, so other Python threads run
-//! meanwhile.
+//! The first two run the simulation with the GIL released, so other Python threads
+//! run meanwhile.
 //!
 //! Every integer argument is range-checked here: one out of range raises `ValueError`
 //! naming the argument, never a panic and never PyO3's `OverflowError`; one that is
@@ -10,6 +10,7 @@
 use crate::wire::command::LogEntry;
 use crate::wire::{self, Named, Wire};
 use moba_core::bots::run_bot_match;
+use moba_core::map::MapData;
 use moba_core::{BotSeats, Command, Game, GameConfig, Reject, Seat, Tick};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -241,6 +242,20 @@ impl Engine {
     fn state_hash(&self) -> u64 {
         self.game.state_hash()
     }
+}
+
+/// `command` as the command log holds it once issued: read as `Engine.issue` reads it,
+/// raising as it does, then written back out, so every value is in the engine's own
+/// form (a point's coordinates the 32-bit floats it keeps, `attack_unit`'s `cast`
+/// always present). Unit ids stay as given.
+#[pyfunction]
+pub fn canonical_command<'py>(
+    py: Python<'py>,
+    command: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let map = MapData::standard();
+    let command = wire::command::parse(&map, command)?;
+    wire::to_python(py, &command.wire(&map))
 }
 
 /// The final state hash of the match `run_bot_match` plays for `seed`, every seat a

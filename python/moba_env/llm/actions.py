@@ -1,8 +1,9 @@
 """The decision format: what a model answers each turn, and how the answer becomes commands.
 
 `action_format` tells a team's models the format; `parse_decision` reads a reply into a
-`Decision` whose commands are in the strict form `Engine.issue` takes. The command
-tables below are the single source for both.
+`Decision` whose commands are in the strict form `Engine.issue` takes, each as the
+command log will hold it (`canonical_command`). The command tables below are the
+single source for both.
 """
 
 import copy
@@ -14,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from moba_env._core import canonical_command
 from moba_env.catalog import Catalog, normalize_name
 from moba_env.llm.extract import extract_last_json_object, scan
 
@@ -44,7 +46,9 @@ class Decision:
     inside one, or the last object is not a decision; `failure` then says which and
     nothing else is set, so the previous standing order stays.
     A valid decision carries only commands in the strict form `Engine.issue` takes,
-    none of which makes it raise: each order or action that could not be read is
+    each as the command log will hold it (`canonical_command`: a point's coordinates
+    the engine's 32-bit floats, `attack_unit`'s `cast` always present), none of which
+    makes it raise: each order or action that could not be read is
     dropped, with a line in `errors` for the model's next turn. `standing_order` is
     `None` when the decision keeps the current one; `chat` and `notes` are already cut
     to their limits, `chat_truncated` and `notes_truncated` saying whether each was.
@@ -221,9 +225,8 @@ class _Key:
 
     resolve: _Resolve
     optional: bool = False
-    # Read in place of an absent or null optional key, as if given, so the command is
-    # in the wire form the command log gives back; `None` leaves the key out.
-    default: Any = None
+    # Put in an absent optional key's place; `None` leaves the key out.
+    default: str | None = None
 
 
 _LANES = ("top", "mid", "bot")
@@ -235,7 +238,7 @@ _PING_KINDS = ("danger", "on_my_way", "assist", "objective")
 _ORDERS: dict[str, dict[str, _Key]] = {
     "hold": {},
     "move_to": {"point": _Key(_point)},
-    "attack_unit": {"target": _Key(_unit), "cast": _Key(_abilities, optional=True, default=[])},
+    "attack_unit": {"target": _Key(_unit), "cast": _Key(_abilities, optional=True)},
     "attack_move": {"point": _Key(_point)},
     "farm": {"lane": _Key(_choice(_LANES))},
     "push": {"lane": _Key(_choice(_LANES))},
@@ -566,8 +569,14 @@ def _command(ctx: _Context, value: Any, commands: dict[str, dict[str, _Key]]) ->
         raise _Invalid('cast takes "unit" or "point", not both')
     command: dict[str, Any] = {"type": kind}
     for key, spec in keys.items():
-        if (written := given.get(key, spec.default)) is not None:
-            command[key] = spec.resolve(ctx, key, written)
+        if key in given:
+            command[key] = spec.resolve(ctx, key, given[key])
+        elif spec.default is not None:
+            command[key] = spec.default
         elif not spec.optional:
             raise _Invalid(f"{kind} needs {_shown(key)}")
-    return command
+    try:
+        # In the engine's own form, as the command log will hold it.
+        return canonical_command(command)
+    except (TypeError, ValueError) as e:
+        raise _Invalid(str(e)) from None

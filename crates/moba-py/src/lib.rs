@@ -10,7 +10,7 @@ mod _core {
     use pyo3::prelude::*;
 
     #[pymodule_export]
-    use crate::engine::{Engine, bot_match_hash};
+    use crate::engine::{Engine, bot_match_hash, canonical_command};
 
     #[pymodule_init]
     fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {

@@ -1053,35 +1053,38 @@ def test_any_decision_issues_without_raising(catalog: Catalog) -> None:
     assert read > 500 and errors > 20_000
 
 
-# A value each command key takes, as a model might write it.
-KEY_VALUES: dict[str, Any] = {
-    "point": "top river",
-    "target": "#3",
-    "unit": 3,
-    "cast": ["q", "e"],
-    "lane": "Top",
-    "camp": "blue haste camp",
-    "objective": "ember",
-    "ally": "jungle",
-    "ability": "q",
-    "item": "Health Potion",
+# The values each command key takes, as a model might write them: a point as a
+# landmark, finer than the engine's 32-bit floats keep, and past 2**24, where they
+# hold no odd integer.
+KEY_VALUES: dict[str, list[Any]] = {
+    "point": ["top river", [5333.3333, 4666.6667], [16777217, 33554435]],
+    "target": ["#3"],
+    "unit": [3],
+    "cast": [["q", "e"]],
+    "lane": ["Top"],
+    "camp": ["blue haste camp"],
+    "objective": ["ember"],
+    "ally": ["jungle"],
+    "ability": ["q"],
+    "item": ["Health Potion"],
 }
-KIND_VALUES = {"place_ward": "sentry", "ping": "danger"}
+KIND_VALUES = {"place_ward": ["sentry"], "ping": ["danger"]}
+ABSENT = object()
 
 
 def command_forms() -> Iterator[tuple[str, dict[str, Any]]]:
-    """Every command type, as a standing order or an action, with each optional key
-    absent, null, or given (cast never with both a unit and a point)."""
+    """Every command type, as a standing order or an action, with each of its keys'
+    values, and each optional key absent or null too (cast never with both a unit and
+    a point)."""
     for where, commands in (("standing_order", _ORDERS), ("actions", _ACTIONS)):
         for kind, keys in commands.items():
-            values = {key: KIND_VALUES[kind] if key == "kind" else KEY_VALUES[key] for key in keys}
-            optional = [key for key, spec in keys.items() if spec.optional]
-            for choices in itertools.product(["absent", "null", "given"], repeat=len(optional)):
+            choices = []
+            for key, spec in keys.items():
+                values = KIND_VALUES[kind] if key == "kind" else KEY_VALUES[key]
+                choices.append([ABSENT, None, *values] if spec.optional else values)
+            for chosen in itertools.product(*choices):
                 form = {"type": kind}
-                form |= {key: values[key] for key, spec in keys.items() if not spec.optional}
-                for key, choice in zip(optional, choices, strict=True):
-                    if choice != "absent":
-                        form[key] = values[key] if choice == "given" else None
+                form |= {k: v for k, v in zip(keys, chosen, strict=True) if v is not ABSENT}
                 if not (kind == "cast" and form.get("unit") and form.get("point")):
                     yield where, form
 
@@ -1100,8 +1103,11 @@ def test_every_parsed_command_is_the_one_the_engine_logs(catalog: Catalog) -> No
         (entry,) = engine.drain_command_log()
         assert entry["command"] == command, form
     assert {form["type"] for _, form in forms} == COMMAND_TYPES
-    # attack_unit 3, cast 8 (all but a unit and a point both), place_ward 3, the rest 1.
-    assert len(forms) == 3 + 8 + 3 + len(COMMAND_TYPES) - 3
+    # The 3 points: move_to, attack_move, flash, and ping 3 each; place_ward 9 (its kind
+    # absent, null, or given); cast 12 (its unit absent, null, or given, and its point
+    # absent, null, or one of 3, but for a unit and a point both); attack_unit 3; the
+    # other 14 types 1 each.
+    assert len(forms) == 4 * 3 + 9 + 12 + 3 + 14
 
 
 def test_large_mixed_decision(catalog: Catalog) -> None:

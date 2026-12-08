@@ -2,13 +2,14 @@
 snapshots, and stats as plain Python data."""
 
 import json
+import math
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 from moba_env import Engine
-from moba_env._core import RULES_VERSION
+from moba_env._core import RULES_VERSION, canonical_command
 
 OBSERVATION_KEYS = {
     "seat",
@@ -391,62 +392,62 @@ def test_issue_to_a_bot_seat_raises() -> None:
     assert engine.issue(2, {"type": "hold"}) is None
 
 
-@pytest.mark.parametrize(
-    ("command", "message"),
-    [
-        ({"type": "fly"}, 'unknown command type "fly"'),
-        ({"point": [1, 2]}, 'missing key "type"'),
-        ({"type": 3}, "type must be a string, got int"),
-        ({"type": "move_to"}, 'move_to: missing key "point"'),
-        ({"type": "hold", "speed": 2}, 'hold: unknown key "speed"'),
-        # An unknown key is named before a missing one: it is likely that key misspelled.
-        ({"type": "move_to", "pos": [1, 2]}, 'move_to: unknown key "pos"'),
-        ({"type": "place_ward", "kind": "sentry", "pt": [1, 2]}, 'place_ward: unknown key "pt"'),
-        ({"type": "fly", "pos": [1, 2]}, 'unknown command type "fly"'),
-        ({"type": "move_to", "point": [1, 2], 5: 1}, "command keys must be strings, got int"),
-        (
-            {"type": "cast", "ability": "Q", "unit": 3, "point": [1, 2]},
-            'cast: give "unit" or "point", not both',
-        ),
-        ({"type": "farm", "lane": 1}, 'farm: lane must be "top", "mid", or "bot", got int'),
-        (
-            {"type": "push", "lane": "jungle"},
-            'push: lane must be "top", "mid", or "bot", got "jungle"',
-        ),
-        ({"type": "follow", "ally": 10}, "follow: ally must be from 0 to 9, got 10"),
-        ({"type": "follow", "ally": "1"}, "follow: ally must be an int, got str"),
-        ({"type": "smite", "target": True}, "smite: target must be an int, got bool"),
-        ({"type": "smite", "target": -1}, "smite: target must be from 0 to 4294967295, got -1"),
-        ({"type": "smite", "target": 2**32}, "smite: target must be from 0 to 4294967295"),
-        ({"type": "move_to", "point": [1, 2, 3]}, "move_to: point must be [x, y]"),
-        ({"type": "move_to", "point": "1, 2"}, "move_to: point must be [x, y]"),
-        ({"type": "move_to", "point": [1, True]}, "move_to: point must be [x, y]"),
-        ({"type": "move_to", "point": [1, "2"]}, "move_to: point must be [x, y]"),
-        ({"type": "move_to", "point": [1, 10**400]}, "move_to: point must be [x, y]"),
-        (
-            {"type": "attack_unit", "target": 1, "cast": ["Q", "q"]},
-            'attack_unit: cast[1] must be "Q", "W", "E", or "R", got "q"',
-        ),
-        (
-            {"type": "attack_unit", "target": 1, "cast": "Q"},
-            "attack_unit: cast must be a list of abilities",
-        ),
-        ({"type": "buy", "item": "sword"}, "buy: item must be one of the 17 item ids, such as"),
-        (
-            {"type": "clear_camp", "camp": "blue fountain"},
-            'clear_camp: camp must be a camp name such as "blue haste camp", got "blue fountain"',
-        ),
-        ({"type": "place_ward", "point": [1, 2]}, 'place_ward: missing key "kind"'),
-        (
-            {"type": "ping", "point": [1, 2], "kind": "help"},
-            'ping: kind must be "danger", "on_my_way", "assist", or "objective", got "help"',
-        ),
-        (
-            {"type": "take_objective", "objective": "baron"},
-            'take_objective: objective must be "ember" or "titan", got "baron"',
-        ),
-    ],
-)
+MALFORMED_COMMANDS: list[tuple[dict[Any, Any], str]] = [
+    ({"type": "fly"}, 'unknown command type "fly"'),
+    ({"point": [1, 2]}, 'missing key "type"'),
+    ({"type": 3}, "type must be a string, got int"),
+    ({"type": "move_to"}, 'move_to: missing key "point"'),
+    ({"type": "hold", "speed": 2}, 'hold: unknown key "speed"'),
+    # An unknown key is named before a missing one: it is likely that key misspelled.
+    ({"type": "move_to", "pos": [1, 2]}, 'move_to: unknown key "pos"'),
+    ({"type": "place_ward", "kind": "sentry", "pt": [1, 2]}, 'place_ward: unknown key "pt"'),
+    ({"type": "fly", "pos": [1, 2]}, 'unknown command type "fly"'),
+    ({"type": "move_to", "point": [1, 2], 5: 1}, "command keys must be strings, got int"),
+    (
+        {"type": "cast", "ability": "Q", "unit": 3, "point": [1, 2]},
+        'cast: give "unit" or "point", not both',
+    ),
+    ({"type": "farm", "lane": 1}, 'farm: lane must be "top", "mid", or "bot", got int'),
+    (
+        {"type": "push", "lane": "jungle"},
+        'push: lane must be "top", "mid", or "bot", got "jungle"',
+    ),
+    ({"type": "follow", "ally": 10}, "follow: ally must be from 0 to 9, got 10"),
+    ({"type": "follow", "ally": "1"}, "follow: ally must be an int, got str"),
+    ({"type": "smite", "target": True}, "smite: target must be an int, got bool"),
+    ({"type": "smite", "target": -1}, "smite: target must be from 0 to 4294967295, got -1"),
+    ({"type": "smite", "target": 2**32}, "smite: target must be from 0 to 4294967295"),
+    ({"type": "move_to", "point": [1, 2, 3]}, "move_to: point must be [x, y]"),
+    ({"type": "move_to", "point": "1, 2"}, "move_to: point must be [x, y]"),
+    ({"type": "move_to", "point": [1, True]}, "move_to: point must be [x, y]"),
+    ({"type": "move_to", "point": [1, "2"]}, "move_to: point must be [x, y]"),
+    ({"type": "move_to", "point": [1, 10**400]}, "move_to: point must be [x, y]"),
+    (
+        {"type": "attack_unit", "target": 1, "cast": ["Q", "q"]},
+        'attack_unit: cast[1] must be "Q", "W", "E", or "R", got "q"',
+    ),
+    (
+        {"type": "attack_unit", "target": 1, "cast": "Q"},
+        "attack_unit: cast must be a list of abilities",
+    ),
+    ({"type": "buy", "item": "sword"}, "buy: item must be one of the 17 item ids, such as"),
+    (
+        {"type": "clear_camp", "camp": "blue fountain"},
+        'clear_camp: camp must be a camp name such as "blue haste camp", got "blue fountain"',
+    ),
+    ({"type": "place_ward", "point": [1, 2]}, 'place_ward: missing key "kind"'),
+    (
+        {"type": "ping", "point": [1, 2], "kind": "help"},
+        'ping: kind must be "danger", "on_my_way", "assist", or "objective", got "help"',
+    ),
+    (
+        {"type": "take_objective", "objective": "baron"},
+        'take_objective: objective must be "ember" or "titan", got "baron"',
+    ),
+]
+
+
+@pytest.mark.parametrize(("command", "message"), MALFORMED_COMMANDS)
 def test_malformed_commands_raise(command: dict[Any, Any], message: str) -> None:
     engine = Engine(1)
     with pytest.raises(ValueError) as raised:
@@ -559,6 +560,71 @@ def test_command_log_records_rejects_and_the_canonical_command() -> None:
         ({"type": "attack_unit", "target": 5, "cast": []}, "not_visible"),
         ({"type": "cast", "ability": "Q"}, "not_learned"),
     ]
+
+
+# Commands as a model may write them, each with the command the engine logs for it.
+CANONICAL_COMMANDS: list[tuple[dict[str, Any], dict[str, Any]]] = [
+    (
+        {"type": "move_to", "point": [5333.3333, 4666.6667]},
+        {"type": "move_to", "point": [5333.3335, 4666.6665]},
+    ),
+    (
+        {"type": "attack_move", "point": (16777217, 33554435)},
+        {"type": "attack_move", "point": [16777216.0, 33554436.0]},
+    ),
+    (
+        {"type": "cast", "ability": "E", "point": [0.1, 1e-7]},
+        {"type": "cast", "ability": "E", "point": [0.1, 1e-7]},
+    ),
+    ({"type": "attack_unit", "target": 5}, {"type": "attack_unit", "target": 5, "cast": []}),
+    (
+        {"type": "attack_unit", "target": 5, "cast": ("Q",)},
+        {"type": "attack_unit", "target": 5, "cast": ["Q"]},
+    ),
+]
+
+
+@pytest.mark.parametrize("command", EVERY_COMMAND + [c for c, _ in CANONICAL_COMMANDS])
+def test_canonical_command_is_the_command_the_log_holds(command: dict[str, Any]) -> None:
+    engine = Engine(1)
+    engine.issue(0, command)
+    [entry] = engine.drain_command_log()
+    assert canonical_command(command) == entry["command"]
+
+
+@pytest.mark.parametrize(("command", "canonical"), CANONICAL_COMMANDS)
+def test_canonical_command_rounds_points_to_the_engine_s_floats(
+    command: dict[str, Any], canonical: dict[str, Any]
+) -> None:
+    assert canonical_command(command) == canonical
+
+
+@pytest.mark.parametrize(("command", "message"), MALFORMED_COMMANDS)
+def test_canonical_command_raises_as_issue_does(command: dict[Any, Any], message: str) -> None:
+    with pytest.raises(ValueError) as raised:
+        canonical_command(command)
+    assert str(raised.value).startswith(message), str(raised.value)
+
+
+@pytest.mark.parametrize("command", [None, [("type", "hold")], "hold", 3])
+def test_canonical_command_of_a_non_dict_raises_type_error(command: Any) -> None:
+    with pytest.raises(TypeError, match="a command must be a dict"):
+        canonical_command(command)
+
+
+@pytest.mark.parametrize(
+    "point", [[3e38, -3e38], [float("nan"), 0], [1e39, 0], [2**200, 0], [-(2**64), 0]]
+)
+@pytest.mark.parametrize("command", POINT_COMMANDS, ids=lambda c: str(c["type"]))
+def test_canonical_command_never_panics_on_extreme_points(
+    command: dict[str, Any], point: list[float]
+) -> None:
+    try:
+        canonical = canonical_command({**command, "point": point})
+    except ValueError as e:
+        assert "point" in str(e)
+    else:
+        assert all(isinstance(x, float) and math.isfinite(x) for x in canonical["point"])
 
 
 def test_source_must_be_a_string() -> None:
