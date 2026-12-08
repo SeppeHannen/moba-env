@@ -1059,6 +1059,26 @@ def test_skill_points_spent_otherwise_than_auto_level_spends_them_do_not_verify(
     assert "tick 0: auto_level spends seat 0's skill points as " in report.mismatches[0]
 
 
+def test_an_agent_command_between_rounds_does_not_verify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model's command at tick 90, between two rounds, which no transcript line
+    issued."""
+    forged(monkeypatch, 90, 1, MOVE, "agent")
+    record(mixed(), tmp_path)
+    report = verify_replay(tmp_path / "replay.jsonl")
+    issued = json.dumps([{"command": MOVE, "result": None}], separators=(",", ":"))
+    assert report == VerifyReport(
+        ok=False,
+        ticks=1200,
+        snapshots_checked=121,
+        transcript_lines=75,
+        mismatches=[
+            f"the replay has seat 1's commands at tick 90, {issued}, in no transcript line"
+        ],
+    )
+
+
 def test_snapshot_off_the_grid_fails(tmp_path: Path) -> None:
     """A true snapshot at tick 45 (stub seats that reply `{}` issue nothing after tick
     0) is still one off the 10-tick grid before the game's end."""
