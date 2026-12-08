@@ -284,7 +284,7 @@ It first prints how many endpoints it checks, as it can wait up to an endpoint's
 `--no-preflight` skips the request (the key variables must still be set).
 `runs/` is ignored by git.
 
-While the match plays, `run` prints a row every game minute and at the end: the game time, each team's kills and the enemy structures it has destroyed, and the decisions the model seats have made so far, those whose call timed out (`timeouts`) or ran out waiting out a rate limit (`rate-limited`), the failed calls made again (`failed`), the replies that could not be read (`invalid`), and those cut at the output token cap (`capped`).
+While the match plays, `run` prints a row every game minute and at the end: the game time, each team's kills and the enemy structures it has destroyed, and, when a model plays any seat, the decisions the model seats have made so far, those whose call timed out (`timeouts`) or ran out waiting out a rate limit (`rate-limited`), the failed calls made again (`failed`), the replies that could not be read (`invalid`), and those cut at the output token cap (`capped`).
 At the end it prints the result, a row per seat, and, when a model plays any seat, a row per model seat with the same counts, its model's commands the rules refused (`rejected`), chat messages, prompt and completion tokens, cost, and mean and 95th-percentile latency of the calls that brought a reply.
 The result line says how long the match took to play by the wall clock and, if the machine slept meanwhile, how long it was awake, as in `played in 2 h 10 min, 1 h 40 min awake`.
 The stub example, trimmed:

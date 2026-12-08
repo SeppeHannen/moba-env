@@ -77,6 +77,9 @@ def test_cli_runs_bots_and_verifies(bots_run: tuple[Path, str]) -> None:
     lines = printed.splitlines()
     rows = [m[1] for line in lines if (m := PROGRESS.match(line))]
     assert rows == ["1:00", "2:00", "3:00", "4:00", "5:00"]
+    # No model plays, so the rows have no model counts, which would all be 0.
+    assert lines[3].split() == ["time", "blue", "red", "blue", "red"]
+    assert all(len(line.split()) == 5 for line in lines if PROGRESS.match(line))
     result = json.loads((out / "result.json").read_text())
     assert result["end_reason"] == "time_cap"
     winner = "draw" if result["winner"] is None else f"{result['winner'].title()} wins"

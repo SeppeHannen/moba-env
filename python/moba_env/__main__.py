@@ -6,12 +6,13 @@
 `run` plays the match the TOML file CONFIG describes (`moba_env.llm.config`) and writes
 it into DIR (`moba_env.llm.record.FileRecorder`). It says first how many endpoints the
 preflight checks, if it checks any, then prints a row every game minute and at the end
-(the game time, each team's kills and enemy structures destroyed, and the decisions
-models have made so far, those whose call timed out for the model or waiting out a
-rate limit, the failed calls made again, and the replies that could not be read or were
-cut at the output token cap), then the result and a table of the seats. `verify` plays
-a replay again (`moba_env.replay.verify_replay`) and says whether it reproduces the
-match, and its transcripts too when they sit beside it, or that there were none.
+(the game time, each team's kills and enemy structures destroyed, and, when a model
+plays, the decisions models have made so far, those whose call timed out for the model
+or waiting out a rate limit, the failed calls made again, and the replies that could not
+be read or were cut at the output token cap), then the result and a table of the seats.
+`verify` plays a replay again (`moba_env.replay.verify_replay`) and says whether it
+reproduces the match, and its transcripts too when they sit beside it, or that there
+were none.
 
 Both exit with 0 when all is well. They exit with 1 and a one-line message on stderr
 for a config that cannot be played, a failed preflight, an out path that is a file or a
@@ -281,7 +282,7 @@ class _Progress:
             flush=True,
         )
         print("       kills       structures", flush=True)
-        self._row(["time", "blue", "red", "blue", "red", *PROGRESS_COUNTS])
+        self._row(["time", "blue", "red", "blue", "red"], PROGRESS_COUNTS)
 
     def commands(self, entries: list[dict[str, Any]]) -> None:
         self.recorder.commands(entries)
@@ -336,18 +337,17 @@ class _Progress:
                 red["kills"],
                 blue["structures_destroyed"],
                 red["structures_destroyed"],
-                self.decisions,
-                self.timeouts,
-                self.rate_limited,
-                self.failed,
-                self.invalid,
-                self.capped,
-            ]
+            ],
+            [self.decisions, self.timeouts, self.rate_limited, self.failed]
+            + [self.invalid, self.capped],
         )
         self.printed = snap["tick"]
 
-    def _row(self, cells: list[object]) -> None:
-        widths = [5, 4, 4, 4, 4, *map(len, PROGRESS_COUNTS)]
+    def _row(self, cells: list[object], counts: list[Any]) -> None:
+        """Prints a row: the game's `cells`, then, when a model plays, the model `counts`."""
+        if self.models:
+            cells = cells + counts
+        widths = [5, 4, 4, 4, 4, *map(len, PROGRESS_COUNTS)][: len(cells)]
         print("  ".join(f"{cell:>{w}}" for cell, w in zip(cells, widths, strict=True)), flush=True)
 
 
