@@ -9,7 +9,7 @@
 # Before any game is played, the run sends each endpoint the first request its seats make.
 # It stops with a message if the key is not set or an endpoint does not answer with text.
 #
-# The teams differ only in the model and its prices.
+# The teams differ only in the model, the provider that serves it, and its prices.
 # Every other setting is the same for both teams, and neither is tuned.
 # Temperature and reasoning effort are left out, so each provider's default applies.
 #
@@ -42,20 +42,20 @@ max_tokens = 16000
 timeout_s = 600.0           # wall-clock seconds per decision, retries included
 # Retries after HTTP 429, a 402 with a Retry-After header, a 5xx, or a connection error.
 retries = 4
-# OpenRouter's list prices on 2026-12-08, in USD per million tokens.
+# Alibaba's prices for Qwen4 Max on OpenRouter on 2026-12-12, in USD per million tokens.
 input_price_per_mtok = 1.425
 output_price_per_mtok = 4.275
 cached_input_price_per_mtok = 0.07125
-# Each request goes first to the model's cheapest provider, which charges the list prices.
-# Inkling has three providers on OpenRouter, whose default routing spreads requests over them.
-# The other two cost more, and one of them (Modal) serves an NVFP4 quantization.
-# Qwen4 Max has one provider, Alibaba, so this changes nothing for Qwen.
-# A provider that fails a request still falls back to the next one.
-extra = { provider = { sort = "price" } }
+# Each team plays on one provider, named by its OpenRouter slug, with fallbacks off.
+# So one serving of each model plays the whole match, and the served model never changes.
+# The provider is part of a team's identity, like its model.
+# Fallbacks would send a failed call to another provider, for Inkling the NVFP4 one at Modal.
+# Instead, a pinned provider that is down answers HTTP 503, which the match waits out as an outage.
+extra = { provider = { only = ["alibaba"], allow_fallbacks = false } }
 chat = true                 # team chat between this team's seats
 
 [teams.red]
-# Every setting but the label, the model, and its prices is Blue's.
+# Every setting but the label, the model, its provider, and its prices is Blue's.
 kind = "llm"
 label = "inkling"
 base_url = "https://openrouter.ai/api/v1"
@@ -64,9 +64,9 @@ api_key_env = "OPENROUTER_API_KEY"
 max_tokens = 16000
 timeout_s = 600.0
 retries = 4
-# OpenRouter's list prices on 2026-12-08, those of Inkling's cheapest provider, Together.
-input_price_per_mtok = 1.00
-output_price_per_mtok = 4.05
-cached_input_price_per_mtok = 0.17
-extra = { provider = { sort = "price" } }
+# Together's prices for Inkling on OpenRouter on 2026-12-12.
+input_price_per_mtok = 1.25
+output_price_per_mtok = 5.0625
+cached_input_price_per_mtok = 0.2125
+extra = { provider = { only = ["together"], allow_fallbacks = false } }
 chat = true
