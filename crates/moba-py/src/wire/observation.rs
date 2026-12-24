@@ -200,6 +200,9 @@ pub(crate) enum StatusKindW {
     },
     Root,
     Stun,
+    Airborne {
+        duration: u32,
+    },
     Shield {
         amount: f64,
     },
@@ -240,6 +243,9 @@ impl Wire for StatusKind {
             },
             StatusKind::Root => StatusKindW::Root,
             StatusKind::Stun => StatusKindW::Stun,
+            StatusKind::Airborne { duration } => StatusKindW::Airborne {
+                duration: *duration,
+            },
             StatusKind::Shield(amount) => StatusKindW::Shield {
                 amount: amount.wire(map),
             },

@@ -519,12 +519,21 @@ pub(crate) fn push_status(
     expires_at: Tick,
     source: Option<UnitId>,
 ) {
+    let now = game.tick;
     let Some(u) = game
         .unit_mut(target)
         .filter(|u| u.alive && !crate::jungle::is_invulnerable(u))
     else {
         return;
     };
+    if matches!(kind, StatusKind::Airborne { .. }) {
+        u.dash = None;
+        u.attack.cancel(now);
+        u.path_goal = None;
+        if let Some(champion) = u.champion_mut() {
+            champion.recall_done_at = None;
+        }
+    }
     match u
         .statuses
         .iter_mut()

@@ -8,7 +8,7 @@ use moba_core::balance::VisionBalance;
 use moba_core::champions::{ChampionKind, default_level_order};
 use moba_core::economy::{MAX_LEVEL, xp_to_next};
 use moba_core::items::{SHOP, SLOTS};
-use moba_core::kit_text::{ability_text, summoner_text};
+use moba_core::kit_text::{ability_description, summoner_text};
 use moba_core::map::{
     LANDMARK_ALIASES, Landmark, MAP_SIZE, MAP_VERSION, MapData, Objective, camp_name,
 };
@@ -441,7 +441,7 @@ fn champion(game: &Game, role: Role) -> ChampionEntry {
             range: a.range.wire(map),
             cooldown: a.cooldown[..ranks].wire(map),
             mana: a.mana[..ranks].wire(map),
-            text: ability_text(balance, kind, slot),
+            text: ability_description(balance, kind, slot, game.config.player_controls),
         }
     };
     ChampionEntry {

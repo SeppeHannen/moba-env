@@ -1,0 +1,89 @@
+"""Streaming recordings of physical inputs, with deterministic playback checks."""
+
+from collections.abc import Generator, Iterator
+from typing import TextIO
+
+import msgspec
+
+from .controls import Input
+from .match import Match, Settings, Step
+
+
+class Header(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    version: int
+    settings: Settings
+
+
+class End(msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag=True):
+    ticks: int
+    fingerprint: int
+
+
+class Recorder:
+    def __init__(self, stream: TextIO, settings: Settings) -> None:
+        """Write the player rules version and camera settings."""
+        self._stream = stream
+        self._write(Header(1, settings))
+
+    def _write(self, row: Header | Step | End) -> None:
+        """Append one typed JSON record."""
+        self._stream.write(msgspec.json.encode(row).decode() + "\n")
+
+    def record(self, step: Step) -> None:
+        """Store eventful ticks, including rejected actions."""
+        if any(step.inputs.values()):
+            self._write(step)
+
+    def finish(self, match: Match) -> None:
+        """Seal even a partial match with its terminal state."""
+        self._write(End(match.tick, match.fingerprint()))
+
+
+def live(
+    match: Match, seat: int | None, inputs: list[Input], stream: TextIO | None
+) -> Generator[Match, None, None]:
+    """Record physical events for every tick until a win or early exit."""
+    recorder = Recorder(stream, match.settings) if stream else None
+    try:
+        yield match
+        while not match.outcome:
+            step = match.step({seat: tuple(inputs)} if seat is not None else {})
+            inputs.clear()
+            if recorder:
+                recorder.record(step)
+            yield match
+    finally:
+        if recorder:
+            recorder.finish(match)
+
+
+def playback(stream: TextIO) -> Iterator[Match]:
+    """Yield the live reconstruction at every boundary, then verify its final hash."""
+    header = msgspec.json.decode(stream.readline(), type=Header)
+    if header.version != 1:
+        raise ValueError("Expected player recording version 1")
+    match = Match(header.settings)
+    yield match
+    decoder = msgspec.json.Decoder(Step | End)
+    for line in stream:
+        row = decoder.decode(line)
+        if isinstance(row, End):
+            end = row
+            while match.tick < end.ticks:
+                match.step({})
+                yield match
+            if (
+                match.tick != end.ticks
+                or match.fingerprint() != end.fingerprint
+                or stream.read().strip()
+            ):
+                raise ValueError("Recording does not match the terminal state")
+            return
+        step = row
+        while match.tick < step.tick:
+            match.step({})
+            yield match
+        if match.tick != step.tick or match.step(step.inputs).actions != step.actions:
+            raise ValueError(f"Different input outcome at tick {step.tick}")
+        yield match
+    raise ValueError("Expected a complete recording with a final fingerprint")

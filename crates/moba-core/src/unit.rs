@@ -285,6 +285,10 @@ pub enum StatusKind {
     Root,
     /// Cannot move, attack, or cast.
     Stun,
+    /// A disabling displacement whose height never changes the ground hitbox.
+    Airborne {
+        duration: Tick,
+    },
     /// Remaining shield; absorbs damage before HP.
     Shield(f32),
     Mods(StatMods),
@@ -375,14 +379,14 @@ impl Unit {
     }
 
     pub fn is_stunned(&self) -> bool {
-        self.statuses.iter().any(|s| s.kind == StatusKind::Stun)
+        self.statuses.iter().any(|s| s.kind.disables_actions())
     }
 
     /// Rooted or stunned.
     pub fn is_immobile(&self) -> bool {
         self.statuses
             .iter()
-            .any(|s| matches!(s.kind, StatusKind::Root | StatusKind::Stun))
+            .any(|s| s.kind == StatusKind::Root || s.kind.disables_actions())
     }
 
     /// Sum of the modifiers of all `Mods`, `HasteBuff`, and `TitanBlessing` statuses.
@@ -416,5 +420,12 @@ impl Unit {
     /// Edge-to-edge range check.
     pub fn in_range(&self, other: &Unit, range: f32) -> bool {
         self.pos.distance(other.pos) <= range + self.radius + other.radius
+    }
+}
+
+impl StatusKind {
+    /// Whether this effect blocks movement, attacks and casts.
+    pub fn disables_actions(self) -> bool {
+        matches!(self, Self::Stun | Self::Airborne { .. })
     }
 }

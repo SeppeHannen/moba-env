@@ -116,7 +116,13 @@ pub(crate) fn charge(game: &Game, cast: &PendingCast, p: &Charge, out: &mut Vec<
         missing_hp_ratio: 0.0,
         dtype: DamageType::Physical,
         on_hit: OnHit::Status {
-            kind: StatusKind::Stun,
+            kind: if game.config.player_controls {
+                StatusKind::Airborne {
+                    duration: secs(p.stun_secs),
+                }
+            } else {
+                StatusKind::Stun
+            },
             secs: p.stun_secs,
         },
     };
@@ -289,6 +295,78 @@ mod tests {
                 .any(|s| matches!(s.kind, StatusKind::Shield(_)))
         );
         assert_eq!(u.stats.armor, armor);
+    }
+
+    /// A live Charge lifts a dashing champion without moving its collision circle.
+    #[test]
+    fn player_charge_keeps_ground_hitbox_until_landing() {
+        use crate::combat::{Projectile, ProjectileKind};
+        use crate::effects::start_dash;
+        use crate::orders::Reject;
+        let (mut game, origin) = gravel_at_open_point();
+        game.config.player_controls = true;
+        place(&mut game, RED_VESPER, origin + east(300.));
+        let target = game.champion_id(RED_VESPER);
+        let caster = game.champion_id(GRAVEL);
+        start_dash(
+            &mut game,
+            target,
+            Dash {
+                dest: DashDest::Point {
+                    to: origin + east(440.),
+                    stop_at: None,
+                },
+                speed: 50.,
+                strike: None,
+            },
+        );
+        issue_cast(
+            &mut game,
+            GRAVEL,
+            Slot::E,
+            CastTarget::Point(origin + east(450.)),
+        )
+        .unwrap();
+        finish_dash(&mut game, caster);
+        let victim = game.champion(RED_VESPER);
+        assert!(victim.dash.is_none());
+        assert!(victim.is_immobile());
+        let ground = victim.pos;
+        let health = victim.hp;
+        let until = victim.statuses[0].expires_at;
+        assert!(matches!(
+            victim.statuses[0].kind,
+            StatusKind::Airborne { .. }
+        ));
+        assert_eq!(
+            issue_cast(&mut game, RED_VESPER, Slot::Q, CastTarget::Point(origin)),
+            Err(Reject::Disabled)
+        );
+        game.issue(RED_VESPER, Command::Order(StandingOrder::MoveTo(origin)))
+            .unwrap();
+        game.projectiles.push(Projectile {
+            owner: caster,
+            team: Team::Blue,
+            pos: origin,
+            speed: 1200.,
+            kind: ProjectileKind::Line {
+                dir: east(1.),
+                remaining: 600.,
+                width: 40.,
+                hits: LineHits::FirstEnemyChampion,
+                damage: 50.,
+                dtype: DamageType::True,
+                on_hit: OnHit::None,
+            },
+        });
+        while game.tick < until {
+            game.tick();
+            assert_eq!(game.champion(RED_VESPER).pos, ground);
+        }
+        assert!(game.champion(RED_VESPER).hp < health - 40.);
+        game.tick();
+        assert_ne!(game.champion(RED_VESPER).pos, ground);
+        assert!(!game.champion(RED_VESPER).is_immobile());
     }
 
     #[test]

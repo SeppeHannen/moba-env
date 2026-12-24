@@ -13,6 +13,16 @@ use crate::types::Slot;
 /// Cooldown 8/7 s, mana 30. The next basic attack within 4 s deals 190/345 (+0.09
 /// AD) bonus physical damage and slows the target by 30% for 1.5 s."
 pub fn ability_text(balance: &Balance, kind: ChampionKind, slot: Slot) -> String {
+    ability_description(balance, kind, slot, false)
+}
+
+/// Describe a slot under the selected control rules, including displacement.
+pub fn ability_description(
+    balance: &Balance,
+    kind: ChampionKind,
+    slot: Slot,
+    player_controls: bool,
+) -> String {
     let def = &balance.champion(kind).abilities[slot.index()];
     let ranks = usize::from(rank_count(slot));
     let range = num(def.range);
@@ -43,11 +53,16 @@ pub fn ability_text(balance: &Balance, kind: ChampionKind, slot: Slot) -> String
         ),
         AbilityEffect::Charge(p) => format!(
             "Dashes to the point at speed {}, stopping at walls. The first enemy champion \
-             it touches ends the dash, takes {} (+{} AD) physical damage, and is stunned \
+             it touches ends the dash, takes {} (+{} AD) physical damage, and is {} \
              for {}.",
             num(p.speed),
             per_rank(&p.damage),
             num(p.ad_ratio),
+            if player_controls {
+                "knocked airborne"
+            } else {
+                "stunned"
+            },
             duration(p.stun_secs),
         ),
         AbilityEffect::Landslide(p) => format!(

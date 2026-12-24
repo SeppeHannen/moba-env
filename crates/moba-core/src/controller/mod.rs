@@ -54,6 +54,7 @@ pub(crate) fn run_champion(game: &mut Game, id: UnitId, targets: &[Option<UnitId
         return;
     }
     match c.order.clone() {
+        StandingOrder::Hold if game.config.player_controls => stop(game, i),
         StandingOrder::Hold => hold(game, i),
         StandingOrder::MoveTo(dest) => move_to(game, i, dest),
         StandingOrder::AttackUnit { target, cast } => attack_unit(game, i, target, &cast),

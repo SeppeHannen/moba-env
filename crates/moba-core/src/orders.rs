@@ -169,6 +169,13 @@ impl Game {
     /// public), and `Follow` needs another living champion of the seat's team
     /// (`InvalidTarget`).
     fn set_order(&mut self, seat: Seat, order: StandingOrder) -> Result<(), Reject> {
+        if self.config.player_controls {
+            match &order {
+                StandingOrder::Hold | StandingOrder::MoveTo(_) | StandingOrder::AttackMove(_) => {}
+                StandingOrder::AttackUnit { cast, .. } if cast.is_empty() => {}
+                _ => return Err(Reject::InvalidTarget),
+            }
+        }
         let me = self.champion(seat);
         match &order {
             StandingOrder::Hold

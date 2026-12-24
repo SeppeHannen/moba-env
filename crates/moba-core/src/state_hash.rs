@@ -115,12 +115,17 @@ impl Game {
         let GameConfig {
             seed,
             max_game_secs,
+            player_controls,
             spawn_waves,
             spawn_jungle,
             spawn_objectives,
             balance,
         } = config;
         let h = &mut StateHasher::new();
+        // Preserve the byte stream of scripted rules v1.
+        if *player_controls {
+            feed!(h; 0x41524e31_u32, true);
+        }
         feed!(h; tick, seed, max_game_secs, spawn_waves, spawn_jungle, spawn_objectives);
         feed!(h; balance, units, projectiles, zones, events, pings, outcome, teams);
         feed!(h; jungle, next_id, champion_ids, killing_blows, casts, summoners, pending_hits);
@@ -396,6 +401,7 @@ impl Fingerprint for StatusKind {
             StatusKind::Slow(fraction) => feed!(h; 0u32, fraction),
             StatusKind::Root => feed!(h; 1u32),
             StatusKind::Stun => feed!(h; 2u32),
+            StatusKind::Airborne { duration } => feed!(h; 12u32, duration),
             StatusKind::Shield(amount) => feed!(h; 3u32, amount),
             StatusKind::Mods(mods) => feed!(h; 4u32, mods),
             StatusKind::Burn { dps } => feed!(h; 5u32, dps),

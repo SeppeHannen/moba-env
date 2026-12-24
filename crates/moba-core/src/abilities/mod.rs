@@ -243,7 +243,7 @@ pub(crate) fn cast(
 pub(crate) fn stunned_during(u: &Unit, now: Tick) -> bool {
     u.statuses
         .iter()
-        .any(|s| s.kind == StatusKind::Stun && s.expires_at > now)
+        .any(|s| s.kind.disables_actions() && s.expires_at > now)
 }
 
 /// Rooted during tick `now`, so unable to start a dash or teleport as the casts

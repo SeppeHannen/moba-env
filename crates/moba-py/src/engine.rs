@@ -67,24 +67,32 @@ impl Engine {
             seed,
             *,
             max_game_secs = IntArg::Fits(GameConfig::default().max_game_secs.into()),
+            player_controls = false,
             bot_seats = IntsArg::default(),
             bot_decide_every_ticks = IntArg::Fits(10),
         ),
-        text_signature = "(seed, *, max_game_secs=2400, bot_seats=(), bot_decide_every_ticks=10)",
+        text_signature = "(seed, *, max_game_secs=2400, player_controls=False, bot_seats=(), bot_decide_every_ticks=10)",
     )]
     fn new(
         seed: IntArg,
         max_game_secs: IntArg,
+        player_controls: bool,
         bot_seats: IntsArg<'_>,
         bot_decide_every_ticks: IntArg,
     ) -> PyResult<Engine> {
         let config = GameConfig {
+            player_controls,
             seed: seed.get("seed", 0, u64::MAX)?,
             max_game_secs: max_game_secs.get("max_game_secs", 1, u32::MAX)?,
             ..GameConfig::default()
         };
         let every = bot_decide_every_ticks.get("bot_decide_every_ticks", 1, u32::MAX)?;
         let seats = bot_seats.seats("bot_seats")?;
+        if player_controls && !seats.is_empty() {
+            return Err(PyValueError::new_err(
+                "player matches require screen controls for every seat",
+            ));
+        }
         let game = Game::new(config);
         let bots = BotSeats::for_seats(&game, every, &seats);
         Ok(Engine {
@@ -159,6 +167,28 @@ impl Engine {
         self.log
             .record(self.game.tick, seat, source, command, result);
         Ok(result.err().map(Named::name))
+    }
+
+    /// Static terrain shared by rendering and route planning.
+    fn terrain<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        wire::to_python(py, &wire::arena::terrain(&self.game.map))
+    }
+
+    /// Camera-independent effects visible to this seat, without owner or target ids.
+    fn cues<'py>(&self, py: Python<'py>, seat: IntArg) -> PyResult<Bound<'py, PyAny>> {
+        let seat = Seat(seat.get("seat", 0, LAST_SEAT)?);
+        wire::to_python(py, &wire::arena::cues(&self.game, seat))
+    }
+
+    /// Sample team sight at requested ground positions for the fog overlay.
+    fn sight(&self, seat: IntArg, points: Vec<(f32, f32)>) -> PyResult<Vec<bool>> {
+        let team = Seat(seat.get("seat", 0, LAST_SEAT)?).team();
+        Ok(points
+            .into_iter()
+            .map(|(x, y)| {
+                moba_core::vision::sees_point(&self.game, team, moba_core::Vec2::new(x, y))
+            })
+            .collect())
     }
 
     /// The events since the match began, from the `since_index`-th on, each

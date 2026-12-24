@@ -54,6 +54,7 @@ class Engine:
         seed: int,
         *,
         max_game_secs: int = 2400,
+        player_controls: bool = False,
         bot_seats: Iterable[int] = (),
         bot_decide_every_ticks: int = 10,
     ) -> None: ...
@@ -66,6 +67,9 @@ class Engine:
     @property
     def outcome(self) -> _Outcome | None:
         """`None` while the game runs; once it has ended, its winner, reason, and tick."""
+    def terrain(self) -> dict[str, Any]: ...
+    def cues(self, seat: int) -> dict[str, Any]: ...
+    def sight(self, seat: int, points: list[tuple[float, float]]) -> list[bool]: ...
     def observe(self, seat: int, since: int = 0) -> dict[str, Any]:
         """What `seat` sees now: the Rust `SeatObservation` under the wire rule.
 

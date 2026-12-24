@@ -8,6 +8,7 @@
 //! snake_case variant name, tuple-variant payloads named for their meaning. Every
 //! `f32` goes out through `num`.
 
+pub(crate) mod arena;
 pub(crate) mod catalog;
 pub(crate) mod command;
 pub(crate) mod observation;

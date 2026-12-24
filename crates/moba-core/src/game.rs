@@ -36,6 +36,8 @@ const SPAWN_OFFSETS: [(f32, f32); 5] = [
 pub struct GameConfig {
     pub seed: u64,
     pub max_game_secs: u32,
+    /// Direct player controls, with no autonomous champion strategy.
+    pub player_controls: bool,
     pub spawn_waves: bool,
     pub spawn_jungle: bool,
     pub spawn_objectives: bool,
@@ -47,6 +49,7 @@ impl Default for GameConfig {
         GameConfig {
             seed: 0,
             max_game_secs: 2400,
+            player_controls: false,
             spawn_waves: true,
             spawn_jungle: true,
             spawn_objectives: true,

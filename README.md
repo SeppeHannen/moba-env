@@ -1,5 +1,7 @@
 # moba-env
 
+[Play a match, record controls or inspect paired pixels and player data](python/moba_env/arena/README.md).
+
 moba-env is a 5v5 MOBA built as a reinforcement-learning environment and benchmark.
 It has the strategic shape of the genre (three lanes, two jungles, river objectives, towers, minion waves, five roles, fog of war) with an original map, champions, names, and numbers.
 It tests two things at once: individual play in lane, and team play under fog of war, meaning communication, rotations, objective calls, and vision control.
