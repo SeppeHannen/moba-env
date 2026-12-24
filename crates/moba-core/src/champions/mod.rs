@@ -112,6 +112,7 @@ pub(crate) fn resolve_casts(game: &mut Game) {
             continue;
         };
         let def = &balance.champion(champ).abilities[cast.slot.index()];
+        game.signal(cast.caster, cast.target, def.name);
         let out = &mut planned;
         match &def.effect {
             AbilityEffect::ShatterStrike(p) => gravel::shatter_strike(game, &cast, p, out),
@@ -142,6 +143,7 @@ pub(crate) fn resolve_casts(game: &mut Game) {
     spells.sort_by_key(|s| s.caster);
     for spell in spells {
         if game.unit(spell.caster).is_some_and(Unit::can_act) {
+            game.signal_summoner(spell.caster, spell.target, spell.spell);
             abilities::plan_summoner(game, &spell, &mut planned);
         }
     }

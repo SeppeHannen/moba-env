@@ -107,6 +107,7 @@ pub struct Ping {
 
 #[derive(Clone, Debug)]
 pub struct Game {
+    pub(crate) history: [crate::presentation::History; 2],
     pub tick: Tick,
     /// Its `seed` must not change after `Game::new`, which keys ties by it.
     pub config: GameConfig,
@@ -157,6 +158,7 @@ impl Game {
     pub fn new(config: GameConfig) -> Game {
         let map = MapData::standard();
         let mut g = Game {
+            history: Default::default(),
             tick: 0,
             jungle: JungleState::new(&config, map.camps.len()),
             tie_key: ties::tie_key(config.seed),
@@ -294,6 +296,10 @@ impl Game {
         if self.outcome.is_some() {
             return;
         }
+        let before = self
+            .config
+            .player_controls
+            .then(|| crate::presentation::before(self));
         champions::resolve_casts(self);
         self.spawn_phase();
         self.status_phase();
@@ -303,6 +309,9 @@ impl Game {
         self.death_phase();
         controller::recall_phase(self);
         vision::vision_phase(self);
+        if let Some(old) = before {
+            crate::presentation::publish(self, &old);
+        }
         self.cleanup_phase();
     }
 

@@ -110,6 +110,8 @@ impl Game {
             sightings,
             vision_sources,
             seen_going,
+            // Pure output, never read by game mechanics.
+            history: _,
             tie_key: _,
         } = self;
         let GameConfig {

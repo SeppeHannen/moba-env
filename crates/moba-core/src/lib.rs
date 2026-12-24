@@ -19,6 +19,7 @@ pub mod minions;
 mod obs_id;
 pub mod observe;
 pub mod orders;
+pub mod presentation;
 pub mod rng;
 mod sha256;
 mod state_hash;

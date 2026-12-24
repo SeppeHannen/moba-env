@@ -179,6 +179,7 @@ pub(crate) fn tower_phase(game: &mut Game) {
         }
         let (id, pos) = (u.id, u.pos);
         if let Some((victim, damage, champion, cooldown)) = shot {
+            game.signal(id, crate::orders::CastTarget::Unit(victim), "release");
             game.projectiles.push(Projectile {
                 owner: id,
                 team,

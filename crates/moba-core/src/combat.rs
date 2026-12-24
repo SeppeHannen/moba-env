@@ -185,6 +185,7 @@ fn advance_projectiles(game: &mut Game) -> Vec<Hit> {
                 };
                 let step = p.speed * DT;
                 if p.pos.distance(pos) <= step + radius {
+                    game.signal(*target, crate::orders::CastTarget::Unit(p.owner), "impact");
                     hits.push(Hit {
                         source: p.owner,
                         target: *target,
@@ -211,6 +212,7 @@ fn advance_projectiles(game: &mut Game) -> Vec<Hit> {
                 let struck =
                     effects::line_contact(game, p.owner, p.team, p.pos, end, *width, *stops_on);
                 if let Some(target) = struck {
+                    game.signal(target, crate::orders::CastTarget::Unit(p.owner), "impact");
                     hits.push(Hit {
                         source: p.owner,
                         target,
@@ -339,6 +341,15 @@ fn land_windups(game: &mut Game, landing: Vec<Landing>) -> Vec<Hit> {
         if !game.unit(l.target).is_some_and(|t| t.alive) {
             continue;
         }
+        game.signal(
+            l.attacker,
+            crate::orders::CastTarget::Unit(l.target),
+            if l.projectile_speed.is_some() {
+                "release"
+            } else {
+                "strike"
+            },
+        );
         match (l.projectile_speed, l.team) {
             (Some(speed), Some(team)) => game.projectiles.push(Projectile {
                 owner: l.attacker,

@@ -171,10 +171,10 @@ impl Engine {
 
     /// Static terrain shared by rendering and route planning.
     fn terrain<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        wire::to_python(py, &wire::arena::terrain(&self.game.map))
+        wire::to_python(py, &wire::arena::terrain(&self.game))
     }
 
-    /// Camera-independent effects visible to this seat, without owner or target ids.
+    /// Camera-independent effects with only currently visible observed endpoints.
     fn cues<'py>(&self, py: Python<'py>, seat: IntArg) -> PyResult<Bound<'py, PyAny>> {
         let seat = Seat(seat.get("seat", 0, LAST_SEAT)?);
         wire::to_python(py, &wire::arena::cues(&self.game, seat))
