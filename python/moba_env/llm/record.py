@@ -35,10 +35,14 @@ is written as valid JSON and never fails to encode.
 import dataclasses
 import itertools
 import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, Final, TextIO
+
+import msgspec
 
 from moba_env import HARNESS_VERSION
+from moba_env import recording as wire
 from moba_env._core import Engine, __version__
 from moba_env.catalog import Catalog
 from moba_env.llm.adapter import Completion
@@ -48,12 +52,14 @@ from moba_env.llm.runner import CallRecord
 __all__ = ["REPLAY_FORMAT", "FileRecorder"]
 
 # The `format` of the replay header: bumped whenever a line's layout changes.
-REPLAY_FORMAT = 1
+REPLAY_FORMAT: Final = 1
 
 
 class FileRecorder:
     """A `Recorder` that writes the match into `out_dir`, creating it. A directory
     that is not empty raises `FileExistsError`, so no match overwrites another."""
+
+    out_dir: Path
 
     def __init__(self, out_dir: Path) -> None:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -72,32 +78,32 @@ class FileRecorder:
         (self.out_dir / "transcripts").mkdir()
         self._replay = _open(self.out_dir / "replay.jsonl")
         self._write(
-            {
-                "type": "header",
-                "format": REPLAY_FORMAT,
-                "seed": config.seed,
-                "max_game_secs": config.max_game_secs,
-                "rules_version": catalog.raw["rules_version"],
-                "map_version": catalog.raw["map_version"],
-                "balance_version": catalog.raw["balance_version"],
-                "engine_version": __version__,
-                "harness_version": HARNESS_VERSION,
-                "config": config.source_text,
-                "seats": [{"kind": seat.kind, "label": seat.label} for seat in config.seats],
-            }
+            wire.Header(
+                format=REPLAY_FORMAT,
+                seed=config.seed,
+                max_game_secs=config.max_game_secs,
+                rules_version=catalog.raw["rules_version"],
+                map_version=catalog.raw["map_version"],
+                balance_version=catalog.raw["balance_version"],
+                engine_version=__version__,
+                harness_version=HARNESS_VERSION,
+                config=config.source_text,
+                seats=[wire.Participant(seat.kind, seat.label) for seat in config.seats],
+            )
         )
 
-    def commands(self, entries: list[dict[str, Any]]) -> None:
-        for tick, issued in itertools.groupby(entries, key=lambda entry: entry["tick"]):
-            self._write({"type": "commands", "tick": tick, "entries": list(issued)})
+    def commands(self, entries: Sequence[Mapping[str, object]]) -> None:
+        commands = msgspec.convert(entries, list[wire.Entry])
+        for tick, issued in itertools.groupby(commands, key=lambda entry: entry.tick):
+            self._write(wire.Commands(tick, list(issued)))
 
-    def events(self, entries: list[dict[str, Any]]) -> None:
+    def events(self, entries: Sequence[Mapping[str, object]]) -> None:
         for entry in entries:
-            self._write({"type": "event", "tick": entry["tick"], "event": entry["event"]})
+            self._write(msgspec.convert(entry, wire.Event))
             self._events_written += 1
 
-    def snapshot(self, snap: dict[str, Any]) -> None:
-        self._write({"type": "snapshot", **snap})
+    def snapshot(self, snap: Mapping[str, object]) -> None:
+        self._write(msgspec.convert(snap, wire.Snapshot))
 
     def call(self, seat: int, record: CallRecord) -> None:
         transcript = self._transcripts.get(seat)
@@ -142,7 +148,12 @@ class FileRecorder:
         self._write_result(result)
         engine = self._engine
         assert engine is not None
-        self._write({"type": "end", "outcome": engine.outcome, "seat_stats": engine.seat_stats()})
+        self._write(
+            wire.End(
+                msgspec.convert(engine.outcome, wire.Outcome),
+                msgspec.convert(engine.seat_stats(), list[wire.SeatStats]),
+            )
+        )
         self._close()
 
     def abort(self, reason: str, result: dict[str, Any]) -> None:
@@ -164,7 +175,7 @@ class FileRecorder:
                 self.events(engine.events(self._events_written))
                 stats = engine.seat_stats()
                 self._write(
-                    {"type": "aborted", "reason": reason, "tick": engine.tick, "seat_stats": stats}
+                    wire.Aborted(reason, engine.tick, msgspec.convert(stats, list[wire.SeatStats]))
                 )
             except Exception as e:  # noqa: BLE001 - raised below, once the files are closed
                 failures.append(e)
@@ -175,10 +186,10 @@ class FileRecorder:
         if failures:
             raise failures[0]
 
-    def _write(self, line: dict[str, Any]) -> None:
+    def _write(self, line: wire.Record) -> None:
         """Writes `line` to `replay.jsonl`."""
         assert self._replay is not None, "FileRecorder.start was not called"
-        _write_line(self._replay, line)
+        _write_line(self._replay, msgspec.to_builtins(line))
 
     def _write_result(self, result: dict[str, Any]) -> None:
         path = self.out_dir / "result.json"

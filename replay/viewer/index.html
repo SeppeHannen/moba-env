@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>Match replay · moba-env</title>
+<style>{{style.css}}</style>
+<body>
+<header>
+ <div class="brand"><svg viewBox="0 0 36 36" width="36" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"><path d="M4 28 14 7l8 21L32 7M3 19h30"/></svg><div>moba-env <small>Match replay</small></div></div>
+ <div id="score"><div class="blue"></div><strong id="clock">00:00</strong><div class="red"></div></div>
+ <div id="meta"><span id="seed"></span><button id="help" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button></div>
+</header>
+<main>
+ <aside id="teams" aria-label="Teams"></aside>
+ <section id="arena" aria-label="Spectator map">
+  <canvas id="map" aria-label="Click a champion to inspect. Drag to pan and scroll to zoom."></canvas>
+  <div id="tools">
+   <button id="plus" title="Zoom in">+</button><button id="minus" title="Zoom out">−</button>
+   <button id="fit" title="Fit map (Esc)" aria-label="Fit map"><svg viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg></button>
+  </div>
+  <div id="pits"></div>
+  <div id="notice"></div>
+ </section>
+ <aside id="inspector">
+  <div id="identity"></div><div id="vitals"></div>
+  <nav><button id="kit" class="active">Abilities</button><button id="numbers">Stats</button></nav>
+  <div id="detail"></div>
+  <div class="subtitle">Inventory <span id="gold"></span></div><div id="items"></div>
+  <div id="effects"></div>
+ </aside>
+</main>
+<footer>
+ <div id="filters">
+  <span class="subtitle">Timeline</span>
+  <button data-kind="kill"><i></i>Kills</button>
+  <button data-kind="objective"><i></i>Objectives</button>
+  <button data-kind="structure"><i></i>Structures</button>
+  <button id="events">Event log <span>↗</span></button>
+ </div>
+ <div id="track"><div id="ticks"></div><div id="line"></div><div id="markers"></div><div id="cursor"></div>
+ <input id="seek" type="range" min="0" step="1" value="0" aria-label="Match tick"></div>
+ <div id="transport">
+  <div id="readout"><b></b> <span></span><small></small></div>
+  <div id="controls">
+   <button id="start" title="Beginning (Home)" aria-label="Beginning"><svg viewBox="0 0 24 24"><path d="M5 5v14"/><path fill="currentColor" d="M18 5 8 12l10 7z"/></svg></button>
+   <button id="prev" title="Previous event" aria-label="Previous event"><svg viewBox="0 0 24 24"><path d="m18 6-7 6 7 6M6 6v12"/></svg></button>
+   <button id="back" title="Back 10 seconds (←)">−10s</button>
+   <button id="play" title="Play or pause (Space)" aria-label="Play"></button>
+   <button id="forward" title="Forward 10 seconds (→)">+10s</button>
+   <button id="next" title="Next event" aria-label="Next event"><svg viewBox="0 0 24 24"><path d="m6 6 7 6-7 6m12-12v12"/></svg></button>
+   <select id="speed" aria-label="Playback speed"></select>
+  </div>
+  <div id="steps"><button id="left" title="Previous tick (,)">‹</button> Tick <input id="tick" required type="number" min="0" aria-label="Go to tick"><button id="right" title="Next tick (.)">›</button></div>
+ </div>
+</footer>
+<dialog id="dialog"><form method="dialog"><button title="Close">×</button></form><h2></h2><section></section></dialog>
+<div id="tip" role="tooltip" hidden></div>
+<script id="data" type="application/json">{{data}}</script>
+<script>{{terrain.js}}</script>
+<script>{{viewer.js}}</script>
+</body></html>
