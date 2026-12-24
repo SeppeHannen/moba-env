@@ -1,10 +1,9 @@
 """Tick ownership for human, model, baseline and recorded inputs."""
 
-from collections.abc import Mapping
-from typing import TYPE_CHECKING, Protocol
+from collections.abc import Callable, Mapping
+from threading import local
+from typing import Protocol
 
-if TYPE_CHECKING:
-    from .render import Renderer
 from msgspec import Struct
 
 from moba_env._core import Engine
@@ -13,12 +12,19 @@ from .camera import Display
 from .controls import Controls, Input, Inputs
 from .view import Map, Player, View, observe, read_map
 
+PRESENTATION = "basin-1 / assets-1"
+
 
 class Settings(Struct, frozen=True, forbid_unknown_fields=True):
     seed: int = 1
     seconds: int = 2400
     display: Display = Display()
     visual_seed: int = 1
+
+    def __post_init__(self) -> None:
+        """Require a reproducible material seed for all observation modes."""
+        if not 0 <= self.visual_seed < 2**64:
+            raise ValueError("Expected an unsigned 64-bit visual seed")
 
 
 class Driver(Protocol):
@@ -53,11 +59,11 @@ class Performance(Struct, frozen=True):
 class Match:
     def __init__(self, settings: Settings, drivers: Mapping[int, Driver] | None = None) -> None:
         """Create a player match with one control state per catalog seat."""
-        self._renderer: Renderer | None = None
+        self._renderers = local()
         self.settings = settings
         self._engine = Engine(settings.seed, max_game_secs=settings.seconds, player_controls=True)
         catalog = self._engine.catalog()
-        self.terrain = read_map(self._engine, catalog)
+        self.terrain = read_map(self._engine.terrain(), catalog)
         self._kits = {c["name"]: c for c in catalog["champions"]}
         screen = settings.display
         self._controls = {
@@ -94,20 +100,36 @@ class Match:
     def view(self, seat: int) -> View:
         """Read a seat once per tick, including its current camera."""
         if seat not in self._players:
-            self._players[seat] = observe(self._engine, seat, self._kits)
+            self._players[seat] = observe(self._engine, seat, self._kits, self.terrain)
         return self._controls[seat].view(self._players[seat])
+
+    def scene(self, seat: int) -> tuple[View, list[bool]]:
+        """Detach a seat snapshot and its fog samples before advancing simulation."""
+        from .landscape import fog_points
+
+        view = self.view(seat)
+        return view, self._engine.sight(seat, fog_points(view.camera))
 
     def pixels(self, seat: int) -> bytes:
         """Render the current seat without advancing time or exposing the engine."""
-        from .landscape import fog_points
-        from .render import Renderer
+        return self.defer_pixels(seat)()
 
-        if self._renderer is None:
-            self._renderer = Renderer(
-                self.terrain, self.settings.display, self.settings.visual_seed
-            )
-        view = self.view(seat)
-        return self._renderer.draw(view, self._engine.sight(seat, fog_points(view.camera)))
+    def defer_pixels(self, seat: int) -> Callable[[], bytes]:
+        """Freeze only player data now and allow a drawing worker to finish later."""
+        view, fog = self.scene(seat)
+        renderers = self._renderers
+        terrain, settings = self.terrain, self.settings
+
+        def draw() -> bytes:
+            """Keep GPU contexts, fonts and other drawing resources on their owner thread."""
+            from .render import Renderer
+
+            if not hasattr(renderers, "renderer"):
+                renderers.renderer = Renderer(terrain, settings.display, settings.visual_seed)
+            rgb: bytes = renderers.renderer.draw(view, fog)
+            return rgb
+
+        return draw
 
     def step(self, inputs: Mapping[int, Inputs]) -> Step:
         """Collect every decision before applying any, then advance exactly once."""
@@ -150,7 +172,7 @@ class Match:
                 command = controls.apply(event, player, self.terrain)
                 if command:
                     reason = self._engine.issue(seat, command)
-                    controls.feedback = reason or ""
+                    controls.acknowledge(player, command, reason)
                     results.append(Result(seat, index, reason))
             if controls.held.intersection(("left", "right", "up", "down")):
                 controls.pan(player, self.terrain.size)

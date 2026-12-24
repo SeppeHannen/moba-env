@@ -17,6 +17,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seat", type=int, choices=range(10), default=2)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument(
+        "--lane",
+        action="store_true",
+        help="Practice against the matching opponent with other champions idle",
+    )
     parser.add_argument("--visual-seed", type=int, default=1)
     parser.add_argument("--width", type=int, default=960)
     parser.add_argument("--height", type=int, default=540)
@@ -30,7 +35,7 @@ def main() -> None:
     source.add_argument("--record", type=Path)
     source.add_argument("--replay", type=Path)
     args = parser.parse_args()
-    if args.replay and (args.watch or args.simulate):
+    if args.replay and (args.watch or args.simulate or args.lane):
         parser.error("Choose either a new bot match or playback")
 
     if args.replay:
@@ -53,9 +58,10 @@ def main() -> None:
         parser.error("--capture requires --replay")
     settings = Settings(args.seed, args.seconds, Display(args.width, args.height), args.visual_seed)
     all_bots = args.simulate or args.watch
-    match = Match(
-        settings, {seat: LaneBot() for seat in range(10) if all_bots or seat != args.seat}
+    seats = (
+        (args.seat, args.seat + 5 if args.seat < 5 else args.seat - 5) if args.lane else range(10)
     )
+    match = Match(settings, {seat: LaneBot() for seat in seats if all_bots or seat != args.seat})
     inputs: list[Input] = []
     if args.record:
         args.record.parent.mkdir(parents=True, exist_ok=True)

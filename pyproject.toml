@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-play = ["pygame-ce==2.5.9"]
+play = ["pygame-ce==2.5.9", "moderngl>=5.12,<6", "numpy>=2.2,<3"]
 
 [project.scripts]
 moba-env = "moba_env.__main__:main"

@@ -77,3 +77,28 @@ class Camera:
         fraction = ((cursor[0] - x) * dx + (cursor[1] - y) * dy) / max(1.0, dx * dx + dy * dy)
         fraction = max(0.0, min(1.0, fraction))
         return hypot(cursor[0] - x - dx * fraction, cursor[1] - y - dy * fraction)
+
+    def projection(self) -> tuple[float, ...]:
+        """Return a row-major clip matrix, positive screen Y down for RGB readback."""
+        x, y = self.center
+        focal = 2 * 1.38
+        horizontal = focal * self.display.height / self.display.width
+        depth = 3000 / self.zoom - 0.6 * y
+        return (
+            horizontal,
+            0.0,
+            0.0,
+            -x * horizontal,
+            0.0,
+            -0.8 * focal,
+            -0.6 * focal,
+            0.8 * focal * y,
+            0.0,
+            0.6,
+            -0.8,
+            depth - 1200,
+            0.0,
+            0.6,
+            -0.8,
+            depth,
+        )

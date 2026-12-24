@@ -1,0 +1,202 @@
+"""One offscreen depth buffer for window play, replay and training."""
+
+from math import cos, sin
+from pathlib import Path
+from struct import pack
+from threading import local
+from typing import cast
+
+import moderngl as gl
+import numpy as np
+import pygame
+
+from .animation import pose, remnants
+from .camera import Display
+from .landscape import Basin
+from .models import TEAMS
+from .view import Entity, Map, View
+
+ASSETS = Path(__file__).with_name("assets")
+
+_contexts = local()
+
+
+def context() -> gl.Context:
+    """Share one EGL context per drawing thread across matches."""
+    if not hasattr(_contexts, "device"):
+        _contexts.device = gl.create_standalone_context(backend="egl", require=330)  # type: ignore[arg-type]  # backend is a string in glcontext
+    return cast(gl.Context, _contexts.device)
+
+
+def program(device: gl.Context, name: str) -> gl.Program:
+    """Compile the two stages of one material."""
+    return device.program(
+        vertex_shader=(ASSETS / f"{name}.vert").read_text(),
+        fragment_shader=(ASSETS / f"{name}.frag").read_text(),
+    )
+
+
+def uniform(program: gl.Program, name: str) -> gl.Uniform:
+    """Require a shader parameter rather than a vertex attribute."""
+    parameter = program[name]
+    if not isinstance(parameter, gl.Uniform):
+        raise TypeError(f"Expected uniform {name}")
+    return parameter
+
+
+def placement(
+    x: float, y: float, z: float, scale: float, yaw: float, team: str | None
+) -> tuple[float, ...]:
+    """Pack a world transform and team tint into one GPU instance."""
+    r, g, b = TEAMS[team]
+    return (x, y, z, scale, yaw, r / 255, g / 255, b / 255)
+
+
+class World:
+    def __init__(self, terrain: Map, display: Display, seed: int) -> None:
+        """Load the compiled Blender assets once for this player's render target."""
+        self.device = context()
+        self.fraction = 0.0
+        self.target = self.device.simple_framebuffer(display.size, components=4)
+        self.ground = program(self.device, "ground")
+        self.figure = program(self.device, "world")
+        uniform(self.ground, "extent").value = terrain.size
+        uniform(self.ground, "atlas").value = 0
+        uniform(self.ground, "textureDetail").value = 2
+        uniform(self.ground, "light").value = 1.0 + 0.065 * sin(seed)
+        uniform(self.figure, "sun").value = (-0.55 + 0.24 * cos(seed), 0.33, 0.79)
+        for stage in (self.ground, self.figure):
+            uniform(stage, "size").value = display.size
+            uniform(stage, "sight").value = 1
+        self.quad = self.device.vertex_array(self.ground, [])
+        basin = Basin(terrain, seed)
+        self.props = basin.props
+        self.atlas = self.device.texture(
+            basin.surface.get_size(), 3, pygame.image.tobytes(basin.surface, "RGB")
+        )
+        self.atlas.repeat_x = self.atlas.repeat_y = False
+        self.atlas.build_mipmaps()
+        self.fog = self.device.texture((48, 27), 1)
+        self.fog.repeat_x = self.fog.repeat_y = False
+        noise = np.random.default_rng(seed).integers(0, 256, (512, 512, 2), dtype=np.uint8)
+        self.grain = self.device.texture((512, 512), 2, noise.tobytes())
+        self.grain.build_mipmaps()
+        self.instances = self.device.buffer(reserve=32 * max(1, len(self.props)), dynamic=True)
+        self.geometry: dict[str, gl.VertexArray] = {}
+        with np.load(ASSETS / "figures.npz") as meshes:
+            for name in meshes.files:
+                mesh = meshes[name]
+                if mesh.shape[1:] != (10,) or len(mesh) % 3 or not np.isfinite(mesh).all():
+                    raise ValueError(f"Invalid triangle data for {name}")
+                self.geometry[name] = self.device.vertex_array(
+                    self.figure,
+                    [
+                        (
+                            self.device.buffer(mesh),
+                            "3f 3f 3f 1f",
+                            "vertex",
+                            "normal",
+                            "pigment",
+                            "joint",
+                        ),
+                        (self.instances, "4f 4f /i", "placement", "appearance"),
+                    ],
+                )
+        with np.load(ASSETS / "motion.npz") as archive:
+            self.clips = {k: archive[k].transpose(0, 1, 3, 2).copy() for k in archive.files}
+        self.rest = np.tile(np.eye(4, dtype="f4"), (7, 1, 1))
+
+    def background(self, view: View, visibility: list[bool]) -> None:
+        """Draw the atlas and instanced public foliage with team fog."""
+        self.target.use()
+        self.target.clear(0.039, 0.086, 0.129, 1.0)
+        self.device.enable_only(gl.DEPTH_TEST | gl.BLEND)
+        self.device.blend_func = gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA
+        projection = np.array(view.camera.projection(), dtype="f4").reshape(4, 4).T.tobytes()
+        for stage in (self.ground, self.figure):
+            uniform(stage, "projection").write(projection)
+        self.atlas.use(0)
+        self.fog.write(bytes(255 if v else 0 for v in visibility))
+        self.fog.use(1)
+        self.grain.use(2)
+        uniform(self.ground, "time").value = (view.player.tick + self.fraction) / 20
+        self.quad.render(mode=gl.TRIANGLE_STRIP, vertices=4)
+        uniform(self.figure, "bones").write(self.rest)
+        uniform(self.figure, "scenery").value = True
+        uniform(self.figure, "outline").value = 0.0
+        batches: dict[str, list[tuple[float, ...]]] = {}
+        width, height = view.camera.display.size
+        for prop in self.props:
+            u, v = view.camera.project(prop.position)
+            if -100 < u < width + 100 and -80 < v < height + 180:
+                batches.setdefault(prop.model, []).append(
+                    placement(*prop.position, 0, prop.scale, prop.yaw, prop.team)
+                )
+        for shadow in (True, False):
+            uniform(self.figure, "shadow").value = shadow
+            for name, batch in batches.items():
+                self.instances.write(np.array(batch, dtype="f4"))
+                self.geometry[name].render(instances=len(batch))
+
+    def draw(
+        self, view: View, visibility: list[bool], units: list[Entity], hover: Entity | None
+    ) -> pygame.Surface:
+        """Depth-test all visible bodies and read back a top-down RGB buffer."""
+        self.background(view, visibility)
+        bodies = [*units, *self.edge_structures(view), *remnants(view)]
+        uniform(self.figure, "scenery").value = False
+        for shadow in (True, False):
+            uniform(self.figure, "shadow").value = shadow
+            for unit in bodies:
+                self.unit(view, unit, hover == unit and not shadow)
+        data = self.target.read(components=3, alignment=1)
+        return pygame.image.frombytes(data, view.camera.display.size, "RGB")
+
+    def edge_structures(self, view: View) -> list[Entity]:
+        """Include tall public buildings whose feet are just beyond the viewport."""
+        edges = []
+        # A structure can still protrude into the frame when its anchor is below it.
+        width, height = view.camera.display.size
+        for unit in view.player.entities:
+            if unit.kind in ("tower", "core_tower", "core", "barracks"):
+                x, y = view.camera.project(unit.position)
+                margin = unit.size * view.camera.scale(unit.position[1]) * 2
+                if (
+                    -margin < x < width + margin
+                    and -margin < y < height + margin * 2
+                    and not view.camera.display.contains((x, y))
+                ):
+                    edges.append(unit)
+        return edges
+
+    def unit(self, view: View, unit: Entity, highlight: bool) -> None:
+        """Draw a mesh and a silhouette rim around a hovered target."""
+        action = pose(view, unit, self.fraction)
+        transform = placement(*unit.position, unit.lift, unit.size, action.yaw, unit.team)
+        self.instances.write(pack("8f", *transform))
+        mesh = self.geometry[unit.name]
+        matrix = self.rest
+        if action.clip != "rest":
+            name = (
+                f"{unit.name}_{action.clip}"
+                if unit.kind == "champion" and action.clip in ("walk", "attack", "cast")
+                else action.clip
+            )
+            clip = self.clips[name]
+            frame = min(1.0, action.phase) * (len(clip) - 1)
+            index = int(frame)
+            matrix = clip[index]
+            if frame > index:
+                matrix = matrix + (clip[index + 1] - matrix) * (frame - index)
+        uniform(self.figure, "bones").write(matrix)
+        if highlight:
+            uniform(self.figure, "edge").value = (
+                (0.32, 1.0, 0.91) if unit.team == view.player.team else (1.0, 0.49, 0.18)
+            )
+            uniform(self.figure, "outline").value = 0.13
+            self.device.enable(gl.CULL_FACE)
+            self.device.cull_face = "front"
+            mesh.render()
+            self.device.disable(gl.CULL_FACE)
+        uniform(self.figure, "outline").value = 0.0
+        mesh.render()

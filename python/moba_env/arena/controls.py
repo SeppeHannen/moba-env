@@ -6,7 +6,8 @@ from typing import Literal
 from msgspec import Struct
 
 from .camera import Camera, Display, Point
-from .view import Entity, Map, Player, View, Wire
+from .layout import Layout, contains
+from .view import Entity, Feedback, Map, Player, View, Wire
 
 KEYS = frozenset(
     [
@@ -31,6 +32,9 @@ KEYS = frozenset(
         "5",
         "6",
         "ctrl",
+        "shift",
+        "cancel",
+        "tab",
         "space",
         "up",
         "down",
@@ -84,6 +88,8 @@ def shop_slot(display: Display, index: int) -> tuple[int, int, int, int]:
 
 def pick(view: View, friendly: bool = False) -> Entity | None:
     """Resolve overlapping silhouettes by closest projected body and stable id."""
+    if not view.scene_pixel(view.cursor):
+        return None
     camera = view.camera
     hits = []
     for unit in view.player.entities:
@@ -93,6 +99,17 @@ def pick(view: View, friendly: bool = False) -> Entity | None:
         if distance <= max(4.0, unit.size * camera.scale(unit.position[1])):
             hits.append((distance, unit.identity, unit))
     return min(hits)[2] if hits else None
+
+
+def hover_target(view: View) -> Entity | None:
+    """Use the same side and body as the pending targeted cast or basic attack."""
+    if view.preview in ("q", "w", "e", "r"):
+        ability = next(a for a in view.player.abilities if a.slot.lower() == view.preview)
+        if "ally" in ability.targeting:
+            return pick(view, True)
+        if "enemy" in ability.targeting:
+            return pick(view)
+    return pick(view) or pick(view, True)
 
 
 def cast(view: View, key: str, ground: Point) -> Wire | None:
@@ -149,7 +166,19 @@ class Controls:
     zoom: float = 1.0
     held: set[str] = field(default_factory=set)
     shopping: bool = False
-    feedback: str = ""
+    last: Feedback | None = None
+    preview: str | None = None
+
+    def acknowledge(self, player: Player, command: Wire, reason: str | None) -> None:
+        """Keep the original click and result even if the pointer moves next tick."""
+        self.last = Feedback(
+            player.tick,
+            command["type"],
+            self.cursor,
+            command.get("point"),
+            command.get("target", command.get("unit")),
+            reason,
+        )
 
     def view(self, player: Player) -> View:
         """Freeze camera and input state together with this tick's observation."""
@@ -161,7 +190,11 @@ class Controls:
             self.shopping,
             self.center is None,
             frozenset(self.held),
-            self.feedback,
+            self.last.rejection
+            if self.last and self.last.rejection and player.tick - self.last.tick < 20
+            else "",
+            self.last,
+            self.preview,
         )
 
     def pan(self, player: Player, size: float) -> None:
@@ -180,16 +213,34 @@ class Controls:
         key = event.key
         if event.event == "up":
             self.held.discard(key)
+            if self.preview == key:
+                self.preview = None
+                return self.pointer(key, player, terrain)
+            return None
+        if key == "cancel":
+            self.held.clear()
+            self.preview = None
             return None
         if key in self.held:
             return None
         self.held.add(key)
-        self.feedback = ""
+        if (
+            key in ("q", "w", "e", "r")
+            and "shift" in self.held
+            and "ctrl" not in self.held
+            and not self.shopping
+        ):
+            self.preview = key
+            return None
+        if key == "mouse3" and self.preview:
+            self.preview = None
+            return None
         if key == "space":
             self.center = None
         elif key in ("zoomin", "zoomout"):
             self.zoom = min(1.65, max(0.7, self.zoom * (1.12 if key == "zoomin" else 1 / 1.12)))
         elif key == "p":
+            self.preview = None
             self.shopping = not self.shopping
         elif self.shopping:
             return self.shop(key, player, terrain)
@@ -212,6 +263,35 @@ class Controls:
                 return {"type": "sell", "item": identifier}
         return None
 
+    def interface(self, player: Player) -> Wire | None:
+        """Use the same commands for clickable rank, skill and inventory controls."""
+        layout = Layout(self.display)
+        if contains(layout.shop, self.cursor):
+            self.shopping = True
+        for index, key in enumerate(("q", "w", "e", "r", "d", "f")):
+            if index < 4 and contains(layout.upgrade(index), self.cursor) and player.skill_points:
+                return {"type": "level_up", "ability": key.upper()}
+            if contains(layout.skill(index), self.cursor):
+                if (index < 4 and player.abilities[index].targeting == "self_cast") or (
+                    index == 5 and player.spell == "heal"
+                ):
+                    return ground_command(self.view(player), key, player.champion.position)
+                self.preview = key
+        for index, item in enumerate(player.items):
+            if contains(layout.item(index), self.cursor):
+                if item == "health_potion":
+                    return {"type": "use_potion"}
+                if item == "sentry_ward":
+                    self.preview = "y"
+        for index, ally in enumerate(
+            u
+            for u in player.entities
+            if u.kind == "champion" and u.team == player.team and u.seat != player.seat
+        ):
+            if contains(layout.ally(index), self.cursor):
+                self.center = ally.position
+        return None
+
     def pointer(self, key: str, player: Player, terrain: Map) -> Wire | None:
         """Give the minimap priority over scene picking."""
         view = self.view(player)
@@ -221,8 +301,16 @@ class Controls:
                 self.center = destination
             if key == "mouse3":
                 return {"type": "move_to", "point": destination}
+        if key == "mouse1" and not view.scene_pixel(self.cursor):
+            return self.interface(player)
+        if key == "mouse1" and self.preview:
+            key = self.preview
+            self.preview = None
         if key in ("mouse3", "a") and not destination and not view.scene_pixel(self.cursor):
             return None
         point = destination or view.camera.ground(self.cursor)
         ground = (min(terrain.size, max(0.0, point[0])), min(terrain.size, max(0.0, point[1])))
-        return ground_command(view, key, ground)
+        command = ground_command(view, key, ground)
+        if command is None and key in ("q", "w", "e", "r", "f"):
+            self.acknowledge(player, {"type": "cast"}, "invalid_target")
+        return command

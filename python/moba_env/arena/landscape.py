@@ -1,175 +1,26 @@
-"""Static map geometry, independent cosmetic variation and team fog."""
+"""Paint the public map once and plant scenery inside its collision and brush outlines."""
 
-import itertools
-from math import dist, sin
+from dataclasses import dataclass
+from itertools import pairwise
+from math import cos, dist, sin, tau
 from random import Random
 
-from pygame import Surface, draw, transform
+import pygame
 
 from .camera import Camera, Point
-from .models import TEAMS, Color, Mesh, ring, shade
+from .models import TEAMS, Color, shade
 from .view import Map
 
-
-def path(
-    image: Surface,
-    camera: Camera,
-    line: tuple[Point, ...],
-    radius: float,
-    color: tuple[int, int, int],
-) -> None:
-    """Project a ground ribbon with a constant world width."""
-    for start, end in itertools.pairwise(line):
-        factor = radius / dist(start, end)
-        dx, dy = (end[1] - start[1]) * factor, (start[0] - end[0]) * factor
-        a, b = start
-        c, d = end
-        vertices = [(a + dx, b + dy), (a - dx, b - dy), (c - dx, d - dy), (c + dx, d + dy)]
-        # Clip before projection so long paths crossing the near plane stay straight.
-        near = camera.ground((0.0, camera.display.height + 1.0))[1]
-        clipped = []
-        for index, (x, y) in enumerate(vertices):
-            px, py = vertices[index - 1]
-            if (py < near) != (y < near):
-                clipped.append((px + (x - px) * (near - py) / (y - py), near))
-            if y >= near:
-                clipped.append((x, y))
-        if len(clipped) >= 3:
-            draw.polygon(image, color, [camera.project(p) for p in clipped])
-    for p in line:
-        draw.polygon(image, color, [camera.project(q) for q in ring(p, radius, 12)])
+SIDE = 2048
 
 
-def paving(line: tuple[Point, ...], random: Random) -> list[tuple[Point, list[Point], Color]]:
-    """Construct small bevelled lane stones in a local tangent frame."""
-    stones = []
-    for start, end in itertools.pairwise(line):
-        length = dist(start, end)
-        dx, dy = (end[0] - start[0]) / length, (end[1] - start[1]) / length
-        for row in range(-2, 3):
-            for step in range(68 + 65 * (row % 2), int(length), 134):
-                x = start[0] + step * dx - row * 94 * dy
-                y = start[1] + step * dy + row * 94 * dx
-                outline = [
-                    (x + u * dx - v * dy, y + u * dy + v * dx)
-                    for u, v in ((-63, -43), (50, -43), (63, -31), (63, 43), (-52, 43), (-63, 32))
-                ]
-                stones.append(((x, y), outline, shade((177, 169, 143), random.uniform(0.93, 1.08))))
-    return stones
-
-
-class Landscape:
-    def __init__(self, terrain: Map, seed: int) -> None:
-        """Generate material tints and fixed decorative geometry once."""
-        self.terrain = terrain
-        random = Random(seed)
-        self.light = random.uniform(0.91, 1.1)
-        self.grass = (random.randrange(53, 76), random.randrange(112, 132), 95)
-        self.trees = [(point, random.uniform(64, 115)) for wall in terrain.walls for point in wall]
-        self.details = [
-            (
-                (random.uniform(0, terrain.size), random.uniform(0, terrain.size)),
-                random.randrange(9, 43),
-            )
-            for _ in range(4800)
-        ]
-
-        self.paving = [tile for line in terrain.lanes.values() for tile in paving(line, random)]
-        self.ripples = [
-            (x, terrain.size - x + random.uniform(-285, 285), random.uniform(22, 120))
-            for x in range(840, 11200, 16)
-        ]
-
-    def ground(self, image: Surface, camera: Camera, time: float) -> None:
-        """Compose the navigable surface and raised terrain."""
-        self.grassland(image, camera)
-        self.roads(image, camera)
-        self.water(image, camera, time)
-        self.fortresses(image, camera)
-        self.forest(image, camera)
-
-    def grassland(self, image: Surface, camera: Camera) -> None:
-        """Cover the playable square with mottled grass."""
-        size = self.terrain.size
-        image.fill((20, 44, 55))
-        draw.polygon(
-            image,
-            self.grass,
-            [camera.project(p) for p in ((0, 0), (size, 0), (size, size), (0, size))],
-        )
-        for point, length in self.details:
-            if abs(point[0] - camera.center[0]) < 4000 and abs(point[1] - camera.center[1]) < 2700:
-                x, y = point
-                draw.line(
-                    image,
-                    shade(self.grass, 1.18),
-                    camera.project(point),
-                    camera.project((x + length, y + length * 0.4)),
-                    2,
-                )
-
-    def roads(self, image: Surface, camera: Camera) -> None:
-        """Lay staggered flagstones along the lane centerlines."""
-        for line in self.terrain.lanes.values():
-            path(image, camera, line, 361, (92, 126, 91))
-            path(image, camera, line, 280, (163, 156, 120))
-            path(image, camera, line, 240, (146, 143, 119))
-        for center, vertices, color in self.paving:
-            if (
-                abs(center[0] - camera.center[0]) < 4300
-                and abs(center[1] - camera.center[1]) < 2700
-            ):
-                draw.polygon(image, color, [camera.project(p) for p in vertices])
-
-    def water(self, image: Surface, camera: Camera, time: float) -> None:
-        """Animate highlights along the shallow river."""
-        size = self.terrain.size
-        river = ((700.0, size - 700), (size - 700, 700.0))
-        for width, color in ((350, (98, 161, 142)), (298, (67, 148, 151)), (234, (48, 130, 148))):
-            path(image, camera, river, width, color)
-        for x, y, length in self.ripples:
-            if camera.display.contains(camera.project((x, y))):
-                offset = 18 * sin(time * 1.6 + x)
-                draw.line(
-                    image,
-                    (86, 164, 169),
-                    camera.project((x + offset, y)),
-                    camera.project((x + offset + length, y + 7)),
-                    1,
-                )
-
-    def fortresses(self, image: Surface, camera: Camera) -> None:
-        """Mark both fountains and their stone courtyards."""
-        for team, center in self.terrain.fountains.items():
-            for radius, color in (
-                (1960, (73, 105, 107)),
-                (1910, (106, 130, 125)),
-                (1480, (130, 149, 140)),
-                (590, TEAMS[team]),
-                (550, (72, 105, 124)),
-                (300, (109, 146, 153)),
-            ):
-                draw.polygon(image, color, [camera.project(p) for p in ring(center, radius, 16)])
-            for vertex in ring(center, 1900, 16):
-                draw.line(image, (82, 112, 113), camera.project(center), camera.project(vertex), 2)
-
-    def forest(self, image: Surface, camera: Camera) -> None:
-        """Raise the wall silhouettes and distinguish brush from solid terrain."""
-        for wall in self.terrain.walls:
-            for z, color in ((0, (39, 63, 69)), (65, (64, 94, 93)), (100, (61, 106, 82))):
-                draw.polygon(image, color, [camera.project(p, z) for p in wall])
-        for point, scale in self.trees:
-            if camera.display.contains(camera.project(point)):
-                tree = Mesh(image, camera, point, scale, 50, self.light)
-                tree.segment(0, 1.6, 1.0, 0.17, (32, 84, 71))
-                tree.segment(0.76, 2.19, 0.76, 0, (48, 115, 81))
-        for bush in self.terrain.bushes:
-            draw.polygon(image, (53, 96, 59), [camera.project(p) for p in bush])
-            for point in bush:
-                if camera.display.contains(camera.project(point)):
-                    Mesh(image, camera, point, 50.0, 0.0, self.light).segment(
-                        0, 2, 1.2, 0, (139, 172, 73)
-                    )
+@dataclass(frozen=True)
+class Prop:
+    model: str
+    position: Point
+    scale: float
+    yaw: float
+    team: str | None = None
 
 
 def fog_points(camera: Camera) -> list[Point]:
@@ -182,12 +33,221 @@ def fog_points(camera: Camera) -> list[Point]:
     ]
 
 
-def fog(image: Surface, visible: list[bool]) -> None:
-    """Soften only the terrain mask. Entities are culled by the engine."""
-    from pygame import SRCALPHA
+def inside(p: Point, outline: tuple[Point, ...]) -> bool:
+    """Use crossing parity so concave jungle walls keep their entrances."""
+    x, y = p
+    return (
+        sum(
+            (a[1] > y) != (b[1] > y) and x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]
+            for a, b in pairwise((*outline, outline[0]))
+        )
+        % 2
+        == 1
+    )
 
-    overlay = Surface((48, 27), SRCALPHA)
-    for index, seen in enumerate(visible):
-        if not seen:
-            overlay.set_at((index % 48, index // 48), (8, 18, 42, 156))
-    image.blit(transform.smoothscale(overlay, image.get_size()), (0, 0))
+
+class Basin:
+    """Bake world-space color, contact shadows and static placements from the map."""
+
+    def __init__(self, terrain: Map, seed: int) -> None:
+        """Generate a stable atlas without reading any match state."""
+        self.terrain = terrain
+        self.factor = SIDE / terrain.size
+        self.surface = pygame.Surface((SIDE, SIDE))
+        self.random = Random(seed)
+        self.props: list[Prop] = []
+        self.meadows()
+        self.river()
+        for lane in terrain.lanes.values():
+            self.lane(lane)
+        self.courts()
+        for wall in terrain.walls:
+            self.grove(wall, False)
+        for bush in terrain.bushes:
+            self.grove(bush, True)
+
+        self.coast()
+
+    def coast(self) -> None:
+        """Scatter offshore rocks beyond the boundary without closing any routes."""
+        random = self.random
+        size = round(self.terrain.size)
+        for along in range(-400, size + 400, 190):
+            for shore in (0, size):
+                edge = shore + (1 if shore else -1) * random.uniform(240, 560)
+                for point in ((edge, along), (along, edge)):
+                    self.props.append(
+                        Prop("rock", point, random.uniform(93, 220), random.random() * tau)
+                    )
+
+    def xy(self, p: Point) -> tuple[int, int]:
+        """Map world coordinates to the texture, with north at high V."""
+        return round(p[0] * self.factor), round(p[1] * self.factor)
+
+    def meadows(self) -> None:
+        """Layer grassy clearings, moss and flecks of flowers."""
+        r = self.random
+        self.surface.fill((59, 110, 73))
+        for radius, count in ((64, 2700), (18, 10000), (4, 42000)):
+            for _ in range(count):
+                color = shade(
+                    r.choice(((65, 121, 73), (53, 111, 82), (86, 130, 68))), r.uniform(0.89, 1.08)
+                )
+                pygame.draw.circle(
+                    self.surface,
+                    color,
+                    (r.randrange(SIDE), r.randrange(SIDE)),
+                    r.randint(radius // 2, radius),
+                )
+        for _ in range(9500):
+            x, y = r.randrange(SIDE), r.randrange(SIDE)
+            color = r.choice(((133, 161, 75), (46, 88, 56), (157, 178, 94), (233, 189, 121)))
+            for i in range(3):
+                pygame.draw.line(
+                    self.surface, color, (x + i * 2, y), (x + i * 2 + 2, y + r.randint(1, 4))
+                )
+
+    def river(self) -> None:
+        """Draw layered banks and shoals through the objective basins."""
+        r = self.random
+        for width, color in (
+            (440, (50, 89, 79)),
+            (385, (82, 141, 120)),
+            (336, (78, 172, 159)),
+            (284, (40, 133, 145)),
+            (220, (36, 112, 137)),
+        ):
+            pygame.draw.line(
+                self.surface,
+                color,
+                (88, SIDE - 88),
+                (SIDE - 88, 88),
+                round(width * self.factor * 2.83),
+            )
+        for _ in range(1250):
+            x = r.randrange(110, SIDE - 110)
+            y = SIDE - x + r.randrange(-62, 62)
+            pygame.draw.line(
+                self.surface,
+                r.choice(((88, 166, 163), (54, 136, 155), (33, 105, 126))),
+                (x, y),
+                (x + r.randrange(2, 17), y + 1),
+            )
+
+    def lane(self, line: tuple[Point, ...]) -> None:
+        """Blend the verge into a cobbled road with chipped edges."""
+        for a, b in pairwise(line):
+            self.road_segment(a, b)
+
+    def road_segment(self, a: Point, b: Point) -> None:
+        """Pave the strip between adjacent path nodes."""
+        r = self.random
+        length = dist(a, b)
+        dx, dy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+
+        def tile(t: float, d: float) -> tuple[int, int]:
+            """Place a point on the lane tangent and normal."""
+            return self.xy((a[0] + t * dx - d * dy, a[1] + t * dy + d * dx))
+
+        for w, c in (
+            (350, (98, 136, 70)),
+            (304, (132, 143, 80)),
+            (260, (154, 142, 95)),
+            (219, (131, 122, 91)),
+        ):
+            pygame.draw.polygon(
+                self.surface, c, [tile(0, -w), tile(length, -w), tile(length, w), tile(0, w)]
+            )
+            for p in (a, b):
+                pygame.draw.circle(self.surface, c, self.xy(p), int(w * self.factor))
+        for row in range(-3, 4):
+            t = float(r.randint(0, 65))
+            while t < length:
+                size = r.randint(76, 153)
+                width = r.randint(26, 35)
+                d = 67 * row + r.randint(-4, 4)
+                shape = [
+                    tile(t + x, d + y)
+                    for x, y in (
+                        (1, -width + 6),
+                        (11, -width),
+                        (size - 11, -width + 2),
+                        (size - 2, -width + 13),
+                        (size - 3, width - 6),
+                        (size - 13, width),
+                        (4, width - 3),
+                    )
+                ]
+                stone = shade(
+                    (184, 168, 122) if abs(row) < 3 else (159, 151, 98), r.uniform(0.89, 1.11)
+                )
+                pygame.draw.polygon(self.surface, stone, shape)
+                pygame.draw.lines(self.surface, shade(stone, 1.12), False, shape[-3:])
+                t += size
+        for _ in range(round(length / 6)):
+            offset = r.choice((-1, 1)) * r.uniform(217, 377)
+            pygame.draw.circle(
+                self.surface,
+                r.choice(((106, 132, 64), (153, 156, 85), (129, 135, 80))),
+                tile(r.uniform(0, length), offset),
+                r.randint(1, 5),
+            )
+
+    def courts(self) -> None:
+        """Place camp clearings, pit sigils and radial stone fountain floors."""
+        for camp in self.terrain.camps:
+            for radius, color in (
+                (415, (100, 123, 73)),
+                (346, (120, 121, 73)),
+                (303, (131, 116, 76)),
+            ):
+                pygame.draw.circle(self.surface, color, self.xy(camp), round(radius * self.factor))
+        for pit in self.terrain.pits:
+            self.dais(pit, 546, (222, 166, 87))
+        for team, center in self.terrain.fountains.items():
+            self.dais(center, 1910, TEAMS[team])
+            self.props.append(Prop("fountain", center, 110, 0, team))
+
+    def dais(self, center: Point, radius: int, color: Color) -> None:
+        """Inlay concentric stones with bronze borders."""
+        point = self.xy(center)
+        r = round(radius * self.factor)
+        pygame.draw.circle(self.surface, (64, 81, 91), point, r)
+        for i in range(10, 0, -1):
+            pygame.draw.circle(
+                self.surface,
+                shade((121, 138, 133), 0.8 + 0.16 * (i % 2)),
+                point,
+                int(r * i / 10) - 1,
+            )
+            for k in range(16):
+                a = tau * (k + 0.5 * (i % 2)) / 16
+                pygame.draw.line(
+                    self.surface,
+                    (78, 93, 95),
+                    [(point[0] + cos(a) * r * i / 10), (point[1] + sin(a) * r * i / 10)],
+                    (point[0] + cos(a) * r * (i - 1) / 10, point[1] + sin(a) * r * (i - 1) / 10),
+                )
+        for fraction in (0.29, 0.66, 0.97):
+            pygame.draw.circle(self.surface, color, point, round(r * fraction), 2)
+
+    def grove(self, outline: tuple[Point, ...], brush: bool) -> None:
+        """Fill only authored footprints, leaving passable gaps in the canopy."""
+        r = self.random
+        coords = [self.xy(p) for p in outline]
+        pygame.draw.polygon(self.surface, (53, 90, 42) if brush else (33, 63, 64), coords)
+        xs, ys = zip(*outline, strict=True)
+        step = 56 if brush else 116
+        for x in range(int(min(xs)), int(max(xs)), step):
+            for y in range(int(min(ys)), int(max(ys)), step):
+                point = (x + r.random() * step, y + r.random() * step)
+                if inside(point, outline):
+                    model = "reeds" if brush else r.choice(("rock", "rock", "pine"))
+                    scale = r.uniform(0.65, 1.2) * step
+                    self.props.append(Prop(model, point, scale, r.random() * tau))
+                    pygame.draw.circle(
+                        self.surface,
+                        (39, 69, 38) if brush else (22, 48, 54),
+                        self.xy(point),
+                        int(scale * self.factor),
+                    )

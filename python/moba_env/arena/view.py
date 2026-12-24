@@ -6,6 +6,7 @@ from typing import Any
 from moba_env._core import Engine
 
 from .camera import Camera, Point
+from .layout import Layout
 
 Wire = dict[str, Any]
 
@@ -19,6 +20,46 @@ class Ability:
     rank: int
     cooldown: float
     mana: float
+    description: str
+    duration: float
+    radius: float
+    width: float
+
+
+@dataclass(frozen=True)
+class Motion:
+    heading: Point
+    moving: bool
+    aim: Point | None
+    windup: float
+    shield: float
+    boosted: bool
+    resetting: bool
+    recalling: bool
+
+
+@dataclass(frozen=True)
+class Cue:
+    tick: int
+    actor: int
+    team: str | None
+    origin: Point
+    destination: Point | None
+    action: str
+    amount: float
+    body: str
+    kind: str
+    counterpart: int | None
+
+
+@dataclass(frozen=True)
+class Feedback:
+    tick: int
+    action: str
+    pixel: Point
+    destination: Point | None
+    target: int | None
+    rejection: str | None
 
 
 @dataclass(frozen=True)
@@ -36,6 +77,8 @@ class Entity:
     winding_up: bool = False
     dashing: bool = False
     seat: int | None = None
+    motion: Motion | None = None
+    level: int = 0
 
     @property
     def fraction(self) -> float:
@@ -50,9 +93,13 @@ class Entity:
     @property
     def size(self) -> float:
         """Return model and selection scale in ground units."""
-        return {"champion": 68.0, "minion": 36.0, "monster": 60.0, "ward": 25.0}.get(
-            self.kind, 93.0
-        )
+        return {
+            "champion": 78.0,
+            "minion": 43.0,
+            "monster": 113.0 if self.name in ("ember", "titan") else 62.0,
+            "ward": 32.0,
+            "core": 147.0,
+        }.get(self.kind, 93.0)
 
 
 @dataclass(frozen=True)
@@ -62,6 +109,11 @@ class Effect:
     position: Point
     radius: float
     outline: tuple[Point, ...]
+    direction: Point = (0.0, 0.0)
+    owner: int | None = None
+    target: int | None = None
+    starts: int = 0
+    ends: int = 0
 
 
 @dataclass(frozen=True)
@@ -69,11 +121,22 @@ class Item:
     identifier: str
     name: str
     cost: float
+    description: str
+
+
+@dataclass(frozen=True)
+class Footprint:
+    reach: float
+    radius: float
+    width: float
 
 
 @dataclass(frozen=True)
 class Map:
     size: float
+    seats: dict[str, tuple[int, ...]]
+    recall_seconds: float
+    shapes: dict[str, Footprint]
     lanes: dict[str, tuple[Point, ...]]
     walls: tuple[tuple[Point, ...], ...]
     bushes: tuple[tuple[Point, ...], ...]
@@ -81,6 +144,9 @@ class Map:
     items: tuple[Item, ...]
     tower_range: float
     level_orders: dict[str, tuple[str, ...]]
+    camps: tuple[Point, ...]
+    pits: tuple[Point, ...]
+    summoners: dict[str, tuple[str, float]]
 
 
 @dataclass(frozen=True)
@@ -108,6 +174,11 @@ class Player:
     recall: float | None
     respawn: float | None
     kills: tuple[int, int]
+    recent: tuple[Cue, ...]
+    embers: tuple[int, int]
+    titan: float | None
+    ruins: tuple[Entity, ...]
+    outcome: str | None
 
 
 @dataclass(frozen=True)
@@ -119,6 +190,8 @@ class View:
     following: bool
     held: frozenset[str]
     feedback: str
+    last: Feedback | None = None
+    preview: str | None = None
 
     def bar_positions(self) -> dict[int, Point]:
         """Stack crowded health bars once using the same layout for labels and pixels."""
@@ -150,16 +223,11 @@ class View:
     def scene_pixel(self, point: Point) -> bool:
         """Exclude opaque interface panels when picking or labeling scene anchors."""
         display = self.camera.display
-        x, y = point
-        scale = display.height / 540
-        offset = abs(x - display.width / 2)
         return (
             display.contains(point)
-            and display.map_click(point, 1.0) is None
             and not self.shopping
-            and not (offset < 108 * scale and y < 31 * scale)
-            and not (offset < 194 * scale and y > display.height - 87 * scale)
-            and not (x < 180 * scale and y > display.height - 80 * scale)
+            and "tab" not in self.held
+            and not Layout(display).blocked(point)
         )
 
     def on_screen(self, unit: Entity) -> bool:
@@ -167,22 +235,71 @@ class View:
         return unit.health > 0 and self.scene_pixel(self.camera.project(unit.position))
 
 
-def read_map(engine: Engine, catalog: Wire) -> Map:
+def item_description(item: Wire) -> str:
+    """Describe the actual stat changes, or the control for a consumable."""
+    if item["id"] == "health_potion":
+        return "H   Restore health over time"
+    if item["id"] == "sentry_ward":
+        return "Y   Place a sentry to reveal hidden wards"
+    mods = item["mods"]
+    values = [
+        f"{amount:+g} {key.replace('_', ' ')}" for key, amount in mods["flat"].items() if amount
+    ]
+    values.extend(
+        f"{value:+.0%} {key.removesuffix('_pct').replace('_', ' ')}"
+        for key, value in mods.items()
+        if key != "flat" and value
+    )
+    return "  ·  ".join(values)
+
+
+def read_map(terrain: Wire, catalog: Wire) -> Map:
     """Load constant game data once per match."""
-    terrain = engine.terrain()
+    shapes = {s["name"]: s for s in terrain["shapes"]}
     return Map(
         catalog["map_size"],
+        {
+            team: tuple(s["seat"] for s in catalog["seats"] if s["team"] == team)
+            for team in ("blue", "red")
+        },
+        catalog["rules"]["controller"]["recall_secs"],
+        {
+            a["name"]: Footprint(
+                a["range"], shapes[a["name"]]["radius"], shapes[a["name"]]["width"]
+            )
+            for kit in catalog["champions"]
+            for a in kit["abilities"]
+        },
         {name: tuple(line) for name, line in terrain["lanes"]},
         tuple(map(tuple, terrain["walls"])),
         tuple(map(tuple, terrain["bushes"])),
         {f["team"]: tuple(f["pos"]) for f in catalog["fountains"]},
-        tuple(Item(i["id"], i["name"], i["cost"]) for i in catalog["items"]),
+        tuple(Item(i["id"], i["name"], i["cost"], item_description(i)) for i in catalog["items"]),
         catalog["rules"]["structures"]["tower_range"],
         {c["name"]: tuple(c["level_order"]) for c in catalog["champions"]},
+        tuple(tuple(c["pos"]) for c in catalog["camps"]),
+        tuple(tuple(c["pos"]) for c in catalog["objectives"]),
+        {s["name"]: (s["text"], s["cooldown"]) for s in catalog["summoners"]},
     )
 
 
-def champion(row: Wire, seat: int, team: str, cues: Wire) -> Entity:
+def movement(row: Wire | None) -> Motion | None:
+    """Translate a visible unit's movement and wind-up at this boundary."""
+    if row is None:
+        return None
+    return Motion(
+        tuple(row["heading"]),
+        row["moving"],
+        tuple(row["aim"]) if row["aim"] is not None else None,
+        row["windup"],
+        row["shield"],
+        row["boosted"],
+        row["resetting"],
+        row["recalling"],
+    )
+
+
+def champion(row: Wire, seat: int, team: str, cues: Wire, motion: Wire | None) -> Entity:
     """Keep the hitbox grounded while animating the body's parabolic rise."""
     progress = dict(cues["airborne"]).get(seat, 0.0)
     maximum = row["stats"]["max_hp"] if "stats" in row else row["max_hp"]
@@ -195,29 +312,36 @@ def champion(row: Wire, seat: int, team: str, cues: Wire) -> Entity:
         row["hp"],
         maximum,
         4 * 200 * progress * (1 - progress),
-        statuses=tuple(s["kind"]["type"] for s in row.get("statuses", ())),
+        statuses=tuple(s["type"] for s in motion["statuses"])
+        if motion
+        else tuple(s["kind"]["type"] for s in row.get("statuses", ())),
+        motion=movement(motion),
+        level=row["level"],
         winding_up=seat in cues["winding_up"],
         dashing=seat in cues["dashing"],
         seat=seat,
     )
 
 
-def unit(row: Wire) -> Entity:
+def unit(row: Wire, motion: Wire | None) -> Entity:
     """Preserve the engine's unit identity and type."""
     kind = row["kind"]["type"]
     return Entity(
         row["id"],
         kind,
-        row["kind"].get(kind, kind),
+        row["kind"].get("tier", row["kind"].get(kind, kind)),
         row["team"],
         tuple(row["pos"]),
         row["hp"],
         row["max_hp"],
         vulnerable=row.get("vulnerable", True),
+        motion=movement(motion),
+        winding_up=bool(motion and motion["windup"]),
+        statuses=tuple(s["type"] for s in motion["statuses"]) if motion else (),
     )
 
 
-def skills(me: Wire, kit: Wire) -> tuple[Ability, ...]:
+def skills(me: Wire, kit: Wire, shapes: dict[str, Footprint]) -> tuple[Ability, ...]:
     """Pair ranks and timers with the catalog's named slots."""
     return tuple(
         Ability(
@@ -228,6 +352,10 @@ def skills(me: Wire, kit: Wire) -> tuple[Ability, ...]:
             rank,
             cooldown,
             a["mana"][max(0, rank - 1)],
+            a["text"],
+            a["cooldown"][max(0, rank - 1)] * 100 / (100 + me["stats"]["ability_haste"]),
+            shapes[a["name"]].radius,
+            shapes[a["name"]].width,
         )
         for a, rank, cooldown in zip(
             kit["abilities"], me["ranks"], me["cooldowns_secs"], strict=True
@@ -235,7 +363,7 @@ def skills(me: Wire, kit: Wire) -> tuple[Ability, ...]:
     )
 
 
-def observe(engine: Engine, seat: int, kits: dict[str, Wire]) -> Player:
+def observe(engine: Engine, seat: int, kits: dict[str, Wire], terrain: Map) -> Player:
     """Read just one seat and its visibility-filtered transient cues."""
     data = engine.observe(seat, since=max(0, engine.tick - 40))
     cues = engine.cues(seat)
@@ -243,13 +371,31 @@ def observe(engine: Engine, seat: int, kits: dict[str, Wire]) -> Player:
     kit = kits[me["champion"]]
     team = data["team"]
     enemy = "red" if team == "blue" else "blue"
-    hero = champion(me, seat, team, cues)
+    motions = {m["actor"]: m for m in cues["motion"]}
+    hero = champion(me, seat, team, cues, motions.get(me["id"]))
     entities = [hero]
     for group, side in (("allies", team), ("enemies", enemy)):
-        entities.extend(champion(row, row["seat"], side, cues) for row in data[group])
-    entities.extend(unit(row) for row in data["units"] + data["structures"] if row["hp"] > 0)
+        entities.extend(
+            champion(row, row["seat"], side, cues, motions.get(row["id"])) for row in data[group]
+        )
+    entities.extend(
+        unit(row, motions.get(row["id"]))
+        for row in data["units"] + data["structures"]
+        if row["hp"] > 0
+    )
     effects = [
-        Effect(e["kind"], e["team"], e["pos"], e["radius"], tuple(e["outline"]))
+        Effect(
+            e["kind"],
+            e["team"],
+            tuple(e["pos"]),
+            e["radius"],
+            tuple(tuple(p) for p in e["outline"]),
+            tuple(e["direction"]),
+            e["owner"],
+            e["target"],
+            e["starts"],
+            e["ends"],
+        )
         for e in cues["effects"]
     ]
     effects.extend(Effect("ping", team, tuple(p["pos"]), 95.0, ()) for p in data["pings"])
@@ -263,7 +409,7 @@ def observe(engine: Engine, seat: int, kits: dict[str, Wire]) -> Player:
         hero,
         tuple(entities),
         tuple(effects),
-        skills(me, kit),
+        skills(me, kit, terrain.shapes),
         me["mana"],
         stats["max_mana"],
         stats["attack_range"],
@@ -279,4 +425,23 @@ def observe(engine: Engine, seat: int, kits: dict[str, Wire]) -> Player:
         me["recall_secs_left"],
         me["respawn_secs"],
         (score[0]["kills"], score[1]["kills"]),
+        tuple(
+            Cue(
+                c["tick"],
+                c["actor"],
+                c["team"],
+                tuple(c["from"]),
+                tuple(c["to"]) if c["to"] is not None else None,
+                c["action"],
+                c["amount"],
+                c["body"],
+                c["kind"],
+                c["counterpart"],
+            )
+            for c in cues["recent"]
+        ),
+        (score[0]["ember_stacks"], score[1]["ember_stacks"]),
+        data["score"]["titan_blessing_secs"],
+        tuple(unit(row, None) for row in data["structures"] if row["hp"] <= 0),
+        (engine.outcome["winner"] or "draw") if engine.outcome else None,
     )

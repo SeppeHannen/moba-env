@@ -1,0 +1,182 @@
+{
+  "Shatter Strike": [
+    0,
+    0
+  ],
+  "Stone Skin": [
+    96,
+    0
+  ],
+  "Charge": [
+    192,
+    0
+  ],
+  "Landslide": [
+    288,
+    0
+  ],
+  "Lunge": [
+    384,
+    0
+  ],
+  "Bramble": [
+    480,
+    0
+  ],
+  "Hamstring": [
+    576,
+    0
+  ],
+  "Hunt": [
+    672,
+    0
+  ],
+  "Arc Bolt": [
+    768,
+    0
+  ],
+  "Gravity Well": [
+    0,
+    96
+  ],
+  "Blink": [
+    96,
+    96
+  ],
+  "Starfall": [
+    192,
+    96
+  ],
+  "Volley": [
+    288,
+    96
+  ],
+  "Focus": [
+    384,
+    96
+  ],
+  "Tumble": [
+    480,
+    96
+  ],
+  "Longshot": [
+    576,
+    96
+  ],
+  "Bind": [
+    672,
+    96
+  ],
+  "Mend": [
+    768,
+    96
+  ],
+  "Bulwark": [
+    0,
+    192
+  ],
+  "Sanctuary": [
+    96,
+    192
+  ],
+  "Heal": [
+    192,
+    192
+  ],
+  "Smite": [
+    288,
+    192
+  ],
+  "Flash": [
+    384,
+    192
+  ],
+  "iron_blade": [
+    480,
+    192
+  ],
+  "apprentice_tome": [
+    576,
+    192
+  ],
+  "quick_dagger": [
+    672,
+    192
+  ],
+  "padded_vest": [
+    768,
+    192
+  ],
+  "woven_cloak": [
+    0,
+    288
+  ],
+  "vitality_gem": [
+    96,
+    288
+  ],
+  "mana_crystal": [
+    192,
+    288
+  ],
+  "boots": [
+    288,
+    288
+  ],
+  "warcleaver": [
+    384,
+    288
+  ],
+  "stormbow": [
+    480,
+    288
+  ],
+  "archmage_staff": [
+    576,
+    288
+  ],
+  "focus_orb": [
+    672,
+    288
+  ],
+  "bastion_plate": [
+    768,
+    288
+  ],
+  "null_mantle": [
+    0,
+    384
+  ],
+  "spirit_charm": [
+    96,
+    384
+  ],
+  "health_potion": [
+    192,
+    384
+  ],
+  "sentry_ward": [
+    288,
+    384
+  ],
+  "gravel": [
+    384,
+    384
+  ],
+  "thorn": [
+    480,
+    384
+  ],
+  "vesper": [
+    576,
+    384
+  ],
+  "quill": [
+    672,
+    384
+  ],
+  "mender": [
+    768,
+    384
+  ]
+}

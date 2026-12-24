@@ -1,0 +1,32 @@
+#version 330
+uniform mat4 projection;
+uniform mat4 bones[7];
+uniform bool shadow;
+uniform float outline;
+in vec3 vertex;
+in vec3 normal;
+in vec3 pigment;
+in float joint;
+in vec4 placement;
+in vec4 appearance;
+out vec3 color;
+out vec3 direction;
+out float height;
+void main(){
+    mat4 bone=bones[int(joint)];
+    vec3 local=(bone*vec4(vertex,1.)).xyz;
+    vec3 n=mat3(bone)*normal;
+    float c=cos(appearance.x),s=sin(appearance.x);
+    mat2 yaw=mat2(c,s,-s,c);
+    local.xy=yaw*local.xy;
+    n.xy=yaw*n.xy;
+    vec3 p=placement.xyz+placement.w*(local+outline*n);
+    if(shadow){
+        p.xy+=vec2(.55,-.32)*p.z;
+        p.z=2.;
+    }
+    gl_Position=projection*vec4(p,1.);
+    direction=n;
+    color=pigment.r<0.?appearance.yzw:pigment;
+    height=local.z;
+}

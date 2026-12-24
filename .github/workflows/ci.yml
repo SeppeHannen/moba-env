@@ -32,6 +32,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           version: "0.13.13"
+      - run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1-mesa-dri libegl-dev libgl-dev libx11-dev
       - run: uv sync --locked --extra play
       - run: uv run --extra play ruff check python
       - run: uv run --extra play ruff format --check python

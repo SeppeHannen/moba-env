@@ -6,12 +6,13 @@ from typing import TextIO
 import msgspec
 
 from .controls import Input
-from .match import Match, Settings, Step
+from .match import PRESENTATION, Match, Settings, Step
 
 
 class Header(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     version: int
     settings: Settings
+    presentation: str | None = None
 
 
 class End(msgspec.Struct, frozen=True, forbid_unknown_fields=True, tag=True):
@@ -23,7 +24,7 @@ class Recorder:
     def __init__(self, stream: TextIO, settings: Settings) -> None:
         """Write the player rules version and camera settings."""
         self._stream = stream
-        self._write(Header(1, settings))
+        self._write(Header(1, settings, PRESENTATION))
 
     def _write(self, row: Header | Step | End) -> None:
         """Append one typed JSON record."""

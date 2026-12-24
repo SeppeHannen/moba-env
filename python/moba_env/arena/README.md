@@ -1,11 +1,20 @@
 # Player arena
 
-From the fork root, use the pinned Python and Rust toolchains and uv 0.13.13. The play extra adds pygame-ce. A software renderer draws actual perspective meshes into an RGB surface. The simulation and vector clients need no graphics package.
+From the fork root, use the pinned Python and Rust toolchains and uv 0.13.13. The play extra uses pygame-ce, NumPy and ModernGL with OpenGL 3.3 over EGL. Linux needs a working EGL driver. On Ubuntu a source build of glcontext needs a C++ compiler and the X11 and GL headers (`libx11-dev libegl-dev libgl-dev`). Mesa software rendering uses `libegl1 libgl1-mesa-dri`. The simulation and vector clients need no graphics package. See the [art guide](../../../art/README.md) to rebuild the packaged artwork.
 
 ```sh
 uv sync --locked --extra play
 .venv/bin/python -m moba_env.arena --seat 0 --record runs/human.jsonl
 .venv/bin/python -m moba_env.arena --replay runs/human.jsonl --seat 7
+```
+
+For mid-lane practice run `.venv/bin/python -m moba_env.arena --lane --seat 2`. This activates only the opposing bot in your role. Waves and structures still operate across the whole map. Omit `--lane` to play against the nine bots.
+
+Check the drawing device with `.venv/bin/python -c 'from moba_env.arena.world import context; print(context().info["GL_RENDERER"] )'`. On the tested NVIDIA WSL2 machine, default EGL selected llvmpipe. To select hardware there, set the following in the shell before starting Python.
+
+```sh
+export GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
+export LD_LIBRARY_PATH="/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 ```
 
 Record into a new file. Escape closes and seals a partial match. For a live spectator session use `--watch`. To produce and verify a full bot recording without opening a window, run the following.
@@ -27,6 +36,9 @@ Blue seats 0–4 are Gravel, Thorn, Vesper, Quill and Mender. Red seats 5–9 fo
 | Right-click an enemy | Chase and repeat basic attacks without automatic spells |
 | A / S | Attack-move at cursor / stop without acquiring a new target |
 | Q W E R / Ctrl + slot | Quick cast / spend a skill point. Hover the slot for targeting and mana |
+| Shift + ability / right-click | Hold the ability to preview, release to cast, right-click to cancel |
+| Tab / click allied portrait | Hold the visible scoreboard / move the camera to an ally |
+| Click a skill / + / gold / consumable | Aim with a left-click or cast on self / learn / open shop / use or aim |
 | D / F / B | Flash / Heal or Smite according to role / recall |
 | P, left-click a shop tile, 1–6 in shop | Toggle shop, buy, sell an inventory slot |
 | H / T / Y / G | Use potion / stealth ward / sentry ward / danger ping |
@@ -55,7 +67,7 @@ SDL events       LaneBot         external policy       recording
 
 Start in [match.py](match.py). It samples before issuing, applies simultaneous batches in seat order, and owns simulation advancement. The driver receives a frozen player view and public map. The original scripted match controller is excluded from player matches. Use [baseline.py](baseline.py) for tactics, [controls.py](controls.py) for input mappings, and [camera.py](camera.py) for projection. The lane heuristic makes one decision every eight ticks. It uses simple fixed item purchases and sends the jungle role to mid. Its strength and team balance are uncalibrated.
 
-For an ability, start with the champion in `crates/moba-core/src/champions/` and its values in `balance.rs`. Add reusable effect behavior in `effects.rs`. A new visible mechanic crosses the Rust binding through `wire/arena.rs` and the typed [view](view.py). No renderer code belongs in the simulation. The renderer projects shaded low-poly meshes and sorts them by depth. Extreme overlaps can produce visual occlusion artifacts. Fog is a smoothed 48 × 27 sample of engine sight. Unit visibility uses the exact engine rule before drawing.
+For an ability, start with the champion in `crates/moba-core/src/champions/` and its values in `balance.rs`. Add reusable effect behavior in `effects.rs`. A new visible mechanic crosses the Rust binding through `wire/arena.rs` and the typed [view](view.py). No renderer code belongs in the simulation. [spells.py](spells.py) owns spell styles and [effects.py](effects.py) draws their cues. [layout.py](layout.py) owns HUD hit rectangles shared by input and labels. [world.py](world.py) draws the depth-tested scene. [animation.py](animation.py) selects poses from the visible tick. Extreme overlaps can produce visual occlusion artifacts. Fog is a smoothed 48 × 27 sample of engine sight. Unit visibility uses the exact engine rule before drawing.
 
 ## Observations
 
@@ -65,12 +77,31 @@ The structured view includes self resources, team-visible units, public structur
 
 [observations.py](observations.py) keeps labels out of the actor input. Each target has an observed identity, ground anchor in pixels, health fraction in [0,1], optional bar center and masks. Masks describe projected anchor and HUD availability, not per-pixel segmentation. Cooldowns use seconds and named slots. Ignore unlearned or obscured slots. Preserve the match settings, seat and tick when storing samples. Playback yields the same mutable match at successive boundaries, so save the sample while iterating.
 
+The game publishes motion (heading, aim, normalized attack wind-up, shield HP and action flags), effects and one second of recent cues. Each cue names its observed actor, action and first visible boundary. Positions use ground coordinates. A counterpart or destination is absent when unavailable. The same team-filtered data drives effects and labels. A click marker acknowledges input, a cross and message indicate rejection, a wind-up line shows a threat, and release, contact and damage cues describe separate outcomes. Old control recordings without presentation metadata play with the installed artwork. Preserve the exact build and driver for pixel comparisons.
+
+`prepare(match, seat, mode)` freezes the tick before returning a callable. Invoke it on a persistent drawing thread to complete readback while the game advances. Window play offers three paint opportunities per tick with one frame in flight. It can drop a display frame. The clock never waits for GPU completion during play. Pose interpolation uses only the current action. Positions, hit tests and labels remain at the last simulation boundary. F2 saves the boundary view independently of fractional poses. Player samples always use boundary poses.
+
+## Visual evidence
+
+Run from the fork root with fresh output directories.
+
+```sh
+.venv/bin/python python/tools/gallery.py --record runs/evidence runs/showcase
+.venv/bin/python -m moba_env.arena --replay runs/evidence/duel.jsonl --seat 5 --capture 623 --output runs/duel
+.venv/bin/python -m moba_env.arena --replay runs/evidence/match.jsonl --seat 2
+.venv/bin/python python/tools/score_replay.py runs/evidence/match.jsonl
+```
+
+Open [the local gallery](../../../runs/showcase/index.html) and hover a clip to play at 20 Hz. Each caption gives the recording, seat and starting tick. The JSON report checks the engine inventory and detected player evidence. Only `match` is a complete five-a-side bot game. The other recordings stage specific encounters through normal inputs. The map tour visits the same landmarks from both teams at three zooms. Omit `--record` and choose a new output directory to reuse recordings. The full gallery needs about 750 MiB.
+
+The scoring check takes seat 2 at ticks 1300–1600 and carries previous labels forward as a deliberately simple prediction. It scores visible attack phases and casts, joins adjacent visible homing shots and impacts by observed source and victim, excludes ambiguous duplicates and measures health-fraction and cooldown errors with availability masks. These are alignment checks. The predictor uses previous labels, so its score says nothing about a vision model.
+
 ## Verify player behavior
 
 From the fork root, use the play environment above. Run these checks when changing input, visibility, observations, rendering or playback.
 
 ```sh
-.venv/bin/python -m pytest -q -rs python/tests/test_arena.py
+.venv/bin/python -m pytest -q -rs python/tests/test_arena.py python/tests/test_visuals.py
 .venv/bin/python python/tools/verify_arena.py
 ```
 
@@ -88,8 +119,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test --locked
 cargo test --locked --release --test full_game golden_full_match_hash -- --ignored
 cargo build --locked --release -p moba-cli
-.venv/bin/ruff check python
-.venv/bin/ruff format --check python
+.venv/bin/ruff check python art
+.venv/bin/ruff format --check python art
 .venv/bin/mypy
 .venv/bin/python -m pytest -q python/tests replay/tests
 ```

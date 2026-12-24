@@ -1,0 +1,324 @@
+"""Seat-visible anticipation, impact and interaction feedback in the RGB image."""
+
+from math import cos, dist, sin, tau
+
+import pygame
+
+from .camera import Camera, Point
+from .models import GOLD, IVORY, TEAMS, Color, ring, shade
+from .spells import SPELLS
+from .view import Cue, Entity, Footprint, Map, View
+
+MINT = (108, 255, 161)
+CORAL = (255, 104, 75)
+
+
+def arc_points(start: Point, end: Point, width: float) -> list[Point]:
+    """Bound a straight skill shot in world coordinates."""
+    scale = width * 0.5 / max(0.01, dist(start, end))
+    dx, dy = (end[1] - start[1]) * scale, (start[0] - end[0]) * scale
+    return [
+        (x + dx * k, y + dy * k) for (x, y), k in ((start, 1), (end, 1), (end, -1), (start, -1))
+    ]
+
+
+def preview_shape(shape: Footprint, start: Point, target: Point) -> list[Point]:
+    """Clamp the preview to the skill's declared extent."""
+    d = max(0.001, dist(start, target))
+    reach = shape.reach if shape.width else min(d, shape.reach)
+    end = (
+        start[0] + (target[0] - start[0]) * reach / d,
+        start[1] + (target[1] - start[1]) * reach / d,
+    )
+    if shape.width:
+        return arc_points(start, end, shape.width)
+    if shape.radius:
+        return ring(end, shape.radius, 40)
+    return [start, end]
+
+
+class Effects:
+    def __init__(self, image: pygame.Surface, terrain: Map, seed: int) -> None:
+        """Draw only from the public view supplied on each call."""
+        self.image = image
+        self.shapes = terrain.shapes
+        self.rotation = seed % 360 * tau / 360
+        self.scale = image.get_height() / 540
+        self.glow = pygame.Surface(image.get_size())
+
+    def draw(self, view: View, units: list[Entity]) -> None:
+        """Layer wind-ups, actual flying objects, impacts and personal commands."""
+        self.glow.fill("black")
+        for unit in units:
+            self.status(view, unit)
+        self.flights(view)
+        for event in view.player.recent:
+            age = view.player.tick - event.tick
+            if age < 15 and view.camera.display.contains(view.camera.project(event.origin)):
+                self.burst(view, event, age)
+        self.orders(view)
+        self.image.blit(self.glow, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+
+    def halo(self, p: Point, r: float, color: Color) -> None:
+        """Add a soft falloff confined to a visible source."""
+        for size, strength in ((2.0, 0.09), (1.4, 0.15), (0.9, 0.26), (0.5, 0.4)):
+            pygame.draw.circle(self.glow, shade(color, strength), p, max(1, r * size))
+
+    def outline(self, camera: Camera, points: list[Point], color: Color, width: int = 2) -> None:
+        """Project the actual ground footprint through the picking camera."""
+        pygame.draw.lines(
+            self.image,
+            color,
+            len(points) > 2,
+            [camera.project(p) for p in points],
+            max(1, round(width * self.scale)),
+        )
+
+    def status(self, view: View, u: Entity) -> None:
+        """Anchor ongoing states to the feet and lift only the affected body."""
+        c = view.camera
+        base = c.project(u.position)
+        center = c.project(u.position, u.lift + u.size * 1.25)
+        radius = max(4, u.size * c.scale(u.position[1]))
+        tick = view.player.tick
+        if u.identity == view.player.champion.identity:
+            self.outline(c, ring(u.position, u.size * 1.26, 32), MINT)
+        if u.motion and u.motion.aim:
+            to = c.project(u.motion.aim, 54)
+            if u.winding_up or u.kind in ("tower", "core_tower"):
+                # Give each threat a dark, readable edge over bright stone.
+                team = TEAMS[u.team]
+                pygame.draw.line(
+                    self.image, shade(team, 0.28), center, to, max(2, round(self.scale * 3))
+                )
+                pygame.draw.line(self.image, team, center, to, max(1, round(self.scale)))
+                pygame.draw.circle(
+                    self.image, shade(team, 0.26), to, max(5, round(8 * self.scale)), 2
+                )
+                pygame.draw.line(self.glow, (90, 34, 13), center, to, 2)
+                self.halo(center, 3 + 6 * u.motion.windup, TEAMS[u.team])
+                pygame.draw.circle(self.image, GOLD, to, 6, 1)
+        if u.motion:
+            if u.motion.boosted:
+                self.outline(c, ring(u.position, u.size * 1.35, 12), (209, 124, 255))
+            if u.motion.resetting:
+                self.outline(c, ring(u.position, u.size * 1.5, 6), IVORY)
+            if u.motion.recalling:
+                self.outline(
+                    c,
+                    ring(u.position, u.size * (1.55 + 0.18 * sin(tick * 0.32)), 32),
+                    (76, 227, 255),
+                )
+                pygame.draw.line(
+                    self.glow,
+                    (22, 57, 79),
+                    base,
+                    c.project(u.position, 470),
+                    max(2, round(radius * 0.8)),
+                )
+        if u.lift:
+            pygame.draw.line(self.glow, (88, 155, 202), base, center, 5)
+            self.outline(c, ring(u.position, u.size, 18), IVORY)
+        if u.motion and u.motion.shield:
+            pygame.draw.circle(self.image, (136, 225, 255), center, radius * 1.58, 2)
+            self.halo(center, radius, (37, 118, 167))
+        for i, status in enumerate(u.statuses):
+            angle = tick * 0.22 + i * 1.9
+            color = {
+                "mods": GOLD,
+                "burn": CORAL,
+                "heal_over_time": MINT,
+                "root": (155, 226, 109),
+                "stun": GOLD,
+                "slow": (146, 218, 250),
+                "revealed": IVORY,
+                "empowered_attack": GOLD,
+                "fury_buff": CORAL,
+                "haste_buff": (65, 145, 255),
+                "titan_blessing": (204, 126, 255),
+            }.get(status)
+            if color:
+                p = (center[0] + radius * 1.26 * cos(angle), center[1] + sin(angle) * radius * 0.6)
+                self.halo(p, radius * 0.45, color)
+                pygame.draw.circle(self.image, color, p, max(2, self.scale * 2))
+
+    def flights(self, view: View) -> None:
+        """Draw directionally aligned shots, warnings and persistent zones."""
+        c = view.camera
+        for effect in view.player.effects:
+            color = TEAMS[effect.team]
+            if effect.kind == "projectile":
+                tip = c.project(effect.position, 83)
+                dx, dy = effect.direction
+                radius = max(3.3, effect.radius * c.scale(effect.position[1]))
+                end = (tip[0] - dx * radius * 4.4, tip[1] + dy * radius * 3.4)
+                if effect.target is not None:
+                    victim = next(
+                        (u for u in view.player.entities if u.identity == effect.target), None
+                    )
+                    if victim:
+                        self.outline(c, ring(victim.position, victim.size * 1.13, 18), color, 1)
+                self.halo(tip, radius * 1.9, color)
+                pygame.draw.line(self.image, shade(color, 0.62), end, tip, round(radius * 1.35))
+                pygame.draw.line(self.image, color, end, tip, round(radius))
+                pygame.draw.circle(self.image, IVORY, tip, radius * 0.67)
+            else:
+                outline = list(effect.outline) or ring(effect.position, effect.radius, 44)
+                self.outline(c, outline, color)
+                pygame.draw.polygon(self.glow, shade(color, 0.19), [c.project(p) for p in outline])
+                if effect.starts > view.player.tick:
+                    self.outline(
+                        c,
+                        ring(
+                            effect.position,
+                            effect.radius
+                            * (1.0 - min(1.0, (effect.starts - view.player.tick) / 20)),
+                            40,
+                        ),
+                        IVORY,
+                    )
+
+    def burst(self, view: View, event: Cue, age: int) -> None:
+        """Show confirmed impacts separately from the caster's visible gesture."""
+        c = view.camera
+        p = c.project(event.origin, 73)
+        target = c.project(event.destination, 72) if event.destination else p
+        progress = age / 15
+        if event.action == "absorb" and age < 7:
+            pygame.draw.circle(self.image, (157, 235, 255), p, (13 + age * 2) * self.scale, 2)
+            self.halo(p, 9 * self.scale, (70, 160, 220))
+        elif event.action == "empowered" and event.destination and age < 6:
+            self.rune(target, (9 + age * 4) * self.scale, "hammer", GOLD, age / 6)
+        elif event.action == "release" and age < 4:
+            self.halo(p, self.scale * (9 - age), TEAMS[event.team])
+        elif event.action == "strike" and event.destination and age < 4:
+            pygame.draw.line(self.image, GOLD, p, target, 4 - age)
+            pygame.draw.line(self.image, IVORY, p, target, 1)
+        elif event.action in ("impact", "damage", "heal", "shield_end", "death", "level", "spawn"):
+            if age > 6:
+                return
+            color = {
+                "impact": GOLD,
+                "damage": CORAL,
+                "heal": MINT,
+                "death": IVORY,
+                "shield_end": (139, 223, 255),
+                "level": GOLD,
+                "spawn": MINT,
+            }[event.action]
+            self.halo(p, 12 * self.scale * (1 - age / 8), color)
+            for i in range(5):
+                a = tau * i / 5 + self.rotation + event.actor % 7
+                d = self.scale * (4 + age * 2.7)
+                pygame.draw.line(
+                    self.image,
+                    color,
+                    (p[0] + cos(a) * d * 0.55, p[1] + sin(a) * d * 0.55),
+                    (p[0] + cos(a) * d, p[1] + sin(a) * d),
+                    2,
+                )
+        elif event.action in SPELLS:
+            style = SPELLS[event.action]
+            if event.counterpart and style.motif in ("fang", "eye"):
+                pursued = next(
+                    (u for u in view.player.entities if u.identity == event.counterpart), None
+                )
+                if pursued:
+                    target = c.project(pursued.position, pursued.lift + 72)
+            self.halo(p, 18 * self.scale * (1 - progress), style.tint)
+            if style.motif in (
+                "blink",
+                "spark",
+                "rush",
+                "spin",
+                "fang",
+                "eye",
+                "claw",
+                "cross",
+                "shield",
+                "blade",
+            ):
+                pygame.draw.line(
+                    self.glow,
+                    shade(style.tint, 0.45 * (1 - progress)),
+                    p,
+                    target,
+                    max(1, int(8 * (1 - progress))),
+                )
+            if style.motif in ("arrow", "bolt", "chains", "rush", "spin", "fang", "eye"):
+                target = p
+            elif style.motif == "volley" and event.destination:
+                self.outline(
+                    c,
+                    preview_shape(self.shapes[event.action], event.origin, event.destination),
+                    style.tint,
+                )
+            radius = (8 + progress * 24) * self.scale
+            self.rune(target, radius, style.motif, style.tint, progress)
+
+    def rune(self, p: Point, r: float, motif: str, color: Color, t: float) -> None:
+        """Trace a family of rotating radial glyphs with a fading outer arc."""
+        x, y = p
+        n = {
+            "plates": 6,
+            "hammer": 4,
+            "rift": 8,
+            "stars": 5,
+            "lotus": 7,
+            "claw": 3,
+            "thorn": 11,
+            "spark": 4,
+            "chains": 8,
+            "orbit": 3,
+            "volley": 5,
+            "heart": 6,
+        }.get(motif, 4)
+        width = max(1, int(3 * self.scale * (1.0 - t)))
+        for i in range(n):
+            angle = tau * (i / n + t * 0.33)
+            center = (x + r * cos(angle), y + r * 0.78 * sin(angle))
+            end = (x + r * 0.62 * cos(angle + 0.28), y + r * 0.49 * sin(angle + 0.28))
+            pygame.draw.line(self.image, color, center, end, width)
+            self.halo(center, 5 * (1.0 - t), color)
+        if motif in ("cross", "heart", "lotus"):
+            pygame.draw.line(self.image, color, (x - r / 2, y), (x + r / 2, y), 4)
+            pygame.draw.line(self.image, color, (x, y - r / 2), (x, y + r / 2), 4)
+        if motif in ("plates", "shield", "orbit", "eye", "focus", "blink"):
+            pygame.draw.circle(self.image, color, p, r, width)
+
+    def orders(self, view: View) -> None:
+        """Make cursor intent, rejection and the executed destination distinguishable."""
+        c = view.camera
+        player = view.player
+        if view.preview in ("q", "w", "e", "r"):
+            ability = next(a for a in player.abilities if a.slot == view.preview.upper())
+            start = player.champion.position
+            self.outline(c, ring(start, ability.reach, 52), IVORY, 1)
+            shape = preview_shape(
+                self.shapes[ability.name],
+                start,
+                start if ability.targeting == "self_cast" else c.ground(view.cursor),
+            )
+            self.outline(c, shape, SPELLS[ability.name].tint)
+        order = view.last
+        if not order or player.tick - order.tick > 11:
+            return
+        age = player.tick - order.tick
+        target = next((u for u in player.entities if u.identity == order.target), None)
+        location = target.position if target else order.destination
+        x, y = c.project(location) if location and not order.rejection else order.pixel
+        color = CORAL if order.rejection or order.action in ("attack_unit", "attack_move") else MINT
+        r = (16 - age) * self.scale
+        if order.rejection:
+            for d in (-1, 1):
+                pygame.draw.line(self.image, CORAL, (x - d * r, y - r), (x + d * r, y + r), 3)
+            return
+        if target:
+            self.outline(c, ring(target.position, target.size * 1.32, 28), color)
+        for i in range(4):
+            a = tau * i / 4
+            pts = [
+                (x + cos(a + k) * r * f, y + sin(a + k) * r * f * 0.81)
+                for k, f in ((-0.29, 1.52), (0, 1), (0.29, 1.52))
+            ]
+            pygame.draw.lines(self.image, color, False, pts, max(2, int(3 * self.scale)))

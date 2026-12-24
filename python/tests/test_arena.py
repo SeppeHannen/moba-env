@@ -31,7 +31,7 @@ import sys
 from moba_env.arena.observations import Mode,sample
 from moba_env.arena.match import Match,Settings
 assert sample(Match(Settings()),0,Mode.VECTOR).pixels is None
-assert 'pygame' not in sys.modules
+assert not {'pygame','moderngl','bpy','neural_lab'}.intersection(sys.modules)
 """,
         ],
         check=True,
