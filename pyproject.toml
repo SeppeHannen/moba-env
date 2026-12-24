@@ -48,4 +48,4 @@ src = ["python"]
 
 [tool.mypy]
 strict = true
-files = ["python/moba_env"]
+files = ["python/moba_env", "python/tools"]

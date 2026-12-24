@@ -6,7 +6,7 @@ from pathlib import Path
 
 import msgspec
 
-from .match import Match
+from .match import Match, Settings
 from .view import View
 
 
@@ -57,6 +57,15 @@ class Labels:
     cooldowns: tuple[Cooldown, ...]
 
 
+@dataclass(frozen=True)
+class Capture:
+    """Structured sidecar for one player PNG, with supervision kept separate."""
+
+    settings: Settings
+    view: View
+    labels: Labels
+
+
 def sample(match: Match, seat: int, mode: Mode) -> Observation:
     """Select the requested modalities at the current decision boundary."""
     screen = match.settings.display
@@ -86,7 +95,7 @@ def inspect(match: Match, seat: int, directory: Path) -> None:
     import pygame
 
     view = match.view(seat)
-    data = {"settings": match.settings, "view": view, "labels": labels(view)}
+    data = Capture(match.settings, view, labels(view))
     directory.mkdir(parents=True, exist_ok=True)
     name = directory / f"seat-{seat}-tick-{match.tick}"
     name.with_suffix(".json").write_bytes(msgspec.json.format(msgspec.json.encode(data)))

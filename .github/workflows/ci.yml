@@ -37,3 +37,4 @@ jobs:
       - run: uv run --extra play ruff format --check python
       - run: uv run --extra play mypy
       - run: uv run --extra play pytest python/tests -q
+      - run: uv run --extra play python python/tools/verify_arena.py

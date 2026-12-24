@@ -65,7 +65,22 @@ The structured view includes self resources, team-visible units, public structur
 
 [observations.py](observations.py) keeps labels out of the actor input. Each target has an observed identity, ground anchor in pixels, health fraction in [0,1], optional bar center and masks. Masks describe projected anchor and HUD availability, not per-pixel segmentation. Cooldowns use seconds and named slots. Ignore unlearned or obscured slots. Preserve the match settings, seat and tick when storing samples. Playback yields the same mutable match at successive boundaries, so save the sample while iterating.
 
-## Checks
+## Verify player behavior
+
+From the fork root, use the play environment above. Run these checks when changing input, visibility, observations, rendering or playback.
+
+```sh
+.venv/bin/python -m pytest -q -rs python/tests/test_arena.py
+.venv/bin/python python/tools/verify_arena.py
+```
+
+The tests drive the window with keyboard and mouse events, resize it, capture a frame and check movement and targeting. The default uses SDL's dummy driver. On X11, run `ARENA_TEST_DISPLAY=x11 .venv/bin/python -m pytest -q python/tests/test_arena.py::test_sdl_player_and_capture` for the real window check. Report which driver ran and any skips.
+
+The [verification tool](../../tools/verify_arena.py) prints a fresh directory under `runs/`. It records an 80-second seed 1 bot match, saves two seconds of live mid-lane PNG and JSON pairs, checks each against paired policy observations and separate labels on playback, then verifies the terminal fingerprint. Retain the output from a failing run. Compare the same seat and ticks across revisions on the same renderer build and hardware when testing reproducibility.
+
+Review the capture at gameplay size. Examine frames before, during and after a visible action. Check which target a viewer could identify, when the impact becomes visible and whether fog, overlapping bars or the HUD obscure it. The comparison detects disagreement between two paths. A defect shared by both needs a separate behavioral test or visual inspection. For changes outside this encounter, record the affected interaction using the player commands above.
+
+## Full checks
 
 ```sh
 cargo fmt --check
@@ -79,4 +94,4 @@ cargo build --locked --release -p moba-cli
 .venv/bin/python -m pytest -q python/tests replay/tests
 ```
 
-The SDL test defaults to a dummy driver. Set `ARENA_TEST_DISPLAY=x11` to exercise a real X11 window. The existing HTTP tests use loopback servers.
+The existing HTTP tests use loopback servers.
