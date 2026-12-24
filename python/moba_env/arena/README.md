@@ -34,6 +34,8 @@ Blue seats 0–4 are Gravel, Thorn, Vesper, Quill and Mender. Red seats 5–9 fo
 
 Use `--width 1280 --height 720` to change resolution, `--seed` for the match and `--visual-seed` for materials, lights and decorations. Use `--seconds` to shorten the time cap. The default resolution is 960 × 540. The default cap is 40 minutes. A game can end earlier with core destruction.
 
+Resize the window freely. The image keeps its aspect ratio, clicks in the margins are ignored, and recordings and F2 captures retain the configured resolution.
+
 ## Boundaries
 
 ```text

@@ -1,4 +1,4 @@
-"""SDL input and presentation. The surface shown is exactly the policy image."""
+"""Present a fixed-resolution player frame in a resizable SDL window."""
 
 from collections.abc import Iterator
 from pathlib import Path
@@ -9,18 +9,56 @@ import pygame
 
 from moba_env._core import TICKS_PER_SEC
 
+from .camera import Display, Point
 from .controls import KEYS, Input, Inputs, tap
 from .match import Match
 from .observations import inspect
 
 
-def translate(event: pygame.event.Event) -> Inputs:
+class Viewport:
+    """Drawing and pointer picking use the same fitted rectangle."""
+
+    def __init__(self, display: Display, window: pygame.Rect) -> None:
+        """Fit the entire match frame into the available window."""
+        self.display: Display = display
+        self.bounds: pygame.Rect = pygame.Rect((0, 0), display.size).fit(window)
+
+    def pixel(self, position: tuple[int, int]) -> Point | None:
+        """Map a window position to a frame pixel, excluding the margins."""
+        if not self.bounds.collidepoint(position):
+            return None
+        x, y = position
+        return (
+            (x - self.bounds.left) * self.display.width / self.bounds.width,
+            (y - self.bounds.top) * self.display.height / self.bounds.height,
+        )
+
+    def draw(self, screen: pygame.Surface, rgb: bytes) -> None:
+        """Decode at match resolution and scale only the window copy."""
+        if not self.bounds:
+            screen.fill("black")
+            return
+        image = pygame.image.frombytes(rgb, self.display.size, "RGB")
+        if self.bounds.size != self.display.size:
+            image = pygame.transform.smoothscale(image, self.bounds.size)
+        if self.bounds != screen.get_rect():
+            screen.fill("black")
+        screen.blit(image, self.bounds)
+
+
+def translate(event: pygame.event.Event, viewport: Viewport) -> Inputs:
     """Translate SDL transitions to the same event types as policy actions."""
     if event.type == pygame.MOUSEMOTION:
-        return (Input("cursor", pixel=event.pos),)
+        pixel = viewport.pixel(event.pos)
+        return (Input("cursor", pixel=pixel),) if pixel is not None else ()
     if event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP) and event.button in (1, 3):
         state: Literal["down", "up"] = "down" if event.type == pygame.MOUSEBUTTONDOWN else "up"
-        return Input("cursor", pixel=event.pos), Input(state, f"mouse{event.button}")
+        button = Input(state, f"mouse{event.button}")
+        pixel = viewport.pixel(event.pos)
+        if pixel is None:
+            # A drag can end outside the game. Release without aiming at the border.
+            return (button,) if state == "up" else ()
+        return Input("cursor", pixel=pixel), button
     if event.type == pygame.MOUSEWHEEL and event.y:
         return tap("zoomin" if event.y > 0 else "zoomout")
     if event.type in (pygame.KEYDOWN, pygame.KEYUP):
@@ -36,12 +74,16 @@ def show(frames: Iterator[Match], seat: int, inputs: list[Input] | None, output:
     match = next(frames)
     pygame.display.init()
     try:
-        screen = pygame.display.set_mode(match.settings.display.size)
+        display = match.settings.display
+        screen = pygame.display.set_mode(display.size, pygame.RESIZABLE)
         pygame.mouse.set_visible(False)
         deadline = perf_counter()
         paused = False
         while True:
-            for event in pygame.event.get():
+            events = pygame.event.get()
+            # Pumping SDL events also resizes the window surface.
+            viewport = Viewport(display, screen.get_rect())
+            for event in events:
                 if event.type == pygame.QUIT or (
                     event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
                 ):
@@ -57,13 +99,11 @@ def show(frames: Iterator[Match], seat: int, inputs: list[Input] | None, output:
                 elif event.type == pygame.WINDOWFOCUSLOST:
                     inputs.extend(Input("up", key) for key in KEYS)
                 else:
-                    inputs.extend(translate(event))
+                    inputs.extend(translate(event, viewport))
             pygame.display.set_caption(
                 f"Neural Lab   /   Seat {seat}   /   Tick {match.tick}   /   F2 inspect"
             )
-            screen.blit(
-                pygame.image.frombytes(match.pixels(seat), screen.get_size(), "RGB"), (0, 0)
-            )
+            viewport.draw(screen, match.pixels(seat))
             pygame.display.flip()
             if paused:
                 sleep(0.03)

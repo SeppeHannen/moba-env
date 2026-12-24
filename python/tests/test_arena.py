@@ -4,8 +4,10 @@ import io
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -164,6 +166,80 @@ def test_sdl_player_and_capture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     capture = pygame.image.load(str(tmp_path / "seat-0-tick-0.png"))
     assert initial.pixels(0) == pygame.image.tobytes(capture, "RGB")
     assert list(restored)[-1].pixels(0) == match.pixels(0)
+
+
+@pytest.mark.parametrize(
+    ("size", "origin", "extent"),
+    [
+        ((960, 540), (0, 0), (960, 540)),
+        ((1280, 800), (0, 40), (1280, 720)),
+        ((800, 360), (80, 0), (640, 360)),
+    ],
+)
+def test_window_fits_and_picks_the_same_pixels(
+    size: tuple[int, int], origin: tuple[int, int], extent: tuple[int, int]
+) -> None:
+    """Fit the frame in both orientations and keep its last pixel inside the display."""
+    pygame = pytest.importorskip("pygame")
+    from moba_env.arena.window import Viewport, translate
+
+    display = Display()
+    screen = pygame.Surface(size)
+    screen.fill("white")
+    viewport = Viewport(display, screen.get_rect())
+    viewport.draw(screen, bytes((240, 128, 64)) * display.width * display.height)
+    x, y = origin
+    width, height = extent
+    assert viewport.pixel(origin) == (0, 0)
+    assert viewport.pixel((x + width // 2, y + height // 2)) == (480, 270)
+    last = (x + width - 1, y + height - 1)
+    pixel = viewport.pixel(last)
+    assert pixel is not None and display.contains(pixel)
+    assert screen.get_at(last).r > 200
+    for outside in ((x - 1, y), (x, y - 1), (x + width, y), (x, y + height)):
+        if screen.get_rect().collidepoint(outside):
+            assert screen.get_at(outside) == pygame.Color("black")
+        for kind in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
+            assert translate(pygame.event.Event(kind, pos=outside, button=3), viewport) == ()
+        release = pygame.event.Event(pygame.MOUSEBUTTONUP, pos=outside, button=3)
+        assert translate(release, viewport) == (Input("up", "mouse3"),)
+
+
+def test_resize_during_play_preserves_recorded_aim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resize the SDL surface mid-match and compare a click with native-resolution play."""
+    pygame = pytest.importorskip("pygame")
+    from moba_env.arena.recording import live
+    from moba_env.arena.window import show
+
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    # Keep the click on the second tick even when a slow runner would skip a frame.
+    monkeypatch.setattr("moba_env.arena.window.perf_counter", Mock(return_value=0.0))
+    monkeypatch.setattr("moba_env.arena.window.sleep", Mock())
+    match = Match(Settings(seconds=1))
+    inputs: list[Input] = []
+    recording = io.StringIO()
+
+    def resized_frames() -> Iterator[Match]:
+        """Click in a larger window and release beyond its right edge."""
+        frames = live(match, 0, inputs, recording)
+        yield next(frames)
+        pygame.display.set_mode((1440, 900), pygame.RESIZABLE)
+        pygame.event.post(pygame.event.Event(pygame.MOUSEMOTION, pos=(-1, 200)))
+        pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=3, pos=(1050, 330)))
+        pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONUP, button=3, pos=(1440, 330)))
+        yield from frames
+
+    show(resized_frames(), 0, inputs, tmp_path)
+    reference = Match(match.settings)
+    reference.step({})
+    reference.step({0: aim((700, 190), "mouse3")})
+    while not reference.outcome:
+        reference.step({})
+    assert match.view(0) == reference.view(0)
+    restored = list(playback(io.StringIO(recording.getvalue())))[-1]
+    assert restored.pixels(0) == reference.pixels(0)
 
 
 def test_charge_with_player_keys_and_screen_target() -> None:
