@@ -62,6 +62,7 @@ class FileRecorder:
     out_dir: Path
 
     def __init__(self, out_dir: Path) -> None:
+        """Reserve an empty output directory for the match."""
         out_dir.mkdir(parents=True, exist_ok=True)
         if any(out_dir.iterdir()):
             raise FileExistsError(f"{out_dir} is not empty")
@@ -73,6 +74,7 @@ class FileRecorder:
         self._events_written = 0
 
     def start(self, config: MatchConfig, catalog: Catalog, engine: Engine) -> None:
+        """Save the configuration and open the replay with its match header."""
         self._engine = engine
         (self.out_dir / "config.toml").write_text(config.source_text, encoding="utf-8")
         (self.out_dir / "transcripts").mkdir()
@@ -93,19 +95,23 @@ class FileRecorder:
         )
 
     def commands(self, entries: Sequence[Mapping[str, object]]) -> None:
+        """Record commands in issue order, grouped by game tick."""
         commands = msgspec.convert(entries, list[wire.Entry])
         for tick, issued in itertools.groupby(commands, key=lambda entry: entry.tick):
             self._write(wire.Commands(tick, list(issued)))
 
     def events(self, entries: Sequence[Mapping[str, object]]) -> None:
+        """Record the new match events and track how many have been saved."""
         for entry in entries:
             self._write(msgspec.convert(entry, wire.Event))
             self._events_written += 1
 
     def snapshot(self, snap: Mapping[str, object]) -> None:
+        """Save a checkpoint of the full game state."""
         self._write(msgspec.convert(snap, wire.Snapshot))
 
     def call(self, seat: int, record: CallRecord) -> None:
+        """Append one model decision and its issued commands to the seat’s transcript."""
         transcript = self._transcripts.get(seat)
         if transcript is None:
             path = self.out_dir / "transcripts" / f"seat-{seat}"
@@ -145,6 +151,7 @@ class FileRecorder:
     def finish(self, result: dict[str, Any]) -> None:
         # `result.json` first: should the end line fail, `abort` rewrites it, so the
         # result and the replay never disagree on how the match ended.
+        """Save the match result and close the completed replay."""
         self._write_result(result)
         engine = self._engine
         assert engine is not None
@@ -157,9 +164,7 @@ class FileRecorder:
         self._close()
 
     def abort(self, reason: str, result: dict[str, Any]) -> None:
-        """Writes `result.json` and the replay's tail, each whether or not the other
-        could be, as when the disk is full, then closes every file; raises the first
-        failure."""
+        """Save the interrupted match and report any failures to finalize its files."""
         failures: list[Exception] = []
         try:
             self._write_result(result)
@@ -187,11 +192,12 @@ class FileRecorder:
             raise failures[0]
 
     def _write(self, line: wire.Record) -> None:
-        """Writes `line` to `replay.jsonl`."""
+        """Append a typed record to the active replay."""
         assert self._replay is not None, "FileRecorder.start was not called"
         _write_line(self._replay, msgspec.to_builtins(line))
 
     def _write_result(self, result: dict[str, Any]) -> None:
+        """Replace the match result file with a complete result."""
         path = self.out_dir / "result.json"
         part = path.with_name("result.json.part")
         try:
@@ -203,8 +209,7 @@ class FileRecorder:
         part.replace(path)
 
     def _close(self) -> None:
-        """Closes every file, even when closing one fails, as flushing it can on a full
-        disk; raises the first failure."""
+        """Close every open match file and report the first failure."""
         files = [f for f in [self._replay, *self._transcripts.values()] if f is not None]
         self._replay, self._transcripts = None, {}
         failure = None
@@ -218,7 +223,7 @@ class FileRecorder:
 
 
 def _dropped(attempt: Completion) -> dict[str, Any]:
-    """An attempt dropped before the one that counts, as a transcript line lists it."""
+    """Describe an unsuccessful model call for the transcript."""
     return {
         "provider": attempt.provider,
         "model": attempt.model,
@@ -231,6 +236,7 @@ def _dropped(attempt: Completion) -> dict[str, Any]:
 
 
 def _usage(completion: Completion) -> dict[str, int | None]:
+    """Return the token counts reported for a model response."""
     return {
         "prompt_tokens": completion.prompt_tokens,
         "cached_tokens": completion.cached_tokens,
@@ -240,11 +246,11 @@ def _usage(completion: Completion) -> dict[str, int | None]:
 
 
 def _open(path: Path) -> TextIO:
+    """Create a new text file without overwriting existing match data."""
     return path.open("x", encoding="utf-8")
 
 
 def _write_line(f: TextIO, line: dict[str, Any]) -> None:
-    """Writes `line` to `f` as one line of JSON, every character beyond ASCII escaped,
-    and flushes it. The line is whole before any of it is written."""
+    """Append and flush a single JSON record."""
     f.write(json.dumps(line, separators=(",", ":")) + "\n")
     f.flush()

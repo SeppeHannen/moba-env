@@ -30,6 +30,7 @@ class InterruptedReplay:
     metadata: Match
 
     def frames(self) -> Iterator[Frame]:
+        """Simulate an interrupted export that produced no frames."""
         return iter(())
 
 
@@ -39,6 +40,7 @@ class ReplayTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        """Record a short bot match spanning two playback blocks."""
         directory = TemporaryDirectory()
         cls.addClassCleanup(directory.cleanup)
         match = Path(directory.name) / "match"
@@ -55,6 +57,7 @@ class ReplayTest(unittest.TestCase):
         cls.source = MobaReplay(cls.path, BINARY)
 
     def test_browser_declarations_match_the_producer(self) -> None:
+        """Require the browser declarations to match the Python contract."""
         path = ROOT / "replay/viewer/contract.d.ts"
         self.assertEqual(
             path.read_text(encoding="utf-8"),
@@ -63,10 +66,12 @@ class ReplayTest(unittest.TestCase):
         )
 
     def test_missing_tick_fails(self) -> None:
+        """Reject an export that ends before its declared final tick."""
         with self.assertRaisesRegex(ValueError, "Expected 121 frames, received 0"):
             encode(InterruptedReplay(self.source.metadata), progress=self.fail)
 
     def test_metadata_cannot_close_the_script(self) -> None:
+        """Ensure embedded text cannot terminate the data script."""
         with TemporaryDirectory() as directory:
             output = Path(directory) / "viewer.html"
             label = "</script><script>unexpected()</script>"
@@ -78,6 +83,7 @@ class ReplayTest(unittest.TestCase):
             self.assertNotIn("{{data}}", html)
 
     def test_recorder_and_decoder_share_command_types(self) -> None:
+        """Check that typed records retain the original command data."""
         rows = list(recording.records(self.path))
         self.assertIsInstance(rows[0], recording.Header)
         self.assertIsInstance(rows[-1], recording.End)
@@ -94,6 +100,7 @@ class ReplayTest(unittest.TestCase):
             )
 
     def test_file_errors_include_line_and_field(self) -> None:
+        """Require invalid input to identify the offending line and field."""
         with TemporaryDirectory() as directory:
             path = Path(directory) / "invalid.jsonl"
             path.write_bytes(
@@ -104,6 +111,7 @@ class ReplayTest(unittest.TestCase):
                 list(recording.records(path))
 
     def test_boundary_states_and_random_access(self) -> None:
+        """Compare frames around a block boundary with a live simulation."""
         progress: list[int] = []
         data = encode(self.source, progress=progress.append)
         self.assertEqual(progress, [100, 121])
@@ -130,6 +138,7 @@ class ReplayTest(unittest.TestCase):
                 self.assertEqual(player.skills["F"].cooldown_seconds, champion["spell_cd_secs"])
 
     def test_mismatch_refused(self) -> None:
+        """Reject a recording with an incorrect state hash."""
         with TemporaryDirectory() as directory:
             path = Path(directory) / "diverged.jsonl"
             lines = self.path.read_bytes().splitlines()
@@ -141,6 +150,7 @@ class ReplayTest(unittest.TestCase):
                 MobaReplay(path, BINARY)
 
     def test_highlights_seek_to_first_post_event_frame(self) -> None:
+        """Check that highlights show the first frame containing the event’s effects."""
         seats = {7: Seat(7, "A", "mid", "blue", []), 3: Seat(3, "B", "top", "red", [])}
         events = [
             recording.Event(2, recording.ChampionKilled(victim=3, killer=7, assists=[])),

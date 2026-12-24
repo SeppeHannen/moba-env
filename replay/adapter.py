@@ -162,6 +162,7 @@ class MobaReplay:
     metadata: Match
 
     def __init__(self, path: Path, binary: Path) -> None:
+        """Load a verified match and prepare its spectator metadata."""
         self._timeline: Timeline = read_timeline(path)
         header = self._timeline.header
         catalog = msgspec.convert(self._engine().catalog(), observations.Catalog)

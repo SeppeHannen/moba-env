@@ -99,120 +99,125 @@ class VerifyReport:
 
 
 def verify_replay(path: Path) -> VerifyReport:
-    """Plays the replay at `path` again and reports whether it reproduces the match (see
-    the module docstring). A file that cannot be read raises `OSError`; anything wrong
-    in it is a mismatch, never an exception."""
-    replay = _Replay()
+    """Replay the match and report the first difference. Unreadable files raise OSError."""
+    verifier = _ReplayVerifier()
     mismatch = None
-    n = 0
-    with path.open("rb") as f:
-        for n, raw in enumerate(f, 1):
-            mismatch = _check(replay, raw)
+    line_number = 0
+    with path.open("rb") as stream:
+        for line_number, encoded_line in enumerate(stream, 1):
+            mismatch = verifier.verify_next_line(encoded_line)
             if mismatch is not None:
-                mismatch = f"line {n}: {mismatch}"
+                mismatch = f"line {line_number}: {mismatch}"
                 break
-    if mismatch is None and replay.ending is None:
+    if mismatch is None and verifier.ending is None:
         mismatch = (
-            f"the replay stops after line {n} without an end or aborted line"
-            if n
+            f"the replay stops after line {line_number} without an end or aborted line"
+            if line_number
             else "the replay is empty"
         )
     directory = path.parent / "transcripts"
-    checked = None
+    transcript_lines_checked = None
     notes = []
     if directory.is_dir():
-        checked = 0
+        transcript_lines_checked = 0
         if mismatch is None:
-            reread = replay.harness_version == HARNESS_VERSION
-            if not reread:
+            reparse_replies = verifier.harness_version == HARNESS_VERSION
+            if not reparse_replies:
                 notes.append(
                     "transcripts recorded with harness version"
-                    f" {_json(replay.harness_version)}, this is {HARNESS_VERSION}: not re-parsed"
+                    f" {_format_json(verifier.harness_version)}, this is {HARNESS_VERSION}: not re-parsed"
                 )
-            checked, mismatch = _check_transcripts(replay, directory, reread)
+            transcript_lines_checked, mismatch = _verify_transcripts(
+                verifier, directory, reparse_replies
+            )
     return VerifyReport(
         ok=mismatch is None,
-        ticks=replay.ticks,
-        snapshots_checked=replay.snapshots,
-        transcript_lines=checked,
+        ticks=verifier.ticks,
+        snapshots_checked=verifier.snapshots,
+        transcript_lines=transcript_lines_checked,
         mismatches=[] if mismatch is None else [mismatch],
         notes=notes,
     )
 
 
-def _check_transcripts(replay: "_Replay", directory: Path, reread: bool) -> tuple[int, str | None]:
-    """Checks the transcripts in `directory` against `replay`, which verified, reading
-    each reply again when `reread`: how many lines were checked, and the first
-    difference, if any."""
-    assert replay.engine is not None
-    catalog = Catalog(replay.engine.catalog())
-    unread = {key: list(entries) for key, entries in replay.agent.items()}
+def _verify_transcripts(
+    verifier: "_ReplayVerifier", directory: Path, reparse_replies: bool
+) -> tuple[int, str | None]:
+    """Return the number of verified transcript lines and the first mismatch, if any."""
+    assert verifier.engine is not None
+    catalog = Catalog(verifier.engine.catalog())
+    unread = {key: list(entries) for key, entries in verifier.agent.items()}
     # The ticks of the rounds, each a line in every model seat's transcript; the round an
     # aborted match stopped in, last, may have lines for some seats only.
-    end = replay.engine.tick
-    rounds = list(range(0, end, replay.interval))
+    end = verifier.engine.tick
+    rounds = list(range(0, end, verifier.interval))
     required = len(rounds)
-    if replay.ending == "aborted" and end % replay.interval == 0:
+    if verifier.ending == "aborted" and end % verifier.interval == 0:
         rounds.append(end)
-    checked = 0
-    for seat, kind in enumerate(replay.kinds):
+    transcript_lines_checked = 0
+    for seat, kind in enumerate(verifier.kinds):
         path = directory / f"seat-{seat}.jsonl"
         name = f"transcripts/{path.name}"
         if not path.exists():
             if kind != "bot" and required:
-                return checked, f"{name} is missing, and seat {seat}'s round at tick 0 has no line"
+                return (
+                    transcript_lines_checked,
+                    f"{name} is missing, and seat {seat}'s round at tick 0 has no line",
+                )
             continue
         if kind == "bot":
-            return checked, f"{name}: seat {seat} is a bot's, which makes no calls"
-        n = 0
-        with path.open("rb") as f:
-            for n, raw in enumerate(f, 1):
-                due = rounds[n - 1] if n <= len(rounds) else None
-                mismatch = _check_call(raw, seat, due, catalog, unread, reread)
+            return transcript_lines_checked, f"{name}: seat {seat} is a bot's, which makes no calls"
+        line_number = 0
+        with path.open("rb") as stream:
+            for line_number, encoded_line in enumerate(stream, 1):
+                expected_tick = rounds[line_number - 1] if line_number <= len(rounds) else None
+                mismatch = _verify_transcript_line(
+                    encoded_line, seat, expected_tick, catalog, unread, reparse_replies
+                )
                 if mismatch is not None:
-                    return checked, f"{name} line {n}: {mismatch}"
-                checked += 1
-        if n < required:
-            where = f"{name} ends after line {n}" if n else f"{name} is empty"
-            return checked, f"{where}, and seat {seat}'s round at tick {rounds[n]} has no line"
+                    return transcript_lines_checked, f"{name} line {line_number}: {mismatch}"
+                transcript_lines_checked += 1
+        if line_number < required:
+            where = f"{name} ends after line {line_number}" if line_number else f"{name} is empty"
+            return (
+                transcript_lines_checked,
+                f"{where}, and seat {seat}'s round at tick {rounds[line_number]} has no line",
+            )
     for (seat, tick), entries in sorted(unread.items()):
-        if replay.ending == "aborted" and tick == replay.engine.tick:
+        if verifier.ending == "aborted" and tick == verifier.engine.tick:
             continue
-        return checked, (
-            f"the replay has seat {seat}'s commands at tick {tick}, {_json(entries)},"
+        return transcript_lines_checked, (
+            f"the replay has seat {seat}'s commands at tick {tick}, {_format_json(entries)},"
             " in no transcript line"
         )
-    return checked, None
+    return transcript_lines_checked, None
 
 
-def _check_call(
-    raw: bytes,
+def _verify_transcript_line(
+    encoded_line: bytes,
     seat: int,
-    due: int | None,
+    expected_tick: int | None,
     catalog: Catalog,
     unread: dict[tuple[int, int], list[Any]],
-    reread: bool,
+    reparse_replies: bool,
 ) -> str | None:
-    """Checks the transcript line `raw` of `seat`, which must be of the round at tick
-    `due` (`None` past the last round), against the replay's agent commands not yet
-    read, `unread`, by seat and tick, and, when `reread`, its reply against its
-    decision: `None` when it matches, else the difference."""
+    """Return the first difference between a transcript entry and the replayed decisions."""
     try:
-        line = json.loads(raw)
+        line = json.loads(encoded_line)
     except (ValueError, RecursionError):
         return "not valid JSON"
     if not isinstance(line, dict):
         return "not a JSON object"
     try:
         tick, recorded, issued = line["tick"], line["decision"], line["issued"]
-        if due is None:
-            return f"its tick is {_json(tick)}, past the match's rounds"
-        if tick != due:
-            return f"its tick is {_json(tick)}, and seat {seat}'s next round is at tick {due}"
+        if expected_tick is None:
+            return f"its tick is {_format_json(tick)}, past the match's rounds"
+        if tick != expected_tick:
+            return f"its tick is {_format_json(tick)}, and seat {seat}'s next round is at tick {expected_tick}"
         if line["timed_out"]:
             if recorded is not None:
-                return f"its call timed out, yet it has a decision, {_json(recorded)}"
-        elif reread:
+                return f"its call timed out, yet it has a decision, {_format_json(recorded)}"
+        elif reparse_replies:
             read = dataclasses.asdict(parse_decision(line["text"], seat, catalog))
             # As the transcript has it: JSON, and tuples lists.
             read = json.loads(json.dumps(read))
@@ -220,18 +225,18 @@ def _check_call(
                 keys = [*read, *recorded] if isinstance(recorded, dict) else []
                 key = next((k for k in keys if read.get(k) != recorded.get(k)), None)
                 if key is None:
-                    return f"its decision is {_json(recorded)}, and its text reads as {_json(read)}"
+                    return f"its decision is {_format_json(recorded)}, and its text reads as {_format_json(read)}"
                 return (
-                    f"its decision's {key} is {_json(recorded.get(key))},"
-                    f" and its text reads as {_json(read.get(key))}"
+                    f"its decision's {key} is {_format_json(recorded.get(key))},"
+                    f" and its text reads as {_format_json(read.get(key))}"
                 )
         replayed = unread.pop((seat, tick), [])
     except (KeyError, TypeError, ValueError, RecursionError) as e:
         return f"malformed transcript line: {type(e).__name__}: {e}"
     if issued != replayed:
         return (
-            f"it issued {_json(issued)}, and the replay has seat {seat}'s commands at tick"
-            f" {tick} as {_json(replayed)}"
+            f"it issued {_format_json(issued)}, and the replay has seat {seat}'s commands at tick"
+            f" {tick} as {_format_json(replayed)}"
         )
     return None
 
@@ -240,34 +245,18 @@ class _Mismatch(Exception):
     """The replay differs from what the engine plays, as the message says."""
 
 
-def _check(replay: "_Replay", raw: bytes) -> str | None:
-    """Checks the line `raw`: `None` when it matches, else the difference."""
-    try:
-        line = json.loads(raw)
-    except (ValueError, RecursionError):
-        return "not valid JSON"
-    if not isinstance(line, dict):
-        return "not a JSON object"
-    try:
-        replay.check(line)
-    except _Mismatch as e:
-        return str(e)
-    except (KeyError, TypeError, ValueError, RecursionError) as e:
-        return f"malformed {line['type']} line: {type(e).__name__}: {e}"
-    return None
-
-
-class _Replay:
-    """The engine replaying a replay, and what it has checked so far."""
+class _ReplayVerifier:
+    """Track the simulated match and the records verified so far."""
 
     def __init__(self) -> None:
+        """Start verification with no recorded header or confirmed snapshots."""
         self.engine: Engine | None = None
         # Each seat's kind, as the header gives it, the ticks between two rounds, and
         # whether the runner spends a model seat's skill points, by its champion's
         # level order.
         self.kinds: list[str] = []
-        self.interval = 1
-        self.auto_level = False
+        self.interval: int = 1
+        self.auto_level: bool = False
         self.level_orders: list[list[str]] = []
         # The model seats, in the order the runner plays them in a round, and those whose
         # skill points auto_level has yet to spend at the last round's tick reached, `round`.
@@ -275,12 +264,12 @@ class _Replay:
         self.round: int | None = None
         self.unleveled: list[int] = []
         # The harness version the header records.
-        self.harness_version = HARNESS_VERSION
+        self.harness_version: int = HARNESS_VERSION
         # The tick of the last snapshot reproduced, and how many were.
         self.last: int | None = None
-        self.snapshots = 0
+        self.snapshots: int = 0
         # The events checked so far, and those recorded since.
-        self.events_checked = 0
+        self.events_checked: int = 0
         self.events: list[dict[str, Any]] = []
         # `"end"` or `"aborted"` once that line is read.
         self.ending: str | None = None
@@ -289,39 +278,62 @@ class _Replay:
 
     @property
     def ticks(self) -> int:
+        """Return the tick of the last verified snapshot, or zero before the first."""
         return 0 if self.last is None else self.last
 
-    def check(self, line: dict[str, Any]) -> None:
+    def verify_next_line(self, encoded_line: bytes) -> str | None:
+        """Apply the next recorded line and return a mismatch description or None on success."""
+        try:
+            line = json.loads(encoded_line)
+        except (ValueError, RecursionError):
+            return "not valid JSON"
+        if not isinstance(line, dict):
+            return "not a JSON object"
+        try:
+            self._apply_record(line)
+        except _Mismatch as e:
+            return str(e)
+        except (KeyError, TypeError, ValueError, RecursionError) as e:
+            return f"malformed {line['type']} line: {type(e).__name__}: {e}"
+        return None
+
+    def _apply_record(self, line: dict[str, Any]) -> None:
+        """Apply one decoded record in match order or raise a mismatch."""
         if "type" not in line:
             raise _Mismatch("a line without a type")
         kind = line["type"]
         if self.engine is None:
             if kind != "header":
-                raise _Mismatch(f"the replay starts with a {_json(kind)} line, not its header")
-            self.engine = self._header(line)
+                raise _Mismatch(
+                    f"the replay starts with a {_format_json(kind)} line, not its header"
+                )
+            self.engine = self._create_engine_from_header(line)
         elif self.ending is not None:
-            raise _Mismatch(f"a {_json(kind)} line after the {self.ending} line")
+            raise _Mismatch(f"a {_format_json(kind)} line after the {self.ending} line")
         elif kind == "header":
             raise _Mismatch("a second header")
         elif kind == "commands":
-            self._commands(self.engine, line["tick"], line["entries"])
+            self._replay_commands(self.engine, line["tick"], line["entries"])
         elif kind == "event":
             self.events.append({"tick": line["tick"], "event": line["event"]})
         elif kind == "snapshot":
-            self._snapshot(self.engine, {k: v for k, v in line.items() if k != "type"})
+            self._verify_snapshot(self.engine, {k: v for k, v in line.items() if k != "type"})
         elif kind == "end":
-            self._end(self.engine, line["outcome"], line["seat_stats"])
+            self._verify_match_result(self.engine, line["outcome"], line["seat_stats"])
         elif kind == "aborted":
-            self._aborted(self.engine, line["tick"], line["reason"], line["seat_stats"])
+            self._verify_interrupted_match(
+                self.engine, line["tick"], line["reason"], line["seat_stats"]
+            )
         else:
-            raise _Mismatch(f"unknown line type {_json(kind)}")
+            raise _Mismatch(f"unknown line type {_format_json(kind)}")
 
-    def _header(self, line: dict[str, Any]) -> Engine:
+    def _create_engine_from_header(self, line: dict[str, Any]) -> Engine:
+        """Validate the match settings and create the engine that will replay the match."""
         if line["format"] != FORMAT:
-            raise _Mismatch(f"replay format {_json(line['format'])}, not {FORMAT}")
+            raise _Mismatch(f"replay format {_format_json(line['format'])}, not {FORMAT}")
         if line["rules_version"] != RULES_VERSION:
             raise _Mismatch(
-                f"recorded with rules version {_json(line['rules_version'])},"
+                f"recorded with rules version {_format_json(line['rules_version'])},"
                 f" this engine is {RULES_VERSION}"
             )
         try:
@@ -330,13 +342,15 @@ class _Replay:
             raise _Mismatch(f"the header's config does not parse: {e}") from None
         for key, value in (("seed", config.seed), ("max_game_secs", config.max_game_secs)):
             if line[key] != value:
-                raise _Mismatch(f"the header's {key} is {_json(line[key])}, its config's {value}")
+                raise _Mismatch(
+                    f"the header's {key} is {_format_json(line[key])}, its config's {value}"
+                )
         seats = [{"kind": seat.kind, "label": seat.label} for seat in config.seats]
         pairs = itertools.zip_longest(line["seats"], seats)
         for n, (seat, configured) in enumerate(pairs):
             if seat != configured:
                 raise _Mismatch(
-                    f"the header's seat {n} is {_json(seat)}, its config's {_json(configured)}"
+                    f"the header's seat {n} is {_format_json(seat)}, its config's {_format_json(configured)}"
                 )
         self.kinds = [seat["kind"] for seat in seats]
         self.models = [n for n, kind in enumerate(self.kinds) if kind != "bot"]
@@ -346,7 +360,7 @@ class _Replay:
         version = line.get("harness_version")
         if type(version) is not int or not 1 <= version <= HARNESS_VERSION:
             shown = (
-                f"harness version {_json(version)}"
+                f"harness version {_format_json(version)}"
                 if "harness_version" in line
                 else "no harness version"
             )
@@ -360,7 +374,7 @@ class _Replay:
         for key in ("map_version", "balance_version"):
             if line[key] != catalog[key]:
                 raise _Mismatch(
-                    f"recorded with {key} {_json(line[key])}, and this engine's is {catalog[key]}"
+                    f"recorded with {key} {_format_json(line[key])}, and this engine's is {catalog[key]}"
                 )
         champions = Catalog(catalog)
         self.level_orders = [
@@ -368,191 +382,222 @@ class _Replay:
         ]
         return engine
 
-    def _commands(self, engine: Engine, tick: int, entries: list[dict[str, Any]]) -> None:
-        what = f"the commands line at tick {tick}"
+    def _replay_commands(self, engine: Engine, tick: int, entries: list[dict[str, Any]]) -> None:
+        """Reproduce the commands and automatic skill upgrades for one tick in recorded order."""
+        record_description = f"the commands line at tick {tick}"
         if tick < engine.tick:
-            raise _Mismatch(f"{what} comes after tick {engine.tick}")
+            raise _Mismatch(f"{record_description} comes after tick {engine.tick}")
         if engine.outcome is not None:
             raise _Mismatch(f"commands at tick {tick}, after the game's end")
         # Checked before playing on, so a commands line plays fewer than 10 ticks.
-        due = tick // SNAPSHOT_TICKS * SNAPSHOT_TICKS
-        if self.last != due:
-            raise _Mismatch(f"no snapshot at tick {due}, before the commands at tick {tick}")
-        self._play_to(engine, tick, what)
-        i = 0
-        unleveled = self._unleveled(tick)
+        expected_snapshot_tick = tick // SNAPSHOT_TICKS * SNAPSHOT_TICKS
+        if self.last != expected_snapshot_tick:
+            raise _Mismatch(
+                f"no snapshot at tick {expected_snapshot_tick}, before the commands at tick {tick}"
+            )
+        self._advance_to_tick(engine, tick, record_description)
+        command_index = 0
+        pending_seats = self._seats_awaiting_skill_points(tick)
         # Each model seat's turn in the round, in the runner's order, while the commands
         # last: its own commands, then the skill points auto_level spends after them,
         # spent here again by the runner's rule. The seats past the commands' end spend
-        # theirs before the tick is played (`_play_to`).
-        while unleveled and i < len(entries):
-            seat = unleveled.pop(0)
+        # theirs before the tick is played (`_advance_to_tick`).
+        while pending_seats and command_index < len(entries):
+            seat = pending_seats.pop(0)
             while (
-                i < len(entries)
-                and entries[i]["seat"] == seat
-                and entries[i]["source"] != AUTO_LEVEL_SOURCE
+                command_index < len(entries)
+                and entries[command_index]["seat"] == seat
+                and entries[command_index]["source"] != AUTO_LEVEL_SOURCE
             ):
-                self._issue(engine, tick, entries[i])
-                i += 1
-            i = self._level(engine, tick, seat, entries, i)
-        for entry in entries[i:]:
-            self._issue(engine, tick, entry)
-            if unleveled is not None and entry["source"] == SOURCE:
+                self._replay_command(engine, tick, entries[command_index])
+                command_index += 1
+            command_index = self._verify_automatic_skill_upgrades(
+                engine, tick, seat, entries, command_index
+            )
+        for entry in entries[command_index:]:
+            self._replay_command(engine, tick, entry)
+            if pending_seats is not None and entry["source"] == SOURCE:
                 raise _Mismatch(
-                    f"tick {tick}: seat {entry['seat']}'s command {_json(entry['command'])}"
+                    f"tick {tick}: seat {entry['seat']}'s command {_format_json(entry['command'])}"
                     " comes after its skill points auto_level spends"
                 )
 
-    def _unleveled(self, tick: int) -> list[int] | None:
-        """At a round's `tick`, with `auto_level` on, the model seats auto_level has yet
-        to spend the skill points of there, in the runner's order; else `None`."""
+    def _seats_awaiting_skill_points(self, tick: int) -> list[int] | None:
+        """Return seats still due automatic upgrades, or None outside an upgrade round."""
         if not self.auto_level or tick % self.interval:
             return None
         if self.round != tick:
             self.round, self.unleveled = tick, list(self.models)
         return self.unleveled
 
-    def _level(
-        self, engine: Engine, tick: int, seat: int, entries: list[dict[str, Any]], i: int
+    def _verify_automatic_skill_upgrades(
+        self,
+        engine: Engine,
+        tick: int,
+        seat: int,
+        entries: list[dict[str, Any]],
+        command_index: int,
     ) -> int:
-        """Spends `seat`'s skill points at `tick` by the runner's rule (`auto_level`),
-        which must log `entries` from the `i`th on: the index past those it logged."""
+        """Verify one seat’s automatic upgrades and return the next command index."""
         auto_level(engine, seat, self.level_orders[seat])
-        for again in engine.drain_command_log():
-            recorded = entries[i] if i < len(entries) else None
-            if again != recorded:
+        for replayed_command in engine.drain_command_log():
+            recorded = entries[command_index] if command_index < len(entries) else None
+            if replayed_command != recorded:
                 raise _Mismatch(
                     f"tick {tick}: auto_level spends seat {seat}'s skill points as"
-                    f" {_json(again)}, recorded as"
-                    f" {'nothing' if recorded is None else _json(recorded)}"
+                    f" {_format_json(replayed_command)}, recorded as"
+                    f" {'nothing' if recorded is None else _format_json(recorded)}"
                 )
-            i += 1
-        return i
+            command_index += 1
+        return command_index
 
-    def _issue(self, engine: Engine, tick: int, entry: dict[str, Any]) -> None:
-        """Issues `entry` again, which must log as recorded, under a source its seat's
-        player issues commands under; outside `_commands`' auto_level, none is
-        `AUTO_LEVEL_SOURCE`'s."""
+    def _replay_command(self, engine: Engine, tick: int, entry: dict[str, Any]) -> None:
+        """Reissue one command and verify its recorded result and source."""
         seat, command = entry["seat"], entry["command"]
-        what = f"tick {tick}: seat {seat}'s command {_json(command)}"
+        command_description = f"tick {tick}: seat {seat}'s command {_format_json(command)}"
         try:
             engine.issue(seat, command, source=entry["source"])
         except (TypeError, ValueError) as e:
-            raise _Mismatch(f"{what} raised {type(e).__name__}: {e}") from None
-        [again] = engine.drain_command_log()
-        if again != entry:
-            raise _Mismatch(f"{what} logs as {_json(again)}, recorded as {_json(entry)}")
-        source, kind = again["source"], self.kinds[again["seat"]]
+            raise _Mismatch(f"{command_description} raised {type(e).__name__}: {e}") from None
+        [replayed_command] = engine.drain_command_log()
+        if replayed_command != entry:
+            raise _Mismatch(
+                f"{command_description} logs as {_format_json(replayed_command)}, recorded as {_format_json(entry)}"
+            )
+        source, kind = replayed_command["source"], self.kinds[replayed_command["seat"]]
         if source not in SOURCES:
             raise _Mismatch(
-                f'{what} has source {_json(source)}, which is not "agent", "auto_level", or "bot"'
+                f'{command_description} has source {_format_json(source)}, which is not "agent", "auto_level", or "bot"'
             )
         if (source == "bot") != (kind == "bot"):
             raise _Mismatch(
-                f"{what} has source {_json(source)}, and the header says seat"
-                f" {again['seat']} is {_json(kind)}"
+                f"{command_description} has source {_format_json(source)}, and the header says seat"
+                f" {replayed_command['seat']} is {_format_json(kind)}"
             )
         if source == AUTO_LEVEL_SOURCE:
             if not self.auto_level:
                 raise _Mismatch(
-                    f'{what} has source "auto_level", and the header\'s config has it off'
+                    f'{command_description} has source "auto_level", and the header\'s config has it off'
                 )
-            raise _Mismatch(f"{what} is not one auto_level spends for seat {seat} at tick {tick}")
-        if source == SOURCE:
-            issued = {"command": again["command"], "result": again["result"]}
-            self.agent.setdefault((again["seat"], tick), []).append(issued)
-
-    def _snapshot(self, engine: Engine, snap: dict[str, Any]) -> None:
-        tick = snap["tick"]
-        due = 0 if self.last is None else self.last + SNAPSHOT_TICKS
-        # Only the game's end comes between two ticks of the grid.
-        if not (tick == due or self.last is not None and self.last < tick < due):
-            raise _Mismatch(f"no snapshot at tick {due}, before the one at tick {tick}")
-        self._play_to(engine, tick, f"the snapshot at tick {tick}")
-        mine = engine.snapshot()
-        if mine["hash"] != snap["hash"]:
             raise _Mismatch(
-                f"tick {tick}: the state hash is {mine['hash']:#018x},"
-                f" recorded as {_hex(snap['hash'])}"
+                f"{command_description} is not one auto_level spends for seat {seat} at tick {tick}"
             )
-        if mine != snap:
+        if source == SOURCE:
+            issued = {"command": replayed_command["command"], "result": replayed_command["result"]}
+            self.agent.setdefault((replayed_command["seat"], tick), []).append(issued)
+
+    def _verify_snapshot(self, engine: Engine, recorded_snapshot: dict[str, Any]) -> None:
+        """Compare the simulated state and recent events with the recorded checkpoint."""
+        tick = recorded_snapshot["tick"]
+        expected_snapshot_tick = 0 if self.last is None else self.last + SNAPSHOT_TICKS
+        # Only the game's end comes between two ticks of the grid.
+        if not (
+            tick == expected_snapshot_tick
+            or self.last is not None
+            and self.last < tick < expected_snapshot_tick
+        ):
+            raise _Mismatch(
+                f"no snapshot at tick {expected_snapshot_tick}, before the one at tick {tick}"
+            )
+        self._advance_to_tick(engine, tick, f"the snapshot at tick {tick}")
+        simulated_snapshot = engine.snapshot()
+        if simulated_snapshot["hash"] != recorded_snapshot["hash"]:
+            raise _Mismatch(
+                f"tick {tick}: the state hash is {simulated_snapshot['hash']:#018x},"
+                f" recorded as {_format_state_hash(recorded_snapshot['hash'])}"
+            )
+        if simulated_snapshot != recorded_snapshot:
             raise _Mismatch(
                 f"tick {tick}: the snapshot differs from the recorded one, its hash the same"
             )
-        if tick != due and engine.outcome is None:
+        if tick != expected_snapshot_tick and engine.outcome is None:
             raise _Mismatch(f"a snapshot at tick {tick}, off the grid, before the game's end")
-        self._check_events(engine, tick)
+        self._verify_recorded_events(engine, tick)
         self.last = tick
         self.snapshots += 1
 
-    def _check_events(self, engine: Engine, tick: int) -> None:
-        """Checks the events recorded since the last check against the engine's."""
+    def _verify_recorded_events(self, engine: Engine, tick: int) -> None:
+        """Verify all events since the previous checkpoint and clear the pending events."""
         events = engine.events(self.events_checked)
         pairs = itertools.zip_longest(events, self.events)
-        for i, (event, recorded) in enumerate(pairs, self.events_checked):
+        for event_index, (event, recorded) in enumerate(pairs, self.events_checked):
             if event != recorded:
                 raise _Mismatch(
-                    f"tick {tick}: event {i} replays as {_json(event)},"
-                    f" recorded as {_json(recorded)}"
+                    f"tick {tick}: event {event_index} replays as {_format_json(event)},"
+                    f" recorded as {_format_json(recorded)}"
                 )
         self.events_checked += len(events)
         self.events = []
 
-    def _end(self, engine: Engine, outcome: dict[str, Any], stats: list[dict[str, Any]]) -> None:
+    def _verify_match_result(
+        self, engine: Engine, outcome: dict[str, Any], stats: list[dict[str, Any]]
+    ) -> None:
+        """Confirm the winner, ending tick and final statistics for every seat."""
         if engine.outcome is None:
             raise _Mismatch(f"an end line at tick {engine.tick}, where the game has not ended")
         if engine.outcome != outcome:
-            raise _Mismatch(f"the outcome is {_json(engine.outcome)}, recorded as {_json(outcome)}")
-        _check_stats(engine, stats, "the end")
+            raise _Mismatch(
+                f"the outcome is {_format_json(engine.outcome)}, recorded as {_format_json(outcome)}"
+            )
+        _verify_seat_statistics(engine, stats, "the end")
         self.ending = "end"
 
-    def _aborted(self, engine: Engine, tick: int, reason: str, stats: list[dict[str, Any]]) -> None:
+    def _verify_interrupted_match(
+        self, engine: Engine, tick: int, reason: str, stats: list[dict[str, Any]]
+    ) -> None:
+        """Verify the events and seat statistics up to the interruption."""
         if not isinstance(reason, str):
-            raise _Mismatch(f"the aborted line's reason is {_json(reason)}, not text")
-        what = f"the aborted line at tick {tick}"
+            raise _Mismatch(f"the aborted line's reason is {_format_json(reason)}, not text")
+        record_description = f"the aborted line at tick {tick}"
         if tick < engine.tick:
-            raise _Mismatch(f"{what} comes after tick {engine.tick}")
-        due = 0 if self.last is None else self.last + SNAPSHOT_TICKS
-        if tick > due:
-            raise _Mismatch(f"no snapshot at tick {due}, before {what}")
-        self._play_to(engine, tick, what)
-        self._check_events(engine, tick)
-        _check_stats(engine, stats, "the aborted line")
+            raise _Mismatch(f"{record_description} comes after tick {engine.tick}")
+        expected_snapshot_tick = 0 if self.last is None else self.last + SNAPSHOT_TICKS
+        if tick > expected_snapshot_tick:
+            raise _Mismatch(
+                f"no snapshot at tick {expected_snapshot_tick}, before {record_description}"
+            )
+        self._advance_to_tick(engine, tick, record_description)
+        self._verify_recorded_events(engine, tick)
+        _verify_seat_statistics(engine, stats, "the aborted line")
         self.ending = "aborted"
 
-    def _play_to(self, engine: Engine, tick: int, what: str) -> None:
-        """Plays on to `tick`. Before playing a round's tick, the model seats whose turn
-        the commands there did not reach spend their skill points, by the runner's rule,
-        and must spend none, as the replay has none for them. Only a match aborted at a
-        round's tick, in its round, can have stopped before their turns, so that tick is
-        never played."""
+    def _advance_to_tick(self, engine: Engine, tick: int, record_description: str) -> None:
+        """Advance the simulation to the requested tick, completing scheduled skill upgrades."""
         if tick < engine.tick:
-            raise _Mismatch(f"{what} comes after tick {engine.tick}")
+            raise _Mismatch(f"{record_description} comes after tick {engine.tick}")
         while engine.tick < tick and engine.outcome is None:
-            here = engine.tick
-            unleveled = self._unleveled(here)
-            while unleveled:
-                self._level(engine, here, unleveled.pop(0), [], 0)
+            current_tick = engine.tick
+            pending_seats = self._seats_awaiting_skill_points(current_tick)
+            while pending_seats:
+                self._verify_automatic_skill_upgrades(
+                    engine, current_tick, pending_seats.pop(0), [], 0
+                )
             # On to the next round's tick at most, to spend the skill points there first.
-            ahead = (here // self.interval + 1) * self.interval if self.auto_level else tick
-            engine.advance(min(tick, ahead) - here)
+            next_round_tick = (
+                (current_tick // self.interval + 1) * self.interval if self.auto_level else tick
+            )
+            engine.advance(min(tick, next_round_tick) - current_tick)
         if engine.tick != tick:
-            raise _Mismatch(f"the game ends at tick {engine.tick}, before {what}")
+            raise _Mismatch(f"the game ends at tick {engine.tick}, before {record_description}")
 
 
-def _check_stats(engine: Engine, stats: list[dict[str, Any]], where: str) -> None:
-    """Checks each seat's recorded `stats` against the engine's."""
-    for seat, (mine, recorded) in enumerate(itertools.zip_longest(engine.seat_stats(), stats)):
-        if mine != recorded:
+def _verify_seat_statistics(
+    engine: Engine, stats: list[dict[str, Any]], record_description: str
+) -> None:
+    """Compare each seat’s recorded statistics with the simulated match."""
+    for seat, (simulated, recorded) in enumerate(itertools.zip_longest(engine.seat_stats(), stats)):
+        if simulated != recorded:
             raise _Mismatch(
-                f"{where}: seat {seat}'s stats replay as {_json(mine)},"
-                f" recorded as {_json(recorded)}"
+                f"{record_description}: seat {seat}'s stats replay as {_format_json(simulated)},"
+                f" recorded as {_format_json(recorded)}"
             )
 
 
-def _json(value: Any) -> str:
+def _format_json(value: Any) -> str:
+    """Return a compact JSON representation for mismatch reports."""
     return json.dumps(value, separators=(",", ":"))
 
 
-def _hex(value: Any) -> str:
-    return f"{value:#018x}" if isinstance(value, int) else _json(value)
+def _format_state_hash(value: Any) -> str:
+    """Format a state hash for comparison, preserving malformed values in diagnostics."""
+    return f"{value:#018x}" if isinstance(value, int) else _format_json(value)
