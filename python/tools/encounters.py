@@ -252,10 +252,54 @@ def skirmish(stream: TextIO) -> None:
             batch[1] = aim(view.camera.project(victim.position), "q")
 
 
+def landmarks(match: Match, seat: int) -> dict[str, Point]:
+    """Select one of each friendly building by public name for a close-up."""
+    player = match.view(seat).player
+    return {
+        u.name: u.position
+        for u in player.entities
+        if u.kind in ("tower", "core_tower", "barracks", "core") and u.team == player.team
+    }
+
+
+def lineup(stream: TextIO) -> None:
+    """Separate the ten players and center each building with physical camera controls."""
+    for match, batch in drill("lineup", stream, 24):
+        if match.tick == 0:
+            camps = match.terrain.camps
+            for seat, point in enumerate(camps[:5] + camps[6:11]):
+                batch[seat] = tap("zoomin") * 6 + travel(match, point)
+        if match.tick >= 430:
+            for seat in (2, 7):
+                points = list(landmarks(match, seat).values())
+                index = match.tick - 430
+                if index < len(points):
+                    batch[seat] = aim(
+                        match.settings.display.minimap(points[index], match.terrain.size), "mouse1"
+                    )
+
+
+def armory(stream: TextIO) -> None:
+    """Buy and sell every item at the fountain using saved passive gold."""
+    for match, batch in drill("armory", stream, 1200):
+        if 22500 <= match.tick < 22540:
+            offset = match.tick - 22500
+            for index, item in enumerate(match.terrain.items):
+                seat = index % 10
+                start = index // 10 * 20
+                if offset == start:
+                    batch[seat] = buy(match, item.identifier)
+                if offset == start + 10:
+                    batch[seat] = tap("p") + tap("1") + tap("p")
+
+
+SCENARIOS = (lineup, support, duel, jungle, vision, expedition, crossing, skirmish, armory, tour)
+
+
 def record(directory: Path) -> None:
     """Build fresh, independently replayable scenarios in a new location."""
     directory.mkdir(parents=True, exist_ok=False)
-    for scenario in (support, duel, jungle, vision, expedition, crossing, skirmish, tour):
+    for scenario in SCENARIOS:
         with (directory / f"{scenario.__name__}.jsonl").open("x") as stream:
             scenario(stream)
     match_recording(directory)

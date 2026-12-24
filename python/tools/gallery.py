@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pygame
-from encounters import record, waypoints
+from encounters import SCENARIOS, landmarks, record, waypoints
 
 from moba_env._core import TICKS_PER_SEC, Engine
 from moba_env.arena.icons import Icons
@@ -68,7 +68,7 @@ def inventory() -> set[str]:
             raise ValueError("Missing or static pose data")
     if len({pygame.image.tobytes(i, "RGB") for i in icons.tiles.values()}) != len(icons.tiles):
         raise ValueError("Duplicate icon art")
-    return spells | models
+    return spells | models | items
 
 
 def check_event(name: str, match: Match) -> None:
@@ -164,12 +164,55 @@ class Gallery:
             surface = pygame.image.frombytes(match.pixels(seat), match.settings.display.size, "RGB")
             pygame.image.save(surface, str(self.output / f"{recording}-{seat}-{match.tick}.png"))
 
+    def closeups(self, match: Match) -> None:
+        """Center champions and structures instead of counting a distant glimpse."""
+        if match.tick == 405:
+            for seat in range(10):
+                player = match.view(seat).player
+                label = player.champion.name
+                if player.team == "red":
+                    label += " · red"
+                self.capture(match, "lineup", seat, label)
+        if match.tick >= 431:
+            for seat in (2, 7):
+                view = match.view(seat)
+                for name, position in landmarks(match, seat).items():
+                    if all(
+                        abs(a - b) < 0.01 for a, b in zip(view.camera.center, position, strict=True)
+                    ):
+                        self.capture(
+                            match,
+                            "lineup",
+                            seat,
+                            name if view.player.team == "blue" else name + " · red",
+                        )
+
+    def purchases(self, match: Match) -> None:
+        """Require a matching inventory addition and a successful sale for each item."""
+        if match.tick not in (22501, 22511, 22521, 22531):
+            return
+        for seat in range(10):
+            view = match.view(seat)
+            if view.last is None or view.last.tick != match.tick - 1:
+                continue
+            if view.last.action == "buy":
+                item = view.player.items[0]
+                if not item:
+                    raise ValueError("Missing purchased item")
+                self.capture(match, "armory", seat, item)
+            if view.last.action == "sell" and view.player.items[0]:
+                raise ValueError("Item still held after sale")
+
     def replay(self, path: Path) -> None:
         """Collect evidence and run the terminal fingerprint check for one recording."""
         name = path.stem
         with path.open() as stream:
             for match in playback(stream):
                 check_event(name, match)
+                if name == "lineup":
+                    self.closeups(match)
+                if name == "armory":
+                    self.purchases(match)
                 if name == "tour" and match.tick:
                     points = waypoints(match)
                     stage, index = divmod(match.tick - 1, len(points))
@@ -224,7 +267,7 @@ class Gallery:
         report = {
             "presentation": PRESENTATION,
             "content": {
-                "models_and_spells": sorted(expected),
+                "models_and_spells": sorted(expected - {item["id"] for item in catalog["items"]}),
                 "items": [item["id"] for item in catalog["items"]],
                 "walls": len(terrain["walls"]),
                 "brush": len(terrain["bushes"]),
@@ -313,17 +356,7 @@ def main() -> None:
     if args.record:
         record(args.recordings)
     gallery = Gallery(args.output)
-    for name in (
-        "support",
-        "duel",
-        "jungle",
-        "vision",
-        "expedition",
-        "crossing",
-        "skirmish",
-        "tour",
-        "match",
-    ):
+    for name in [scenario.__name__ for scenario in SCENARIOS] + ["match"]:
         gallery.replay(args.recordings / f"{name}.jsonl")
     gallery.write(expected)
 

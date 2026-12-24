@@ -86,13 +86,13 @@ The game publishes motion (heading, aim, normalized attack wind-up, shield HP an
 Run from the fork root with fresh output directories.
 
 ```sh
-.venv/bin/python python/tools/gallery.py --record runs/evidence runs/showcase
+.venv/bin/python python/tools/gallery.py --record runs/evidence runs/basin-final
 .venv/bin/python -m moba_env.arena --replay runs/evidence/duel.jsonl --seat 5 --capture 623 --output runs/duel
 .venv/bin/python -m moba_env.arena --replay runs/evidence/match.jsonl --seat 2
 .venv/bin/python python/tools/score_replay.py runs/evidence/match.jsonl
 ```
 
-Open [the local gallery](../../../runs/showcase/index.html) and hover a clip to play at 20 Hz. Each caption gives the recording, seat and starting tick. The JSON report checks the engine inventory and detected player evidence. Only `match` is a complete five-a-side bot game. The other recordings stage specific encounters through normal inputs. The map tour visits the same landmarks from both teams at three zooms. Omit `--record` and choose a new output directory to reuse recordings. The full gallery needs about 750 MiB.
+Open [the local gallery](../../../runs/basin-final/index.html) and hover a clip to play at 20 Hz. Each caption gives the recording, seat and starting tick. The JSON report checks the engine inventory and detected player evidence. The armory drill buys and sells all catalog items. The lineup shows both teams and their buildings at close range. Only `match` is a complete five-a-side bot game. The other recordings stage specific encounters through normal inputs. The map tour visits the same landmarks from both teams at three zooms. Omit `--record` and choose a new output directory to reuse recordings. The full gallery needs about 800 MiB.
 
 The scoring check takes seat 2 at ticks 1300–1600 and carries previous labels forward as a deliberately simple prediction. It scores visible attack phases and casts, joins adjacent visible homing shots and impacts by observed source and victim, excludes ambiguous duplicates and measures health-fraction and cooldown errors with availability masks. These are alignment checks. The predictor uses previous labels, so its score says nothing about a vision model.
 

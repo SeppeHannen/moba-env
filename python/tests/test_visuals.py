@@ -134,3 +134,36 @@ def test_visual_seed_validation() -> None:
     """Reject invalid appearance settings before any draw."""
     with pytest.raises(ValueError, match="visual seed"):
         Settings(visual_seed=-1)
+
+
+def test_unseen_wall_crossing_and_brush() -> None:
+    """Check that the caster enters sight without revealing the hidden origin."""
+    game = Match(Settings())
+
+    def move(point: tuple[float, float]) -> tuple[Input, ...]:
+        """Walk through the minimap to a known side of the pit."""
+        return aim(game.settings.display.minimap(point, game.terrain.size), "mouse3")
+
+    game.step(
+        {
+            2: (Input("down", "ctrl"), *tap("e"), Input("up", "ctrl")) + move((4200, 6880)),
+            7: move((4200, 7500)),
+        }
+    )
+    while game.tick < 800:
+        game.step({})
+    assert not any(u.seat == 2 for u in game.view(7).player.entities)
+    game.step({2: aim(game.view(2).camera.project((4200, 7270)), "e")})
+    seen = next(u for u in game.view(7).player.entities if u.seat == 2)
+    assert seen.position == pytest.approx((4200.0, 7270.0))
+    assert seen.motion and not seen.motion.moving and seen.motion.heading == (0.0, 0.0)
+    assert all(c.action != "Blink" for c in game.view(7).player.recent)
+    assert any(c.action == "Blink" for c in game.view(2).player.recent)
+    game.step({2: move((5000, 6200)), 7: move((5340, 6200))})
+    while game.tick < 1030:
+        game.step({})
+    assert not any(u.seat == 2 for u in game.view(7).player.entities)
+    game.step({7: move((5050, 6160))})
+    while game.tick < 1100:
+        game.step({})
+    assert any(u.seat == 2 for u in game.view(7).player.entities)
