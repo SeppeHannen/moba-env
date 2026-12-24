@@ -59,6 +59,7 @@ is not checked.
 import dataclasses
 import itertools
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -99,63 +100,53 @@ class VerifyReport:
 
 
 def verify_replay(path: Path) -> VerifyReport:
-    """Replay the match and report the first difference. Unreadable files raise OSError."""
-    verifier = _ReplayVerifier()
-    mismatch = None
-    line_number = 0
-    with path.open("rb") as stream:
-        for line_number, encoded_line in enumerate(stream, 1):
-            mismatch = verifier.verify_next_line(encoded_line)
-            if mismatch is not None:
-                mismatch = f"line {line_number}: {mismatch}"
-                break
-    if mismatch is None and verifier.ending is None:
-        mismatch = (
-            f"the replay stops after line {line_number} without an end or aborted line"
-            if line_number
-            else "the replay is empty"
-        )
-    directory = path.parent / "transcripts"
+    """Check whether replaying the recorded commands produces the same match."""
+    simulation = _MatchSimulation()
+    first_difference = simulation.compare_with_recorded_match(path)
+
+    transcripts = path.parent / "transcripts"
     transcript_lines_checked = None
     notes = []
-    if directory.is_dir():
+    if transcripts.is_dir():
         transcript_lines_checked = 0
-        if mismatch is None:
-            reparse_replies = verifier.harness_version == HARNESS_VERSION
+        if first_difference is None:
+            reparse_replies = simulation.harness_version == HARNESS_VERSION
             if not reparse_replies:
                 notes.append(
                     "transcripts recorded with harness version"
-                    f" {_format_json(verifier.harness_version)}, this is {HARNESS_VERSION}: not re-parsed"
+                    f" {_format_json(simulation.harness_version)}, this is {HARNESS_VERSION}: not re-parsed"
                 )
-            transcript_lines_checked, mismatch = _verify_transcripts(
-                verifier, directory, reparse_replies
+            transcript_lines_checked, first_difference = (
+                _compare_player_decisions_with_replayed_commands(
+                    simulation, transcripts, reparse_replies
+                )
             )
     return VerifyReport(
-        ok=mismatch is None,
-        ticks=verifier.ticks,
-        snapshots_checked=verifier.snapshots,
+        ok=first_difference is None,
+        ticks=simulation.ticks,
+        snapshots_checked=simulation.snapshots,
         transcript_lines=transcript_lines_checked,
-        mismatches=[] if mismatch is None else [mismatch],
+        mismatches=[] if first_difference is None else [first_difference],
         notes=notes,
     )
 
 
-def _verify_transcripts(
-    verifier: "_ReplayVerifier", directory: Path, reparse_replies: bool
+def _compare_player_decisions_with_replayed_commands(
+    simulation: "_MatchSimulation", directory: Path, reparse_replies: bool
 ) -> tuple[int, str | None]:
     """Return the number of verified transcript lines and the first mismatch, if any."""
-    assert verifier.engine is not None
-    catalog = Catalog(verifier.engine.catalog())
-    unread = {key: list(entries) for key, entries in verifier.agent.items()}
+    assert simulation.engine is not None
+    catalog = Catalog(simulation.engine.catalog())
+    unread = {key: list(entries) for key, entries in simulation.agent.items()}
     # The ticks of the rounds, each a line in every model seat's transcript; the round an
     # aborted match stopped in, last, may have lines for some seats only.
-    end = verifier.engine.tick
-    rounds = list(range(0, end, verifier.interval))
+    end = simulation.engine.tick
+    rounds = list(range(0, end, simulation.interval))
     required = len(rounds)
-    if verifier.ending == "aborted" and end % verifier.interval == 0:
+    if simulation.ending == "aborted" and end % simulation.interval == 0:
         rounds.append(end)
     transcript_lines_checked = 0
-    for seat, kind in enumerate(verifier.kinds):
+    for seat, kind in enumerate(simulation.kinds):
         path = directory / f"seat-{seat}.jsonl"
         name = f"transcripts/{path.name}"
         if not path.exists():
@@ -184,7 +175,7 @@ def _verify_transcripts(
                 f"{where}, and seat {seat}'s round at tick {rounds[line_number]} has no line",
             )
     for (seat, tick), entries in sorted(unread.items()):
-        if verifier.ending == "aborted" and tick == verifier.engine.tick:
+        if simulation.ending == "aborted" and tick == simulation.engine.tick:
             continue
         return transcript_lines_checked, (
             f"the replay has seat {seat}'s commands at tick {tick}, {_format_json(entries)},"
@@ -245,8 +236,23 @@ class _Mismatch(Exception):
     """The replay differs from what the engine plays, as the message says."""
 
 
-class _ReplayVerifier:
-    """Track the simulated match and the records verified so far."""
+def _read_match_records(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
+    """Read match records in play order, retaining the source line for each comparison."""
+    with path.open("rb") as recording:
+        for line_number, encoded_line in enumerate(recording, 1):
+            try:
+                record = json.loads(encoded_line)
+            except (ValueError, RecursionError) as error:
+                raise _Mismatch(f"line {line_number}: not valid JSON") from error
+            if not isinstance(record, dict):
+                raise _Mismatch(f"line {line_number}: not a JSON object")
+            if "type" not in record:
+                raise _Mismatch(f"line {line_number}: a line without a type")
+            yield line_number, record
+
+
+class _MatchSimulation:
+    """Recreate a match from its initial settings and recorded player commands."""
 
     def __init__(self) -> None:
         """Start verification with no recorded header or confirmed snapshots."""
@@ -281,48 +287,55 @@ class _ReplayVerifier:
         """Return the tick of the last verified snapshot, or zero before the first."""
         return 0 if self.last is None else self.last
 
-    def verify_next_line(self, encoded_line: bytes) -> str | None:
-        """Apply the next recorded line and return a mismatch description or None on success."""
+    def compare_with_recorded_match(self, path: Path) -> str | None:
+        """Replay the commands and return the first difference in state, events or outcome."""
+        line_number = 0
         try:
-            line = json.loads(encoded_line)
-        except (ValueError, RecursionError):
-            return "not valid JSON"
-        if not isinstance(line, dict):
-            return "not a JSON object"
-        try:
-            self._apply_record(line)
-        except _Mismatch as e:
-            return str(e)
-        except (KeyError, TypeError, ValueError, RecursionError) as e:
-            return f"malformed {line['type']} line: {type(e).__name__}: {e}"
+            for line_number, record in _read_match_records(path):
+                self._reproduce_recorded_play(record, line_number)
+        except _Mismatch as difference:
+            return str(difference)
+        if line_number == 0:
+            return "the replay is empty"
+        if self.ending is None:
+            return f"the replay stops after line {line_number} without an end or aborted line"
         return None
 
-    def _apply_record(self, line: dict[str, Any]) -> None:
-        """Apply one decoded record in match order or raise a mismatch."""
-        if "type" not in line:
-            raise _Mismatch("a line without a type")
-        kind = line["type"]
+    def _reproduce_recorded_play(self, record: dict[str, Any], line_number: int) -> None:
+        """Trace a simulation difference or malformed record to its source line."""
+        try:
+            self._apply_match_record(record)
+        except _Mismatch as difference:
+            raise _Mismatch(f"line {line_number}: {difference}") from difference
+        except (KeyError, TypeError, ValueError, RecursionError) as error:
+            raise _Mismatch(
+                f"line {line_number}: malformed {record['type']} line: {type(error).__name__}: {error}"
+            ) from error
+
+    def _apply_match_record(self, record: dict[str, Any]) -> None:
+        """Run recorded commands and compare their effects at checkpoints and match end."""
+        kind = record["type"]
         if self.engine is None:
             if kind != "header":
                 raise _Mismatch(
                     f"the replay starts with a {_format_json(kind)} line, not its header"
                 )
-            self.engine = self._create_engine_from_header(line)
+            self.engine = self._create_engine_from_header(record)
         elif self.ending is not None:
             raise _Mismatch(f"a {_format_json(kind)} line after the {self.ending} line")
         elif kind == "header":
             raise _Mismatch("a second header")
         elif kind == "commands":
-            self._replay_commands(self.engine, line["tick"], line["entries"])
+            self._replay_commands(self.engine, record["tick"], record["entries"])
         elif kind == "event":
-            self.events.append({"tick": line["tick"], "event": line["event"]})
+            self.events.append({"tick": record["tick"], "event": record["event"]})
         elif kind == "snapshot":
-            self._verify_snapshot(self.engine, {k: v for k, v in line.items() if k != "type"})
+            self._verify_snapshot(self.engine, {k: v for k, v in record.items() if k != "type"})
         elif kind == "end":
-            self._verify_match_result(self.engine, line["outcome"], line["seat_stats"])
+            self._verify_match_result(self.engine, record["outcome"], record["seat_stats"])
         elif kind == "aborted":
             self._verify_interrupted_match(
-                self.engine, line["tick"], line["reason"], line["seat_stats"]
+                self.engine, record["tick"], record["reason"], record["seat_stats"]
             )
         else:
             raise _Mismatch(f"unknown line type {_format_json(kind)}")
