@@ -29,8 +29,10 @@ pub(crate) fn terrain(game: &Game) -> Terrain {
         .flat_map(|champion| &champion.abilities)
         .map(|a| {
             let (radius, width) = match &a.effect {
-                AbilityEffect::Landslide(p) => (p.radius, 0.),
-                AbilityEffect::Bramble(p) => (p.radius, 0.),
+                AbilityEffect::Landslide(p) => {
+                    (p.radius + game.balance().combat.champion_radius, 0.)
+                }
+                AbilityEffect::Bramble(p) => (p.radius + game.balance().combat.champion_radius, 0.),
                 AbilityEffect::GravityWell(p) => (p.radius, 0.),
                 AbilityEffect::Starfall(p) => (p.radius, 0.),
                 AbilityEffect::Sanctuary(p) => (p.radius, 0.),

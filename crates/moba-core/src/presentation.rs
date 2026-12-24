@@ -103,7 +103,7 @@ impl Game {
     /// Translate a currently visible unit to the same id as the public observation.
     pub fn visible_id(&self, team: Team, id: UnitId) -> Option<UnitId> {
         self.unit(id)
-            .filter(|u| u.visible_to[team.index()])
+            .filter(|u| vision::sees_actor(self, team, u))
             .map(|_| TeamIds::new(self, team).view(id))
     }
 
@@ -113,13 +113,16 @@ impl Game {
             return;
         }
         for team in Team::ALL {
-            let Some(u) = self.unit(actor).filter(|u| u.visible_to[team.index()]) else {
+            let Some(u) = self
+                .unit(actor)
+                .filter(|u| vision::sees_actor(self, team, u))
+            else {
                 continue;
             };
             let to = match target {
                 CastTarget::Unit(id) => self
                     .unit(id)
-                    .filter(|v| v.visible_to[team.index()])
+                    .filter(|v| vision::sees_actor(self, team, v))
                     .map(|v| v.pos),
                 CastTarget::Point(p)
                     if u.team == Some(team) || vision::sees_point(self, team, p) =>
@@ -212,7 +215,7 @@ pub(crate) fn publish(game: &mut Game, old: &[Before]) {
                 if u.hp > past.hp + 2. && past.alive {
                     note("heal", u.hp - past.hp);
                 }
-                if past.shield > shield(u) && past.hp >= u.hp {
+                if past.shield > 0. && shield(u) == 0. {
                     note("shield_end", past.shield - shield(u));
                 }
                 if let Some(c) = u.champion() {
@@ -224,7 +227,7 @@ pub(crate) fn publish(game: &mut Game, old: &[Before]) {
                     }
                 }
             }
-            if !u.alive || !u.visible_to[index] {
+            if !u.alive || !vision::sees_actor(game, team, u) {
                 continue;
             }
             let key = ids.view(u.id);

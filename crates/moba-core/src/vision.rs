@@ -127,6 +127,13 @@ pub fn sees_point(game: &Game, team: Team, p: Vec2) -> bool {
         .any(|s| reaches(grid, s, p, 0.0, bush))
 }
 
+/// Require the last published identity and sight of the current position. This
+/// also protects transient events after movement but before the next vision phase.
+pub(crate) fn sees_actor(game: &Game, team: Team, u: &Unit) -> bool {
+    u.visible_to[team.index()]
+        && (u.team == Some(team) || seen_by(&game.map.grid, &game.vision_sources[team.index()], u))
+}
+
 /// Vision phase: sets every unit's `visible_to`. A team always sees its own units
 /// and every structure, alive or not. It sees another unit that outlasts this tick
 /// (`outlasts`) and is revealed (`StatusKind::Revealed`) or within the sight radius

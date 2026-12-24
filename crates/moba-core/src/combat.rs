@@ -273,9 +273,15 @@ fn take_finished_windups(game: &mut Game) -> Vec<Landing> {
                 on_hit,
                 projectile_speed: attack_profile(game, u).and_then(|p| p.projectile_speed),
             });
-            game.units[i]
-                .statuses
-                .retain(|s| !matches!(s.kind, StatusKind::EmpoweredAttack { .. }));
+            if u.statuses
+                .iter()
+                .any(|s| matches!(s.kind, StatusKind::EmpoweredAttack { .. }))
+            {
+                game.signal(u.id, crate::orders::CastTarget::Unit(target), "empowered");
+                game.units[i]
+                    .statuses
+                    .retain(|s| !matches!(s.kind, StatusKind::EmpoweredAttack { .. }));
+            }
         }
         game.units[i].attack.windup_done_at = None;
     }
@@ -550,6 +556,9 @@ impl Game {
             && damage > 0.0
         {
             jungle::record_attacker(self, target, source);
+        }
+        if absorbed > 0. {
+            self.signal(target, crate::orders::CastTarget::None, "absorb");
         }
         if self.units[ti].hp <= 0.0 {
             // Recorded for every hit that lands at zero HP, so same-tick hits all count.
