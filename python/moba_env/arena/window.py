@@ -13,6 +13,7 @@ from moba_env._core import TICKS_PER_SEC
 
 from .camera import Display, Point
 from .controls import KEYS, Input, Inputs, tap
+from .fog import Fog
 from .match import Match, Settings
 from .observations import save
 from .render import Renderer
@@ -106,9 +107,7 @@ def show(frames: Iterator[Match], seat: int, inputs: list[Input] | None, output:
         pygame.display.quit()
 
 
-def capture(
-    renderer: Renderer, settings: Settings, view: View, fog: list[bool], output: Path
-) -> None:
+def capture(renderer: Renderer, settings: Settings, view: View, fog: Fog, output: Path) -> None:
     """Render the requested boundary independently of fractional window poses."""
     save(settings, view, renderer.draw(view, fog), output)
 

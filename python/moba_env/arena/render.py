@@ -5,6 +5,7 @@ import pygame
 from .camera import Display
 from .controls import hover_target
 from .effects import Effects
+from .fog import Fog
 from .hud import Hud
 from .view import Map, View
 from .world import World
@@ -18,12 +19,12 @@ class Renderer:
         self.effects = Effects(self.image, terrain, visual_seed)
         self.hud = Hud(self.image, terrain)
 
-    def draw(self, view: View, visibility: list[bool], fraction: float = 0.0) -> bytes:
+    def draw(self, view: View, fog: Fog, fraction: float = 0.0) -> bytes:
         """Render the seat view, effects, and interface in screen order."""
         self.world.fraction = fraction
         units = list(view.bar_units)
         hover = hover_target(view)
-        self.image.blit(self.world.draw(view, visibility, units, hover), (0, 0))
+        self.image.blit(self.world.draw(view, fog, units, hover), (0, 0))
         self.effects.draw(view, units)
         positions = view.bar_positions()
         self.hud.nameplates(view, units, positions)

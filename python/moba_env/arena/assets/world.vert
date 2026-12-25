@@ -1,5 +1,7 @@
 #version 330
 uniform mat4 projection;
+uniform vec4 fogTransform;
+out vec2 fogUV;
 uniform mat4 bones[9];
 uniform bool shadow;
 uniform float outline;
@@ -25,6 +27,7 @@ void main(){
         p.xy+=vec2(.36,-.21)*p.z;
         p.z=2.;
     }
+    fogUV=p.xy*fogTransform.xy+fogTransform.zw;
     gl_Position=projection*vec4(p,1.);
     direction=n;
     color=pigment.r<0.?appearance.yzw:pigment;

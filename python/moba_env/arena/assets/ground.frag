@@ -2,7 +2,7 @@
 uniform sampler2D atlas;
 uniform sampler2D sight;
 uniform sampler2D textureDetail;
-uniform vec2 size;
+in vec2 fogUV;
 uniform float light;
 uniform float time;
 in vec2 uv;
@@ -46,7 +46,7 @@ void main(){
         result=vec4(color,1.);
         return;
     }
-    float seen=texture(sight,gl_FragCoord.xy/size).r;
-    color=mix(color*vec3(.22,.31,.38)+vec3(.018,.035,.075),color,seen);
+    float seen=texture(sight,fogUV).r;
+    color=mix(color*vec3(.39,.46,.54)+vec3(.014,.028,.058),color,seen);
     result=vec4(color,1.);
 }

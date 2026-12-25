@@ -10,10 +10,11 @@ from moba_env._core import Engine
 
 from .camera import Display, Point
 from .controls import Controls, Input, Inputs
+from .fog import Fog, sample_fog
 from .view import Map, Player, View, Wire, observe, read_map
 
 DRILL_SECONDS = 420
-PRESENTATION = "basin-12 / assets-5"
+PRESENTATION = "basin-13 / assets-5"
 
 
 class Drill(Struct, frozen=True, forbid_unknown_fields=True):
@@ -134,12 +135,10 @@ class Match:
             )
         return self._controls[seat].view(self._players[seat])
 
-    def scene(self, seat: int) -> tuple[View, list[bool]]:
+    def scene(self, seat: int) -> tuple[View, Fog]:
         """Detach a seat snapshot and its fog samples before advancing simulation."""
-        from .landscape import fog_points
-
         view = self.view(seat)
-        return view, self._engine.sight(seat, fog_points(view.camera))
+        return view, sample_fog(view.camera, lambda points: self._engine.sight(seat, points))
 
     def pixels(self, seat: int) -> bytes:
         """Render the current seat without advancing time or exposing the engine."""

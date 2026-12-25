@@ -7,7 +7,7 @@ from random import Random
 
 import pygame
 
-from .camera import Camera, Point
+from .camera import Point
 from .models import TEAMS, Color, shade
 from .view import Map
 
@@ -21,16 +21,6 @@ class Prop:
     scale: float
     yaw: float
     team: str | None = None
-
-
-def fog_points(camera: Camera) -> list[Point]:
-    """Sample pixel centers on a 48 by 27 team-visibility grid."""
-    width, height = camera.display.size
-    return [
-        camera.ground(((x + 0.5) * width / 48, (y + 0.5) * height / 27))
-        for y in range(27)
-        for x in range(48)
-    ]
 
 
 def inside(p: Point, outline: tuple[Point, ...]) -> bool:

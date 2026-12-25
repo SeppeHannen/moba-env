@@ -1,6 +1,6 @@
 #version 330
 uniform sampler2D sight;
-uniform vec2 size;
+in vec2 fogUV;
 uniform vec3 sun;
 uniform bool shadow;
 uniform float outline;
@@ -30,7 +30,7 @@ void main(){
     finalColor+=vec3(.09,.12,.17)*bounce+vec3(.95,.83,.62)*polish*(.065+.36*metallic);
     finalColor+=mix(vec3(.07,.13,.17),vec3(.3,.27,.15),top)*rim;
     if(!scenery) finalColor=mix(finalColor,finalColor*vec3(1.09,1.06,1.12),smoothstep(.5,2.,height));
-    if(scenery) finalColor=mix(.28*finalColor+vec3(.01,.036,.081),finalColor,texture(sight,gl_FragCoord.xy/size).r);
+    if(scenery) finalColor=mix(.45*finalColor+vec3(.01,.028,.064),finalColor,texture(sight,fogUV).r);
     if(inBrush) finalColor=finalColor*vec3(.76,.91,1.)+vec3(.04,.18,.15)*rim;
     result=vec4(finalColor,1.);
 }

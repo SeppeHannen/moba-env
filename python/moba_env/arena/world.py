@@ -12,6 +12,7 @@ import pygame
 
 from .animation import pose, remnants
 from .camera import Display
+from .fog import Fog
 from .landscape import Basin
 from .models import TEAMS
 from .view import Entity, Map, View
@@ -71,7 +72,6 @@ class World:
         uniform(self.ground, "light").value = 1.0 + 0.065 * sin(seed)
         uniform(self.figure, "sun").value = (-0.55 + 0.24 * cos(seed), 0.33, 0.79)
         for stage in (self.ground, self.figure):
-            uniform(stage, "size").value = size
             uniform(stage, "sight").value = 1
         self.quad = self.device.vertex_array(self.ground, [])
         basin = Basin(terrain, seed)
@@ -81,8 +81,7 @@ class World:
         )
         self.atlas.repeat_x = self.atlas.repeat_y = False
         self.atlas.build_mipmaps()
-        self.fog = self.device.texture((48, 27), 1)
-        self.fog.repeat_x = self.fog.repeat_y = False
+        self.sight: gl.Texture | None = None
         noise = np.random.default_rng(seed).integers(0, 256, (512, 512, 2), dtype=np.uint8)
         self.grain = self.device.texture((512, 512), 2, noise.tobytes())
         self.grain.build_mipmaps()
@@ -111,7 +110,19 @@ class World:
             self.clips = {k: archive[k].transpose(0, 1, 3, 2).copy() for k in archive.files}
         self.rest = np.tile(np.eye(4, dtype="f4"), (self.clips["idle"].shape[1], 1, 1))
 
-    def background(self, view: View, visibility: list[bool]) -> None:
+    def apply_fog(self, fog: Fog) -> None:
+        """Share one map-aligned texture across ground and foliage, resizing on zoom."""
+        if self.sight is None or self.sight.size != fog.size:
+            if self.sight is not None:
+                self.sight.release()
+            self.sight = self.device.texture(fog.size, 1)
+            self.sight.repeat_x = self.sight.repeat_y = False
+        self.sight.write(fog.texture())
+        self.sight.use(1)
+        for stage in (self.ground, self.figure):
+            uniform(stage, "fogTransform").value = fog.transform()
+
+    def background(self, view: View, fog: Fog) -> None:
         """Draw the atlas and instanced public foliage with team fog."""
         self.target.use()
         self.target.clear(0.039, 0.086, 0.129, 1.0)
@@ -121,8 +132,7 @@ class World:
         for stage in (self.ground, self.figure):
             uniform(stage, "projection").write(projection)
         self.atlas.use(0)
-        self.fog.write(bytes(255 if v else 0 for v in visibility))
-        self.fog.use(1)
+        self.apply_fog(fog)
         self.grain.use(2)
         uniform(self.ground, "time").value = (view.player.tick + self.fraction) / 20
         self.quad.render(mode=gl.TRIANGLE_STRIP, vertices=4)
@@ -145,10 +155,10 @@ class World:
                 self.geometry[name].render(instances=len(batch))
 
     def draw(
-        self, view: View, visibility: list[bool], units: list[Entity], hover: Entity | None
+        self, view: View, fog: Fog, units: list[Entity], hover: Entity | None
     ) -> pygame.Surface:
         """Depth-test all visible bodies and read back a top-down RGB buffer."""
-        self.background(view, visibility)
+        self.background(view, fog)
         bodies = [*units, *self.edge_structures(view), *remnants(view)]
         uniform(self.figure, "scenery").value = False
         for shadow in (True, False):

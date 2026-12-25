@@ -616,3 +616,64 @@ def test_enemy_minion_health_over_friendly_wave(seat: int) -> None:
         scene = replace(view, camera=camera, player=replace(view.player, entities=units))
         assert {u.identity for u in labels(scene).units if u.health_visible} == {enemy.identity}
         assert pick(replace(scene, cursor=scene.bar_positions()[enemy.identity])) == enemy
+
+
+def test_ground_fog_stays_on_the_map_during_a_pan() -> None:
+    """Track the same terrain pixels across a ten-pixel pan through a fixed sight edge."""
+    from dataclasses import replace
+
+    import numpy as np
+    import pygame
+
+    from moba_env.arena.fog import sample_fog
+    from moba_env.arena.world import World
+
+    game = Match(Settings())
+    display = game.settings.display
+    world = World(game.terrain, display, 1)
+    world.props.clear()
+    view = game.view(2)
+
+    def terrain_row(camera: Camera, boundary: int = 6000) -> np.ndarray:
+        """Shade a straight sight edge through the middle of the lane."""
+        fog = sample_fog(camera, lambda points: [x < boundary for x, _ in points])
+        surface = world.draw(replace(view, camera=camera), fog, [], None)
+        return pygame.surfarray.array3d(surface)[:, 270].astype(int)
+
+    camera = Camera(display, (6000, 6000))
+    shifted = replace(camera, center=camera.ground((490, 270)))
+    original = terrain_row(camera)[400:560]
+    panned = terrain_row(shifted)[390:550]
+    assert np.abs(original - panned).max() <= 3
+    clear = terrain_row(camera, 12000)[400:560]
+    assert np.array_equal(original[:20], clear[:20])
+    assert original[-20:].mean() < 0.75 * clear[-20:].mean()
+    for zoom in (0.7, 1.65):
+        terrain_row(replace(camera, zoom=zoom))
+    assert np.array_equal(original, terrain_row(camera)[400:560])
+
+
+def test_fog_transition_is_fixed_to_world_coordinates() -> None:
+    """Check both axes, including a change of patch origin and zoom near a corner."""
+    from moba_env.arena.fog import sample_fog
+
+    def sight_at(camera: Camera, point: tuple[int, int]) -> int:
+        """Read a texture sample at the ground coordinate shared by all cameras."""
+        fog = sample_fog(camera, lambda points: [x < 128 and y < 128 for x, y in points])
+        scale_x, scale_y, offset_x, offset_y = fog.transform()
+        width, height = fog.size
+        x = (point[0] * scale_x + offset_x) * width
+        y = (point[1] * scale_y + offset_y) * height
+        assert x == pytest.approx(int(x) + 0.5)
+        assert y == pytest.approx(int(y) + 0.5)
+        return fog.texture()[int(y) * width + int(x)]
+
+    cameras = (
+        Camera(Display(450, 180), (0, 0), 0.7),
+        Camera(Display(), (317, 190), 1.65),
+    )
+    for camera in cameras:
+        edge = sight_at(camera, (128, 128))
+        assert 0 < edge < sight_at(camera, (64, 64)) < 255
+        assert sight_at(camera, (0, 256)) == 0
+    assert sight_at(cameras[0], (128, 128)) == sight_at(cameras[1], (128, 128))
