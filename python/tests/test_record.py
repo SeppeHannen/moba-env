@@ -1078,7 +1078,7 @@ DAMAGES: dict[str, tuple[Any, str]] = {
     # Rules changed since: the verifier says so before replaying anything.
     "other rules": (
         changed("header", None, lambda line: line.update(rules_version=line["rules_version"] - 1)),
-        "line 1: recorded with rules version 1, this engine is 2",
+        "line 1: recorded with rules version 2, this engine is 3",
     ),
     "rules missing": (changed("header", None, lambda line: line.pop("rules_version")), "KeyError"),
     "other map": (

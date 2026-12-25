@@ -8,7 +8,7 @@
 //! fails to compile here until it is hashed or listed as left out.
 
 use crate::abilities::{
-    AbilityDef, AbilityEffect, PendingCast, PendingSummoner, Summoner, Targeting,
+    AbilityDef, AbilityEffect, CastOrigin, PendingCast, PendingSummoner, Summoner, Targeting,
 };
 use crate::balance::{
     Balance, CombatBalance, ControllerBalance, EconomyBalance, JungleBalance, MinionBalance,
@@ -80,7 +80,8 @@ impl Game {
     /// jungle timers; the next unit id and each seat's champion id; and per team, its
     /// sightings, its vision sources, and the units it saw go.
     ///
-    /// It leaves out only the map, which is always the standard map and never changes;
+    /// The drill seat and lane are hashed. Presentation history and passive income
+    /// diagnostics are outputs only. The hash also omits the map, which is always the standard map and never changes;
     /// the tie key, which `Game::new` derives from the hashed seed; and each team's
     /// sighting index, the inverse of its first-seen order, which is hashed. The tie
     /// key caches the seed: ties are keyed by the seed at construction, so
@@ -112,6 +113,7 @@ impl Game {
             seen_going,
             // Pure output, never read by game mechanics.
             history: _,
+            drill,
             tie_key: _,
         } = self;
         let GameConfig {
@@ -124,9 +126,12 @@ impl Game {
             balance,
         } = config;
         let h = &mut StateHasher::new();
-        // Preserve the byte stream of scripted rules v1.
+        // Separate player rules from the scripted domain.
         if *player_controls {
             feed!(h; 0x41524e31_u32, true);
+        }
+        if let Some(exercise) = drill {
+            feed!(h; 0x4641524d_u32, exercise.seat, exercise.lane);
         }
         feed!(h; tick, seed, max_game_secs, spawn_waves, spawn_jungle, spawn_objectives);
         feed!(h; balance, units, projectiles, zones, events, pings, outcome, teams);
@@ -346,16 +351,17 @@ fingerprint_fields! {
     }
     ItemSlot { id, count }
     StructureState { kind, respawn_at, ramp, last_target }
-    MinionState { kind, lane, waypoint, aggro_target, leash_origin, returning_since }
+    MinionState { kind, wave, file_offset, lane, waypoint, aggro_target, leash_origin, returning_since }
     MonsterState { kind, camp, home, leash_target, attackers, resetting }
     WardState { kind, owner, expires_at }
     Status { kind, expires_at, source }
     AttackState { target, windup_done_at, next_attack_at }
     Dash { dest, speed, strike }
-    Strike { damage, missing_hp_ratio, dtype, on_hit }
+    CastOrigin {slot, release}
+    Strike { cast, damage, missing_hp_ratio, dtype, on_hit }
     Projectile { owner, team, pos, speed, kind }
     Zone {
-        team,
+        cast, team,
         area,
         starts_at,
         ends_at,
@@ -365,7 +371,7 @@ fingerprint_fields! {
         source,
         follows_source,
     }
-    Hit { source, target, damage, dtype, on_hit }
+    Hit { cast, source, target, damage, dtype, on_hit }
     PendingCast { caster, slot, rank, target, release_at }
     PendingSummoner { caster, spell, target }
     Ping { seat, pos, kind, tick }
@@ -485,6 +491,7 @@ impl Fingerprint for ProjectileKind {
                 on_hit,
             } => feed!(h; 0u32, target, damage, dtype, on_hit),
             ProjectileKind::Line {
+                cast,
                 dir,
                 remaining,
                 width,
@@ -492,7 +499,7 @@ impl Fingerprint for ProjectileKind {
                 damage,
                 dtype,
                 on_hit,
-            } => feed!(h; 1u32, dir, remaining, width, hits, damage, dtype, on_hit),
+            } => feed!(h; 1u32, cast, dir, remaining, width, hits, damage, dtype, on_hit),
         }
     }
 }
@@ -869,6 +876,7 @@ mod tests {
         };
         let line = Projectile {
             kind: ProjectileKind::Line {
+                cast: None,
                 dir: Vec2::new(1.0, 0.0),
                 remaining: 800.0,
                 width: 60.0,
@@ -985,6 +993,7 @@ mod tests {
         let mut g = sandbox();
         let me = g.champion_id(Seat(0));
         let circle = Zone {
+            cast: None,
             team: Team::Blue,
             area: Area::Circle {
                 center: open_point(0),
@@ -1100,6 +1109,7 @@ mod tests {
             },
             speed: 1200.0,
             strike: Some(Strike {
+                cast: None,
                 damage: 60.0,
                 missing_hp_ratio: 0.0,
                 dtype: DamageType::Physical,
@@ -1171,6 +1181,7 @@ mod tests {
             target: CastTarget::Point(open_point(0)),
         });
         g.pending_hits.push(Hit {
+            cast: None,
             source: me,
             target: enemy,
             damage: 30.0,

@@ -152,6 +152,7 @@ pub(crate) fn plan_summoner(game: &Game, s: &PendingSummoner, out: &mut Vec<Effe
     match (s.spell, s.target) {
         (Summoner::Flash, CastTarget::Point(to)) => out.push(Effect::Teleport { unit: me.id, to }),
         (Summoner::Smite, CastTarget::Unit(target)) => out.push(Effect::Hit(Hit {
+            cast: None,
             source: me.id,
             target,
             damage: smite_damage(b, level),

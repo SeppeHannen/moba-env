@@ -69,6 +69,7 @@ pub(crate) fn lunge(game: &Game, cast: &PendingCast, p: &Lunge, out: &mut Vec<Ef
         return;
     };
     let strike = Strike {
+        cast: Some(cast.origin()),
         damage: p.damage[cast.rank_index()] + p.ad_ratio * u.stats.ad,
         missing_hp_ratio: 0.0,
         dtype: DamageType::Physical,
@@ -92,6 +93,7 @@ pub(crate) fn bramble(game: &Game, cast: &PendingCast, p: &Bramble, out: &mut Ve
     };
     let (r, now) = (cast.rank_index(), game.tick);
     out.push(Effect::Zone(Zone {
+        cast: Some(cast.origin()),
         team,
         area: Area::Circle {
             center: u.pos,
@@ -121,6 +123,7 @@ pub(crate) fn hamstring(game: &Game, cast: &PendingCast, p: &Hamstring, out: &mu
         return;
     };
     out.push(Effect::Hit(Hit {
+        cast: Some(cast.origin()),
         source: u.id,
         target,
         damage: p.damage[cast.rank_index()] + p.ad_ratio * u.stats.ad,
@@ -140,6 +143,7 @@ pub(crate) fn hunt(game: &Game, cast: &PendingCast, p: &Hunt, out: &mut Vec<Effe
     };
     let r = cast.rank_index();
     let strike = Strike {
+        cast: Some(cast.origin()),
         damage: p.damage[r] + p.ad_ratio * u.stats.ad,
         missing_hp_ratio: p.missing_hp_ratio[r],
         dtype: DamageType::Physical,

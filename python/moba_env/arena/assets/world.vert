@@ -1,6 +1,6 @@
 #version 330
 uniform mat4 projection;
-uniform mat4 bones[7];
+uniform mat4 bones[9];
 uniform bool shadow;
 uniform float outline;
 in vec3 vertex;
@@ -22,7 +22,7 @@ void main(){
     n.xy=yaw*n.xy;
     vec3 p=placement.xyz+placement.w*(local+outline*n);
     if(shadow){
-        p.xy+=vec2(.55,-.32)*p.z;
+        p.xy+=vec2(.36,-.21)*p.z;
         p.z=2.;
     }
     gl_Position=projection*vec4(p,1.);

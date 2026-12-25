@@ -19,10 +19,14 @@ const HASH_EVERY: Tick = 100;
 /// The final state hash of the default bot match for seed 1. It changes only with a
 /// deliberate rule or balance change, and the commit that changes it says why and
 /// bumps `RULES_VERSION` with it (`golden_hash_changes_with_the_rules_version`).
-pub const GOLDEN_SEED1_HASH: u64 = 0x48dd_e5c7_1523_78d6;
+pub const GOLDEN_SEED1_HASH: u64 = 0xbc04_821e_8960_75b3;
 /// Every rules version with the golden hash it was pinned at, oldest first. A new
 /// golden hash comes with a new rules version, appended here.
-const GOLDEN_HISTORY: &[(u32, u64)] = &[(1, 0xf131_b8d0_26f8_e5ff), (2, 0x48dd_e5c7_1523_78d6)];
+const GOLDEN_HISTORY: &[(u32, u64)] = &[
+    (1, 0xf131_b8d0_26f8_e5ff),
+    (2, 0x48dd_e5c7_1523_78d6),
+    (3, 0xbc04_821e_8960_75b3),
+];
 
 fn config(seed: u64) -> GameConfig {
     GameConfig {

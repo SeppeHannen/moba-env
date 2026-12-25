@@ -169,6 +169,30 @@ impl Engine {
         Ok(result.err().map(Named::name))
     }
 
+    /// Select a single lane before issuing commands. All other seats stay at home.
+    fn start_drill(&mut self, seat: IntArg, lane: &str) -> PyResult<()> {
+        let seat = Seat(seat.get("seat", 0, LAST_SEAT)?);
+        let lane = moba_core::Lane::from_name(lane)
+            .ok_or_else(|| PyValueError::new_err("Expected top, mid or bot"))?;
+        if self.game.tick != 0
+            || !self.game.config.player_controls
+            || self.game.drill().is_some()
+            || !self.log.entries.is_empty()
+        {
+            return Err(PyValueError::new_err("Expected a fresh player match"));
+        }
+        self.game.start_drill(seat, lane);
+        Ok(())
+    }
+
+    /// Privileged scoring data for this boundary only.
+    fn drill_boundary<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        if self.game.drill().is_none() {
+            return Err(PyValueError::new_err("Expected a farming drill"));
+        }
+        wire::to_python(py, &wire::practice::boundary(&self.game))
+    }
+
     /// Static terrain shared by rendering and route planning.
     fn terrain<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         wire::to_python(py, &wire::arena::terrain(&self.game))

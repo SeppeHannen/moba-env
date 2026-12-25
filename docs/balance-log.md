@@ -162,3 +162,17 @@ The targets stayed fixed.
 
 These games use the scripted controller. The player arena separately exercises cast times,
 screen controls and the LaneBot purchasing strategy. Its matches are excluded from this table.
+
+## Lane spacing under rules 3, balance version 6
+
+Formation and separation change where units acquire targets, how long they live and which structures they pressure. The deterministic seed 1 hash now includes wave and file identity and the cast origin on active effects. The new rules leave damage, windups and balance parameters unchanged.
+
+| Scripted bots, decisions every ten ticks | Seeds 1–400 | Held out 401–480 |
+| --- | ---: | ---: |
+| Median length | 28.2 min | 28.1 min |
+| Core destruction | 98.5% | 96.2% |
+| Blue wins | 43.5% | 50.0% |
+| First outer tower destroyed | 14.9 min | 15.4 min |
+| Gold leader at 15 minutes loses | 27.5% | 40.0% |
+
+All 18 acceptance targets passed on 400 games. The held-out comeback rate exceeded the 35% ceiling. Keep this miss visible. No target, bot or balance value was adjusted on those seeds.

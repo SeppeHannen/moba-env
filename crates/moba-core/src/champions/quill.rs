@@ -57,6 +57,7 @@ pub(crate) fn volley(
     };
     let now = game.tick;
     out.push(Effect::Zone(Zone {
+        cast: Some(cast.origin()),
         team,
         area: Area::Rect {
             from: u.pos,
@@ -136,6 +137,7 @@ pub(crate) fn longshot(
         pos: u.pos,
         speed: p.speed,
         kind: ProjectileKind::Line {
+            cast: Some(cast.origin()),
             dir,
             remaining: def.range,
             width: p.width,

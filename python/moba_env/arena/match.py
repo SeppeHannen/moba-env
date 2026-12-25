@@ -8,11 +8,22 @@ from msgspec import Struct
 
 from moba_env._core import Engine
 
-from .camera import Display
+from .camera import Display, Point
 from .controls import Controls, Input, Inputs
-from .view import Map, Player, View, observe, read_map
+from .view import Map, Player, View, Wire, observe, read_map
 
-PRESENTATION = "basin-2 / assets-2"
+DRILL_SECONDS = 420
+PRESENTATION = "basin-3 / assets-3"
+
+
+class Drill(Struct, frozen=True, forbid_unknown_fields=True):
+    seat: int
+    lane: str
+
+    def __post_init__(self) -> None:
+        """Validate a single active seat and one of the public lane names."""
+        if self.seat not in range(10) or self.lane not in ("top", "mid", "bot"):
+            raise ValueError("Expected seat 0–9 and lane top, mid or bot")
 
 
 class Settings(Struct, frozen=True, forbid_unknown_fields=True):
@@ -20,6 +31,7 @@ class Settings(Struct, frozen=True, forbid_unknown_fields=True):
     seconds: int = 2400
     display: Display = Display()
     visual_seed: int = 1
+    drill: Drill | None = None
 
     def __post_init__(self) -> None:
         """Require a reproducible material seed for all observation modes."""
@@ -41,6 +53,10 @@ class Result(Struct, frozen=True):
     seat: int
     index: int
     rejected: str | None
+    action: str
+    pixel: Point
+    target: int | None
+    ability: str | None
 
 
 class Step(Struct, frozen=True, forbid_unknown_fields=True, tag=True):
@@ -62,6 +78,8 @@ class Match:
         self._renderers = local()
         self.settings = settings
         self._engine = Engine(settings.seed, max_game_secs=settings.seconds, player_controls=True)
+        if settings.drill:
+            self._engine.start_drill(settings.drill.seat, settings.drill.lane)
         catalog = self._engine.catalog()
         self.terrain = read_map(self._engine.terrain(), catalog)
         self._kits = {c["name"]: c for c in catalog["champions"]}
@@ -74,6 +92,13 @@ class Match:
         if not self._drivers.keys() <= self._controls.keys():
             raise ValueError("Expected a driver for an existing seat")
         self._players: dict[int, Player] = {}
+        self._active = {settings.drill.seat} if settings.drill else set(self._controls)
+        if not self._drivers.keys() <= self._active:
+            raise ValueError("Only the selected seat can drive a farming drill")
+
+    def drill_boundary(self) -> Wire:
+        """Return privileged replay facts separately from all observations."""
+        return self._engine.drill_boundary()
 
     @property
     def tick(self) -> int:
@@ -100,7 +125,13 @@ class Match:
     def view(self, seat: int) -> View:
         """Read a seat once per tick, including its current camera."""
         if seat not in self._players:
-            self._players[seat] = observe(self._engine, seat, self._kits, self.terrain)
+            self._players[seat] = observe(
+                self._engine,
+                seat,
+                self._kits,
+                self.terrain,
+                farming=self.settings.drill is not None,
+            )
         return self._controls[seat].view(self._players[seat])
 
     def scene(self, seat: int) -> tuple[View, list[bool]]:
@@ -135,7 +166,7 @@ class Match:
         """Collect every decision before applying any, then advance exactly once."""
         if self.outcome:
             raise RuntimeError("The match has ended")
-        if not inputs.keys() <= self._controls.keys() or inputs.keys() & self._drivers.keys():
+        if not inputs.keys() <= self._active or inputs.keys() & self._drivers.keys():
             raise ValueError("Expected input only for externally driven seats")
         events = dict(inputs)
         for seat, driver in self._drivers.items():
@@ -177,7 +208,17 @@ class Match:
                 if command:
                     reason = self._engine.issue(seat, command)
                     controls.acknowledge(player, command, reason)
-                    results.append(Result(seat, index, reason))
+                    results.append(
+                        Result(
+                            seat,
+                            index,
+                            reason,
+                            command["type"],
+                            controls.cursor,
+                            command.get("target", command.get("unit")),
+                            command.get("ability"),
+                        )
+                    )
             if controls.panning:
                 controls.pan(player, self.terrain.size)
         return tuple(results)

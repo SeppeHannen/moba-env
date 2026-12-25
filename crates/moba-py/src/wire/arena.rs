@@ -244,7 +244,11 @@ pub(crate) fn cues(game: &Game, seat: Seat) -> Cues {
     let recent = game
         .recent_cues(team)
         .iter()
-        .filter(|cue| cue.action != "gold" || Some(cue.actor) == hero)
+        .filter(|cue| match cue.action {
+            "gold" | "last_hit" | "cancel" | "lost_target" | "lost_shot" => Some(cue.actor) == hero,
+            "dealt" | "blocked" => cue.counterpart == hero,
+            _ => true,
+        })
         .map(|cue| Cue {
             counterpart: cue.counterpart.map(|id| id.0),
             kind: match cue.body {

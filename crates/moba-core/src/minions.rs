@@ -1,6 +1,8 @@
 //! Minion waves: the spawn schedule and composition, stats and growth, lane walking,
 //! targeting with a chase leash, kill credit, and removal of dead minions.
 
+pub(crate) mod formation;
+
 use crate::balance::MinionBalance;
 use crate::controller;
 use crate::game::Game;
@@ -85,6 +87,9 @@ pub(crate) fn spawn_phase(game: &mut Game) {
         return;
     }
     let wave = (now - first) / interval;
+    if game.drill.is_some() && wave >= crate::practice::WAVES {
+        return;
+    }
     let comp = wave_composition(b, wave, now as f32 / TICKS_PER_SEC as f32);
     for lane in Lane::ALL {
         for team in Team::ALL {
@@ -96,7 +101,9 @@ pub(crate) fn spawn_phase(game: &mut Game) {
             let barracks_down = enemy_barracks
                 .and_then(|id| game.unit(id))
                 .is_some_and(|u| !u.alive);
-            let spawn = game.map.lanes[team.index()][lane.index()][0];
+            let route = &game.map.lanes[team.index()][lane.index()];
+            let start = route[0];
+            let forward = (route[1] - start).normalized();
             let kinds = [
                 (MinionKind::Melee, comp.melee),
                 (MinionKind::Caster, comp.casters),
@@ -104,8 +111,25 @@ pub(crate) fn spawn_phase(game: &mut Game) {
                 (MinionKind::Super, u32::from(barracks_down)),
             ];
             for (kind, count) in kinds {
-                for _ in 0..count {
-                    spawn_lane_minion(game, team, lane, kind, spawn);
+                for index in 0..count {
+                    let (back, offset) = formation::slot(kind, index, count);
+                    let spawn = start
+                        + formation::step(
+                            formation::lateral(team, forward, offset) - forward * back,
+                        );
+                    let position = game.map.grid.nearest_walkable(spawn);
+                    let id = spawn_lane_minion(game, team, lane, kind, position);
+                    if let UnitKind::Minion(m) = &mut game.unit_mut(id).unwrap().kind {
+                        m.wave = wave + 1;
+                        m.file_offset = offset;
+                    }
+                    game.note_minion(
+                        id,
+                        crate::practice::Event::Spawn {
+                            wave: wave + 1,
+                            kind,
+                        },
+                    );
                 }
             }
         }
@@ -260,7 +284,24 @@ fn walk_lane(game: &mut Game, i: usize, state: &mut MinionState, lane: &[Vec2], 
     }
     let last = lane.len() - 1;
     let mut w = state.waypoint.min(last);
-    while u.pos.distance(lane[w]) <= reach {
+    let destination = |index: usize| {
+        if index == 0 || index == last {
+            return lane[index];
+        }
+        let forward = (lane[index] - lane[index - 1]).normalized();
+        let point = lane[index]
+            + formation::step(formation::lateral(
+                u.team.unwrap(),
+                forward,
+                state.file_offset,
+            ));
+        if game.map.grid.is_walkable(point) {
+            point
+        } else {
+            lane[index]
+        }
+    };
+    while u.pos.distance(destination(w)) <= reach {
         state.returning_since = None;
         if w == last {
             state.waypoint = w;
@@ -270,7 +311,7 @@ fn walk_lane(game: &mut Game, i: usize, state: &mut MinionState, lane: &[Vec2], 
         w += 1;
     }
     state.waypoint = w;
-    let dest = lane[w];
+    let dest = destination(w);
     if game.map.grid.line_of_sight(u.pos, dest) {
         let u = &mut game.units[i];
         u.path.clear();

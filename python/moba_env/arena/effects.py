@@ -7,7 +7,7 @@ import pygame
 from .camera import Camera, Point
 from .models import GOLD, IVORY, TEAMS, Color, ring, shade
 from .spells import SPELLS
-from .view import Cue, Entity, Footprint, Map, View
+from .view import Cue, Effect, Entity, Footprint, Map, View
 
 MINT = (108, 255, 161)
 CORAL = (255, 104, 75)
@@ -88,18 +88,7 @@ class Effects:
         if u.motion and u.motion.aim:
             to = c.project(u.motion.aim, 54)
             if u.winding_up or u.kind in ("tower", "core_tower"):
-                # Give each threat a dark, readable edge over bright stone.
-                team = TEAMS[u.team]
-                pygame.draw.line(
-                    self.image, shade(team, 0.28), center, to, max(2, round(self.scale * 3))
-                )
-                pygame.draw.line(self.image, team, center, to, max(1, round(self.scale)))
-                pygame.draw.circle(
-                    self.image, shade(team, 0.26), to, max(5, round(8 * self.scale)), 2
-                )
-                pygame.draw.line(self.glow, (90, 34, 13), center, to, 2)
-                self.halo(center, 3 + 6 * u.motion.windup, TEAMS[u.team])
-                pygame.draw.circle(self.image, GOLD, to, 6, 1)
+                self.anticipation(view, u, center, to, u.motion.windup)
         if u.motion:
             if u.motion.boosted:
                 self.outline(c, ring(u.position, u.size * 1.35, 12), (209, 124, 255))
@@ -144,26 +133,77 @@ class Effects:
                 self.halo(p, radius * 0.45, color)
                 pygame.draw.circle(self.image, color, p, max(2, self.scale * 2))
 
+    def anticipation(
+        self, view: View, unit: Entity, start: Point, end: Point, progress: float
+    ) -> None:
+        """Aim a traveling chevron at the currently visible target during preparation."""
+        own = unit.identity == view.player.champion.identity
+        color = GOLD if own else TEAMS[unit.team]
+        dark = shade(color, 0.24)
+        length = max(1.0, dist(start, end))
+        dx, dy = (end[0] - start[0]) / length, (end[1] - start[1]) / length
+        width = self.scale * (4 if own else 3)
+        pygame.draw.line(self.image, dark, start, end, max(2, round(self.scale * 2)))
+        pygame.draw.aaline(self.image, color, start, end)
+        distance = length * (0.23 + 0.46 * min(1.0, progress))
+        x, y = start[0] + distance * dx, start[1] + distance * dy
+        arrow = [
+            (x + width * dx, y + width * dy),
+            (x - width * (dx + dy), y + width * (dx - dy)),
+            (x + width * (dy - dx), y - width * (dx + dy)),
+        ]
+        pygame.draw.polygon(self.image, IVORY if own else color, arrow)
+        self.halo(start, (2 + progress * 4) * self.scale, color)
+        pygame.draw.circle(self.image, dark, end, 6 * self.scale, 2)
+        pygame.draw.circle(self.image, color, end, 5 * self.scale, 1)
+
+    def shot(self, view: View, effect: Effect, owner: Entity | None, victim: Entity | None) -> None:
+        """Draw a tapered wake in projected flight direction with an illuminated nose."""
+        camera = view.camera
+        own = effect.owner == view.player.champion.identity
+        color = GOLD if own else TEAMS[effect.team]
+        tip = camera.project(effect.position, 72)
+        large = owner and (owner.name == "siege" or owner.kind in ("tower", "core_tower"))
+        radius = max(
+            (5.5 if large else 3.7) * self.scale, effect.radius * camera.scale(effect.position[1])
+        )
+        step = (
+            effect.position[0] - effect.direction[0] * 80,
+            effect.position[1] - effect.direction[1] * 80,
+        )
+        back = camera.project(step, 72)
+        length = max(1.0, dist(tip, back))
+        dx, dy = (tip[0] - back[0]) / length, (tip[1] - back[1]) / length
+        reach = radius * (5.6 if own else 4.3)
+        tail = (tip[0] - dx * reach, tip[1] - dy * reach)
+        if victim:
+            self.outline(camera, ring(victim.position, victim.size * 1.14, 18), color, 1)
+        if owner and length > 1:
+            origin = camera.project(owner.position, owner.lift + owner.size * 1.5)
+            if dist(origin, tip) < reach:
+                tail = origin
+        self.halo(tip, radius * 1.55, color)
+        for pigment, size in ((shade(color, 0.32), 1.1), (color, 0.82), (IVORY, 0.38)):
+            r = radius * size
+            pygame.draw.polygon(
+                self.image,
+                pigment,
+                [tail, (tip[0] - r * dy, tip[1] + r * dx), (tip[0] + r * dy, tip[1] - r * dx)],
+            )
+            pygame.draw.circle(self.image, pigment, tip, r)
+        if large:
+            pygame.draw.circle(self.image, IVORY, tip, radius * 1.4, 1)
+
     def flights(self, view: View) -> None:
         """Draw directionally aligned shots, warnings and persistent zones."""
         c = view.camera
+        actors = {u.identity: u for u in view.player.entities}
         for effect in view.player.effects:
             color = TEAMS[effect.team]
             if effect.kind == "projectile":
-                tip = c.project(effect.position, 83)
-                dx, dy = effect.direction
-                radius = max(3.3, effect.radius * c.scale(effect.position[1]))
-                end = (tip[0] - dx * radius * 4.4, tip[1] + dy * radius * 3.4)
-                if effect.target is not None:
-                    victim = next(
-                        (u for u in view.player.entities if u.identity == effect.target), None
-                    )
-                    if victim:
-                        self.outline(c, ring(victim.position, victim.size * 1.13, 18), color, 1)
-                self.halo(tip, radius * 1.9, color)
-                pygame.draw.line(self.image, shade(color, 0.62), end, tip, round(radius * 1.35))
-                pygame.draw.line(self.image, color, end, tip, round(radius))
-                pygame.draw.circle(self.image, IVORY, tip, radius * 0.67)
+                owner = actors.get(effect.owner) if effect.owner is not None else None
+                victim = actors.get(effect.target) if effect.target is not None else None
+                self.shot(view, effect, owner, victim)
             else:
                 outline = list(effect.outline) or ring(effect.position, effect.radius, 44)
                 self.outline(c, outline, color)
@@ -194,8 +234,17 @@ class Effects:
         elif event.action == "release" and age < 4:
             self.halo(p, self.scale * (9 - age), TEAMS[event.team])
         elif event.action == "strike" and event.destination and age < 4:
-            pygame.draw.line(self.image, GOLD, p, target, 4 - age)
-            pygame.draw.line(self.image, IVORY, p, target, 1)
+            # A broad slash at contact contracts into the struck unit.
+            color = TEAMS[event.team]
+            x, y = target
+            dx, dy = x - p[0], y - p[1]
+            sweep = [
+                (x - dx * f - dy * w, y - dy * f + dx * w)
+                for f, w in ((0.8, 0.34), (0.25, 0.21), (0, 0), (0.09, -0.24), (0.22, 0.015))
+            ]
+            pygame.draw.polygon(self.image, color, sweep)
+            pygame.draw.aalines(self.image, IVORY, False, sweep[:4])
+            self.halo(target, (8 - age) * self.scale, GOLD)
         elif event.action in ("impact", "damage", "heal", "shield_end", "death", "level", "spawn"):
             if age > 6:
                 return
@@ -282,6 +331,31 @@ class Effects:
             end = (x + r * 0.62 * cos(angle + 0.28), y + r * 0.49 * sin(angle + 0.28))
             pygame.draw.line(self.image, color, center, end, width)
             self.halo(center, 5 * (1.0 - t), color)
+        # A core motif survives even when the surrounding sparks overlap.
+        if motif in ("stars", "spark", "focus", "bolt", "blade", "arrow", "volley"):
+            points = [
+                (
+                    x + cos(i * tau / 8) * r * (0.69 if i % 2 == 0 else 0.19),
+                    y + sin(i * tau / 8) * r * (0.77 if i % 2 == 0 else 0.19),
+                )
+                for i in range(8)
+            ]
+            pygame.draw.aalines(self.image, color, True, points)
+        elif motif in ("rift", "hammer", "rush", "claw", "fang", "thorn"):
+            for side in (-1, 1):
+                pygame.draw.lines(
+                    self.image,
+                    color,
+                    False,
+                    [
+                        (x + side * r * 0.77, y - r * 0.35),
+                        (x + side * r * 0.34, y + r * 0.24),
+                        (x, y + r * 0.51),
+                    ],
+                    width,
+                )
+        elif motif in ("chains", "blink", "spin", "shield", "plates", "orbit", "eye"):
+            pygame.draw.ellipse(self.image, color, (x - r, y - r * 0.48, r * 2, r * 0.96), width)
         if motif in ("cross", "heart", "lotus"):
             pygame.draw.line(self.image, color, (x - r / 2, y), (x + r / 2, y), 4)
             pygame.draw.line(self.image, color, (x, y - r / 2), (x, y + r / 2), 4)

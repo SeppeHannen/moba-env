@@ -107,6 +107,7 @@ pub struct Ping {
 
 #[derive(Clone, Debug)]
 pub struct Game {
+    pub(crate) drill: Option<crate::practice::Drill>,
     pub(crate) history: [crate::presentation::History; 2],
     pub tick: Tick,
     /// Its `seed` must not change after `Game::new`, which keys ties by it.
@@ -158,6 +159,7 @@ impl Game {
     pub fn new(config: GameConfig) -> Game {
         let map = MapData::standard();
         let mut g = Game {
+            drill: None,
             history: Default::default(),
             tick: 0,
             jungle: JungleState::new(&config, map.camps.len()),
@@ -296,6 +298,9 @@ impl Game {
         if self.outcome.is_some() {
             return;
         }
+        if let Some(drill) = &mut self.drill {
+            drill.events.clear();
+        }
         let before = self
             .config
             .player_controls
@@ -395,6 +400,7 @@ impl Game {
     /// Dashes advance, then units that can move follow their paths at their move speed.
     fn movement_phase(&mut self) {
         effects::advance_dashes(self);
+        let mut ranks = minions::formation::snapshot(&self.units);
         for u in &mut self.units {
             if !u.can_act() || u.is_immobile() || u.dash.is_some() {
                 continue;
@@ -403,7 +409,11 @@ impl Game {
             while let Some(&waypoint) = u.path.first() {
                 let d = u.pos.distance(waypoint);
                 if d > budget {
-                    u.pos = u.pos.move_towards(waypoint, budget);
+                    u.pos = if matches!(u.kind, UnitKind::Minion(_)) {
+                        u.pos + minions::formation::step((waypoint - u.pos).clamp_length(budget))
+                    } else {
+                        u.pos.move_towards(waypoint, budget)
+                    };
                     break;
                 }
                 u.pos = waypoint;
@@ -411,6 +421,7 @@ impl Game {
                 u.path.remove(0);
             }
         }
+        minions::formation::separate(self, &mut ranks);
     }
 
     /// Units at zero HP die, all at once so that rewards do not depend on id order,

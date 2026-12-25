@@ -1,6 +1,6 @@
 """Streaming recordings of physical inputs, with deterministic playback checks."""
 
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from typing import TextIO
 
 import msgspec
@@ -24,7 +24,7 @@ class Recorder:
     def __init__(self, stream: TextIO, settings: Settings) -> None:
         """Write the player rules version and camera settings."""
         self._stream = stream
-        self._write(Header(2, settings, PRESENTATION))
+        self._write(Header(3, settings, PRESENTATION))
 
     def _write(self, row: Header | Step | End) -> None:
         """Append one typed JSON record."""
@@ -58,11 +58,15 @@ def live(
             recorder.finish(match)
 
 
-def playback(stream: TextIO) -> Iterator[Match]:
+def playback(stream: TextIO, on_step: Callable[[Step], None] | None = None) -> Iterator[Match]:
     """Yield the live reconstruction at every boundary, then verify its final hash."""
     header = msgspec.json.decode(stream.readline(), type=Header)
-    if header.version != 2:
-        raise ValueError("Expected player recording version 2. Open version 1 in moba-env f0dd683.")
+    if header.version != 3:
+        raise ValueError(
+            "Expected player recording version 3. Use 4c24e89 for v2 or f0dd683 for v1."
+        )
+    if header.presentation != PRESENTATION:
+        raise ValueError(f"Expected presentation {PRESENTATION}")
     match = Match(header.settings)
     yield match
     decoder = msgspec.json.Decoder(Step | End)
@@ -86,5 +90,7 @@ def playback(stream: TextIO) -> Iterator[Match]:
             yield match
         if match.tick != step.tick or match.step(step.inputs).actions != step.actions:
             raise ValueError(f"Different input outcome at tick {step.tick}")
+        if on_step:
+            on_step(step)
         yield match
     raise ValueError("Expected a complete recording with a final fingerprint")

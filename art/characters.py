@@ -86,7 +86,7 @@ def adventurer(name: str) -> Sculpt:
         hero.taper(
             (0, -0.02, 2.42), 0.46, 0.21, 0.044, TEAM if heavy else "ff9352", (0, 1.2), 6, 1.33
         )
-    hero.joint = "main"
+    hero.joint = "grip"
     if mage:
         hero.taper((0.74, -0.45, 0.16), 1.96, 0.053, 0.065, GOLD)
         hero.taper((0.74, -0.45, 2.0), 0.19, 0.1, 0.26, LIGHT)
@@ -121,4 +121,94 @@ def adventurer(name: str) -> Sculpt:
             hero.orb((side * 0.8, 0, 0.5), (0.27, 0.58, 0.58), INK)
         hero.taper((0, 0, 0.96), 0.49, 0.4, 0.48, STEEL, (0, -3.45))
         hero.taper((0, -1.7, 1.46), 0.08, 0.52, 0.52, GOLD, (0, -3.45))
+    regalia(hero, name)
     return hero
+
+
+def regalia(hero: Sculpt, name: str) -> None:
+    """Break up the overhead silhouette with a team crest and distinct weapon profile."""
+    hero.joint = "crest"
+    if name == "caster":
+        # A floating diamond, visible above the staff even in a crowded rank.
+        hero.profile(
+            (0, 0, 2.49), [(0, 0.11, 0.11), (0.34, 0.51, 0.51), (0.77, 0.03, 0.03)], TEAM, 4
+        )
+        hero.taper((0, 0, 2.81), 0.072, 0.53, 0.49, LIGHT, sides=4)
+    if name in ("melee", "gravel", "super"):
+        for i in range(-1, 2):
+            hero.taper(
+                (0.12 * i, 0, 2.31), 0.49 - 0.08 * abs(i), 0.18, 0.065, TEAM, (0.39 * i, 1.22), 5
+            )
+        hero.joint = "off"
+        if name == "melee":
+            hero.profile(
+                (-0.71, -0.53, 0.5),
+                [(0, 0.05, 0.05), (0.33, 0.48, 0.14), (0.99, 0.4, 0.11), (1.2, 0.19, 0.08)],
+                GOLD,
+                6,
+            )
+            hero.orb((-0.71, -0.64, 1.17), (0.38, 0.09, 0.43), TEAM, 6)
+        else:
+            hero.orb((-0.79, -0.77, 1.14), (0.21, 0.09, 0.25), LIGHT)
+            hero.joint = "grip"
+            for side in (-1, 1):
+                hero.taper(
+                    (0.74, -0.42 + side * 0.52, 1.55), 0.28, 0.19, 0.03, ICE, (0, side * 1.35), 5
+                )
+    if name == "super":
+        hero.joint = "body"
+        for sign in (-1, 1):
+            hero.taper((sign * 0.58, 0.35, 1.38), 1.85, 0.055, 0.042, GOLD)
+            hero.taper((sign * 0.58, 0.35, 2.37), 0.78, 0.26, 0.23, TEAM, (sign * 0.35, 0), 4, 0.3)
+    if name == "siege":
+        hero.joint = "body"
+        hero.taper((0, -1.7, 1.55), 0.09, 0.35, 0.34, INK, (0, -3.45), 8)
+        for side in (-1, 1):
+            hero.orb((side * 0.99, 0, 0.5), (0.12, 0.39, 0.39), GOLD)
+            hero.orb((side * 1.07, 0, 0.5), (0.11, 0.29, 0.29), TEAM)
+    if name == "quill":
+        for i in range(4):
+            hero.taper(
+                (0, 0.26, 2.31),
+                0.34 + i * 0.09,
+                0.16,
+                0.012,
+                ("ffc660", "bb3f4a")[i % 2],
+                (0.42 * i - 1, 1.78),
+                6,
+            )
+        hero.joint = "body"
+        for i in range(3):
+            hero.taper((-0.56 + 0.12 * i, 0.37, 1.8), 0.76, 0.045, 0.09, ICE, (-0.31, 0.41), 4)
+    if name == "thorn":
+        for sign in (-1, 1):
+            for i in range(3):
+                hero.taper(
+                    (0.29 * sign, 0.11, 2.28),
+                    0.48 - 0.08 * i,
+                    0.17,
+                    0.01,
+                    ("8fe97b", "55b48a", "29745a")[i],
+                    (sign * (0.9 + 0.3 * i), i * 0.85),
+                    5,
+                )
+    if name in ("vesper", "mender"):
+        hero.joint = "grip"
+        for sign in (-1, 1):
+            hero.taper((0.74, -0.45, 2.06), 0.58, 0.11, 0.025, GOLD, (sign * 0.55, 0), 5)
+        hero.joint = "crest"
+        if name == "vesper":
+            hero.taper((0.04, 0.02, 2.37), 0.13, 0.53, 0.49, TEAM, (0.38, 0.22), 9)
+            hero.orb((0, -0.49, 2.41), (0.135, 0.065, 0.17), LIGHT, 5)
+        else:
+            for i in range(12):
+                a = tau * i / 12
+                hero.orb(
+                    (0.72 * cos(a), 0.48 * sin(a), 2.65),
+                    (0.13, 0.1, 0.07),
+                    TEAM if i % 3 == 0 else GOLD,
+                    5,
+                )
+    hero.joint = "mantle"
+    for side in (-1, 1):
+        hero.taper((side * 0.32, 0.37, 1.52), -1.11, 0.075, 0.039, GOLD, (-side * 0.28, -0.48), 5)

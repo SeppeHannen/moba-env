@@ -24,7 +24,7 @@ def skeleton() -> bpy.types.Object:
         bone.head = p
         bone.tail = (p[0], p[1] + 0.3, p[2])
         if name != "body":
-            bone.parent = rig.data.edit_bones["body"]
+            bone.parent = rig.data.edit_bones[{"crest": "head", "grip": "main"}.get(name, "body")]
     bpy.ops.object.mode_set(mode="OBJECT")
     return rig
 
@@ -54,6 +54,20 @@ def signature(
             pose["mantle"].rotation_euler.x += 0.25
             body.rotation_euler.z = 0.21 * stride
         return
+    if hero == "melee":
+        weapon.rotation_euler.z = 1.36 * stride
+        off.rotation_euler.x = -0.58 * arc
+    if hero == "caster":
+        body.location.z = 0.22 * arc
+        weapon.rotation_euler.x = -1.24 * arc
+        pose["crest"].rotation_euler.z = arc * 1.54
+    if hero == "super":
+        body.rotation_euler.x = 0.49 * arc
+        weapon.rotation_euler.y = -0.83 * stride
+    if hero == "siege":
+        body.rotation_euler.z = 0
+        body.location.y = 0.38 * arc
+        body.rotation_euler.x = -0.19 * stride
     if hero == "gravel":
         weapon.rotation_euler.y = 0.62 * arc
         body.rotation_euler.x = (0.45 if action == "attack" else -0.36) * arc
@@ -95,6 +109,7 @@ def animate(rig: bpy.types.Object) -> dict[str, np.ndarray]:
         for hero in ("gravel", "thorn", "vesper", "quill", "mender")
         for name in ("walk", "attack", "cast")
     )
+    sequences.extend(("attack", name) for name in ("melee", "caster", "siege", "super"))
     for name, hero in sequences:
         clip = f"{hero}_{name}" if hero else name
         rig.animation_data_create()
@@ -146,6 +161,19 @@ def animate(rig: bpy.types.Object) -> dict[str, np.ndarray]:
             elif bend:
                 pose["body"].rotation_euler.x = -1.5 * bend
                 pose["body"].location.z = 0.23 * bend
+            pose["crest"].rotation_euler.x = 0.12 * stride
+            if name == "walk":
+                pose["body"].rotation_euler.z = 0.12 * stride
+                pose["head"].rotation_euler.z = -0.12 * stride
+                for leg, lift in (("left", stride), ("right", -stride)):
+                    pose[leg].location.z = 0.17 * max(0.0, lift)
+            elif name == "attack":
+                pose["grip"].rotation_euler.x = -0.71 * stride
+                pose["head"].rotation_euler.z = -0.31 * sweep
+                pose["mantle"].rotation_euler.x = 0.48 * arc
+            elif name == "hurt":
+                pose["head"].rotation_euler.x = 0.38 * arc
+                pose["body"].location.y = 0.24 * arc
             if hero:
                 signature(pose, hero, name, arc, stride)
             for bone in pose:

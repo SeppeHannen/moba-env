@@ -299,8 +299,11 @@ pub(crate) fn minion_died(game: &mut Game, minion: UnitId, source: Option<UnitId
         .and_then(|s| game.unit(s))
         .filter(|k| k.team != Some(team))
         .and_then(Unit::seat);
+    game.note_death(minion, source, b.minion_gold[kind.index()]);
     if let Some(seat) = last_hitter {
-        grant_gold(game, seat, b.minion_gold[kind.index()]);
+        let award = b.minion_gold[kind.index()];
+        grant_gold(game, seat, award);
+        game.signal_last_hit(seat, minion, award);
         if let Some(c) = game
             .unit_mut(game.champion_id(seat))
             .and_then(Unit::champion_mut)
@@ -330,8 +333,12 @@ pub(crate) fn spawn_phase(game: &mut Game) {
     let balance = std::sync::Arc::clone(&game.config.balance);
     let b = &balance.economy;
     if game.tick >= secs(b.passive_gold_start_secs) {
+        let income = b.passive_gold_per_sec * crate::types::DT;
+        if let Some(drill) = &mut game.drill {
+            drill.passive += f64::from(income);
+        }
         for seat in Seat::ALL {
-            grant_gold(game, seat, b.passive_gold_per_sec * crate::types::DT);
+            grant_gold(game, seat, income);
         }
     }
     for seat in Seat::ALL {

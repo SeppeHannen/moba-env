@@ -128,11 +128,11 @@ def played(ticks: int) -> Engine:
 
 @pytest.fixture(scope="module")
 def samples() -> list[dict[str, Any]]:
-    """Seats 0 and 7 every 20 seconds of an all-bot match, to the end."""
+    """Seats 0 and 7 every four seconds of an all-bot match, to the end."""
     engine = Engine(1, bot_seats=range(10))
     observed = []
     while engine.outcome is None:
-        engine.advance(400)
+        engine.advance(80)
         observed += [engine.observe(0), engine.observe(7)]
     return observed
 

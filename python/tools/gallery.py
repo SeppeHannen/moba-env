@@ -61,8 +61,9 @@ def inventory() -> set[str]:
         actions.update(
             f"{hero}_{name}" for hero in champions for name in ("walk", "attack", "cast")
         )
+        actions.update(f"{name}_attack" for name in ("melee", "caster", "siege", "super"))
         if actions != set(clips.files) or any(
-            c.shape != (21, 7, 4, 4) or not np.isfinite(c).all() or np.allclose(c[0], c)
+            c.shape != (21, 9, 4, 4) or not np.isfinite(c).all() or np.allclose(c[0], c)
             for c in clips.values()
         ):
             raise ValueError("Missing or static pose data")
@@ -98,18 +99,32 @@ def check_event(name: str, match: Match) -> None:
         and not any(u.motion and u.motion.resetting for u in match.view(1).player.entities)
     ):
         raise ValueError("Expected a visible leash reset")
-    if (
-        name == "expedition"
-        and tick == 24800
-        and not any(u.motion and u.motion.boosted for u in match.view(0).player.entities)
-    ):
-        raise ValueError("Expected an empowered minion")
+    if name == "expedition" and tick == 24800:
+        view = match.view(4)
+        if not any(
+            u.motion and u.motion.boosted and view.on_screen(u) for u in view.player.entities
+        ):
+            raise ValueError("Expected an empowered minion inside the camera")
     if name == "match" and match.outcome and match.outcome["reason"] != "core_destroyed":
         raise ValueError("Expected the complete game to reach core destruction")
+    if (
+        name == "match"
+        and tick == 3833
+        and not any(
+            c.action == "release" and c.body == "building" and c.tick == tick and c.counterpart
+            for c in match.view(7).player.recent
+        )
+    ):
+        raise ValueError("Expected a visible tower shot")
     required = RESOLUTIONS.get((name, tick))
     if required:
         seat, actions = required
-        actual = {c.action for c in match.view(seat).player.recent if c.tick == tick}
+        view = match.view(seat)
+        actual = {
+            c.action
+            for c in view.player.recent
+            if c.tick == tick and view.scene_pixel(view.camera.project(c.origin))
+        }
         if actions - actual:
             raise ValueError(f"Missing visible cues in {name} at {tick}: {actions - actual}")
 
@@ -119,10 +134,10 @@ RESOLUTIONS = {
     ("skirmish", 637): (1, {"Lunge"}),
     ("expedition", 1609): (3, {"death"}),
     ("expedition", 6276): (0, {"death"}),
-    ("expedition", 24638): (0, {"death"}),
-    ("match", 18002): (0, {"death"}),
-    ("match", 22802): (5, {"spawn"}),
-    ("match", 1695): (2, {"gold"}),
+    ("expedition", 24684): (0, {"death"}),
+    ("match", 16851): (2, {"death"}),
+    ("match", 21651): (5, {"spawn"}),
+    ("match", 1543): (2, {"last_hit", "gold"}),
 }
 
 
@@ -303,13 +318,13 @@ MOMENTS = {
     ("crossing", 1320): [(7, "Team sight lost", 1)],
     ("skirmish", 596): [(0, "Empowered attack", 25), (5, "Shield absorption", 25)],
     ("skirmish", 631): [(1, "Pursuit", 22)],
-    ("match", 1395): [(2, "Simultaneous shots", 24)],
-    ("match", 1682): [(2, "Contested last hit", 32)],
-    ("match", 2210): [(7, "Under tower fire", 25)],
-    ("match", 17991): [(0, "Barracks falls", 24)],
-    ("match", 22792): [(5, "Barracks returns", 23)],
-    ("match", 19000): [(7, "Super wave", 20)],
-    ("match", 24140): [(1, "Eight champions", 31)],
+    ("match", 1386): [(2, "Simultaneous shots", 24)],
+    ("match", 1526): [(2, "Contested last hit", 32)],
+    ("match", 3826): [(7, "Under tower fire", 25)],
+    ("match", 16840): [(2, "Barracks falls", 24)],
+    ("match", 21641): [(5, "Barracks returns", 23)],
+    ("match", 17700): [(6, "Super wave", 20)],
+    ("match", 23505): [(8, "Nine champions", 31)],
     ("jungle", 1567): [(1, "Leash reset", 33)],
     ("vision", 614): [(5, "Sentry reveal", 25)],
     ("vision", 640): [(5, "Clear the ward", 83)],
@@ -317,8 +332,8 @@ MOMENTS = {
     ("expedition", 1598): [(3, "Fury buff", 24)],
     ("expedition", 7603): [(2, "Guardian respawn", 14)],
     ("expedition", 6263): [(0, "Ember falls", 27)],
-    ("expedition", 24625): [(0, "Titan blessing", 27)],
-    ("expedition", 24800): [(0, "Strengthened wave", 21)],
+    ("expedition", 24671): [(0, "Titan blessing", 27)],
+    ("expedition", 24800): [(4, "Strengthened wave", 21)],
     ("duel", 584): [(2, "Miss and cooldown rejection", 22)],
     ("duel", 609): [(0, "Charge and landing", 30), (5, "Victim view", 30)],
     ("duel", 634): [(0, "Canceled wind-up", 13)],
@@ -329,7 +344,7 @@ MOMENTS = {
     ("match", 1500): [(2, "Mid wave", 40)],
     ("match", 10500): [(4, "Bot lane", 1)],
     ("match", 800): [(0, "Top lane", 1)],
-    ("match", 26100): [(4, "Core siege", 14)],
+    ("match", 21800): [(2, "Core siege", 14)],
     ("jungle", 1521): [(1, "Smite and retreat", 40)],
     ("jungle", 6030): [(1, "Ember contest", 40)],
     ("jungle", 24030): [(2, "Titan fight", 40)],

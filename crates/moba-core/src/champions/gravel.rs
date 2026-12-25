@@ -112,6 +112,7 @@ pub(crate) fn charge(game: &Game, cast: &PendingCast, p: &Charge, out: &mut Vec<
         return;
     };
     let strike = Strike {
+        cast: Some(cast.origin()),
         damage: p.damage[cast.rank_index()] + p.ad_ratio * u.stats.ad,
         missing_hp_ratio: 0.0,
         dtype: DamageType::Physical,
@@ -147,6 +148,7 @@ pub(crate) fn landslide(game: &Game, cast: &PendingCast, p: &Landslide, out: &mu
     };
     let start = game.tick + secs(p.delay_secs);
     out.push(Effect::Zone(Zone {
+        cast: Some(cast.origin()),
         team,
         area: Area::Circle {
             center: u.pos,
@@ -350,6 +352,7 @@ mod tests {
             pos: origin,
             speed: 1200.,
             kind: ProjectileKind::Line {
+                cast: None,
                 dir: east(1.),
                 remaining: 600.,
                 width: 40.,

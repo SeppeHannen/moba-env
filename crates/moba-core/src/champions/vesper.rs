@@ -61,6 +61,7 @@ pub(crate) fn arc_bolt(
         pos: u.pos,
         speed: p.speed,
         kind: ProjectileKind::Line {
+            cast: Some(cast.origin()),
             dir,
             remaining: def.range,
             width: p.width,
@@ -84,6 +85,7 @@ pub(crate) fn gravity_well(
     };
     let start = game.tick + secs(p.delay_secs);
     out.push(Effect::Zone(Zone {
+        cast: Some(cast.origin()),
         team,
         area: Area::Circle {
             center,
@@ -126,6 +128,7 @@ pub(crate) fn starfall(game: &Game, cast: &PendingCast, p: &Starfall, out: &mut 
     let total = p.damage[cast.rank_index()] + p.ap_ratio * u.stats.ap;
     let now = game.tick;
     out.push(Effect::Zone(Zone {
+        cast: Some(cast.origin()),
         team,
         area: Area::Circle {
             center,

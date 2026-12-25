@@ -111,7 +111,7 @@ class Entity:
     @property
     def bar_width(self) -> float:
         """Return the health bar width at reference resolution."""
-        return 76.0 if self.kind == "champion" else 30.0 if self.kind == "minion" else 56.0
+        return 76.0 if self.kind == "champion" else 36.0 if self.kind == "minion" else 56.0
 
     @property
     def size(self) -> float:
@@ -270,20 +270,39 @@ class View:
         ]
         positions: dict[int, Point] = {}
         occupied: list[tuple[float, float, float, float]] = []
-        for unit in sorted(units, key=lambda u: -u.position[1]):
+        # Keep a champion's nameplate together. Displace later bars only far enough
+        # to clear the whole occupied rectangle, including the windup stripe.
+        for unit in sorted(units, key=lambda u: (u.kind != "champion", -u.position[1], u.identity)):
             x, y = self.bar_anchor(unit)
             radius = unit.bar_width * scale / 2
-            height = (23 if unit.kind == "champion" else 10) * scale
-            for other_x, other_y, width, above in sorted(occupied, key=lambda box: -box[1]):
-                if abs(x - other_x) < radius + width and other_y - above < y < other_y + height:
-                    y = other_y - above
-            occupied.append((x, y, radius, height))
+            above = (21 if unit.kind == "champion" else 5) * scale
+            below = (10 if unit.kind == "champion" else 6) * scale
+            x = max(radius + 1, min(screen.width - radius - 1, x))
+            y = max(above, y)
+            intervals = sorted(
+                (top - below, bottom + above)
+                for left, top, right, bottom in occupied
+                if x - radius < right and x + radius > left
+            )
+            high = low = y
+            for top, bottom in reversed(intervals):
+                if top < high < bottom:
+                    high = top
+            for top, bottom in intervals:
+                if top < low < bottom:
+                    low = bottom
+            y = (
+                high
+                if high >= above and (low - y > y - high or low + below > screen.height)
+                else low
+            )
+            occupied.append((x - radius, y - above, x + radius, y + below))
             positions[unit.identity] = (x, y)
         return positions
 
     def bar_anchor(self, unit: Entity) -> Point:
         """Return the shared screen anchor for the health bar and training label."""
-        height = 4.1 if unit.kind in ("tower", "core_tower") else 2.8
+        height = 4.1 if unit.kind in ("tower", "core_tower") else 3.35
         return self.camera.project(unit.position, unit.lift + unit.size * height)
 
     def scene_pixel(self, point: Point) -> bool:
@@ -475,7 +494,9 @@ def skills(me: Wire, kit: Wire, shapes: dict[str, Footprint]) -> tuple[Ability, 
     )
 
 
-def observe(engine: Engine, seat: int, kits: dict[str, Wire], terrain: Map) -> Player:
+def observe(
+    engine: Engine, seat: int, kits: dict[str, Wire], terrain: Map, *, farming: bool
+) -> Player:
     """Read just one seat and its visibility-filtered transient cues."""
     data = engine.observe(seat, since=max(0, engine.tick - 40))
     cues = engine.cues(seat)
@@ -554,7 +575,7 @@ def observe(engine: Engine, seat: int, kits: dict[str, Wire], terrain: Map) -> P
         (score[0]["ember_stacks"], score[1]["ember_stacks"]),
         data["score"]["titan_blessing_secs"],
         tuple(unit(row, None) for row in data["structures"] if row["hp"] <= 0),
-        (engine.outcome["winner"] or "draw") if engine.outcome else None,
+        ("practice" if farming else engine.outcome["winner"] or "draw") if engine.outcome else None,
         dict(cues["prices"]),
         cues["can_trade"],
         stats["attack_speed"],

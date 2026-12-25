@@ -1260,6 +1260,7 @@ mod tests {
             pos: BELOW_BUSH,
             speed: 1500.0,
             kind: ProjectileKind::Line {
+                cast: None,
                 dir: (IN_BUSH - BELOW_BUSH).normalized(),
                 remaining: 1000.0,
                 width: 60.0,
@@ -1281,6 +1282,7 @@ mod tests {
     /// A Blue zone around `center` dealing 50 true damage every tick for `ticks`.
     fn damage_zone(g: &Game, source: UnitId, center: Vec2, ticks: Tick) -> Zone {
         Zone {
+            cast: None,
             team: Team::Blue,
             area: Area::Circle {
                 center,
@@ -1329,6 +1331,7 @@ mod tests {
             pos: at,
             speed: 1500.0,
             kind: ProjectileKind::Line {
+                cast: None,
                 dir: Vec2::new(1.0, 0.0),
                 remaining: 1000.0,
                 width: 60.0,

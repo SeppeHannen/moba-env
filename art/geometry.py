@@ -78,6 +78,21 @@ def beast(name: str) -> Sculpt:
                     (sign * 0.36, 0.32 + j * 0.56),
                     5,
                 )
+    model.joint = "body"
+    for sign in (-1, 1):
+        for j in range(3):
+            model.taper(
+                (sign * 0.6, 0.36 * j, 1.48),
+                0.43 - 0.06 * j,
+                0.19,
+                0.025,
+                STEEL if guardian else "bc935e",
+                (sign * 0.81, 0.82),
+                5,
+            )
+        model.joint = "crest"
+        model.taper((sign * 0.42, -1.07, 1.78), -0.33, 0.087, 0.014, LIGHT, (0, 0.57), 5)
+        model.joint = "body"
     model.joint = "head"
     model.orb((0, -0.54, 1.85), (0.64, 0.73, 0.58), color)
     model.orb((0, -1.04, 1.72), (0.61, 0.33, 0.31), INK)
@@ -145,6 +160,10 @@ def monument(name: str) -> Sculpt:
         model.taper((0.87 * x, 0.87 * y, 0.5), height - 0.3, 0.2, 0.165, "94a5b1")
         model.taper((0.91 * x, 0.91 * y, height), 0.91, 0.24, 0.028, GOLD, (x * 0.23, y * 0.23), 5)
         model.orb((0.91 * x, 0.91 * y, height), (0.18, 0.18, 0.24), TEAM)
+        model.taper((1.05 * x, 1.05 * y, 0.42), 0.34, 0.21, 0.17, INK, sides=5)
+        model.taper((1.05 * x, 1.05 * y, 0.73), 0.095, 0.175, 0.13, TEAM, sides=5)
+        if height > 2.0:
+            model.taper((0.89 * x, 0.89 * y, 1.03), height - 1.5, 0.095, 0.073, TEAM, sides=4)
     model.joint = "head"
     model.profile(
         (0, 0, height),
@@ -168,6 +187,15 @@ def foliage(name: str) -> Sculpt:
             lean=(0.22, 0.13),
         )
         tree.taper((0.22, 0.13, 1.02), 0.08, 0.54, 0.39, "699464", sides=6)
+        for i in range(3):
+            tree.taper(
+                (0.1 + 0.31 * cos(i * 2), 0.2 + 0.34 * sin(i * 2), 1.03),
+                0.09,
+                0.23,
+                0.17,
+                "85a05e",
+                sides=5,
+            )
     elif name == "pine":
         tree.taper((0, 0, 0), 1.4, 0.15, 0.13, "453144")
         for i, c in enumerate(["153e45", "175653", "256e59", "368766", "61a663"]):
@@ -180,6 +208,18 @@ def foliage(name: str) -> Sculpt:
                 (0.12 * cos(i), 0.08),
                 7,
             )
+            for k in range(3):
+                a = tau * k / 3 + i * 1.73
+                spread = 0.67 - 0.105 * i
+                tree.taper(
+                    (spread * cos(a), spread * sin(a), 0.36 + i * 0.39),
+                    0.72,
+                    spread * 0.68,
+                    0.03,
+                    c,
+                    (-0.37 * cos(a), -0.37 * sin(a)),
+                    5,
+                )
     else:
         for i in range(11):
             a = i * 2.39

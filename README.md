@@ -14,6 +14,8 @@ The replay viewer and leaderboard are milestone 3.
 The version 5 match and pacing samples below predate the shop and lane changes. See [the balance log](docs/balance-log.md) for updated measurements.
 The full design is in [docs/superpowers/specs/2026-12-05-moba-env-design.md](docs/superpowers/specs/2026-12-05-moba-env-design.md).
 
+The [ten-wave farming drill](python/moba_env/arena/README.md#ten-wave-farming) uses the player controls and ordinary economy. Its replay report tracks individual attacks and awards. The strategic action model below belongs to the scripted and language-model harness.
+
 ## Why
 
 Language models and RL policies can be compared on the same game with the same action model.
@@ -452,7 +454,7 @@ A header without a version, or with one this build never had, as a newer build's
 Every model command in the replay must be in a transcript line, but those of the round an aborted match stopped in, as the match can stop between issuing a decision and writing its line.
 A replay on its own is checked alone, and `verify` says so; `result.json` is not checked.
 It exits with 0 when the replay reproduces the match, and with 1 and the first difference on stderr when it does not.
-A replay recorded under other rules (its header's `rules_version`, bumped with every change to how a match plays out) cannot reproduce the match, and `verify` says so before playing anything: `recorded with rules version 1, this engine is 2`.
+A replay recorded under other rules (its header's `rules_version`, bumped with every change to how a match plays out) cannot reproduce the match, and `verify` says so before playing anything: `recorded with rules version 2, this engine is 3`.
 
 ```console
 $ uv run moba-env verify runs/stub/replay.jsonl

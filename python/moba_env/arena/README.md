@@ -20,11 +20,45 @@ export LD_LIBRARY_PATH="/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 Record into a new file. Escape closes an open shop. Otherwise it exits and seals a partial match. For a live spectator session use `--watch`. To produce and verify a full bot recording without opening a window, run the following.
 
 ```sh
-.venv/bin/python -m moba_env.arena --simulate --record runs/arena-v2.jsonl
-.venv/bin/python -m moba_env.arena --replay runs/arena-v2.jsonl --seat 2 --capture 1550
+.venv/bin/python -m moba_env.arena --simulate --record runs/arena-v3.jsonl
+.venv/bin/python -m moba_env.arena --replay runs/arena-v3.jsonl --seat 2 --capture 1550
 ```
 
 The second command reconstructs to the end and checks action results and the engine fingerprint. Open the paired PNG and JSON under `runs/inspection/`. F2 saves the same pair while playing or watching. On playback and while watching, use 0 through 9 for perspective and Space to pause. Each seat has its own recorded camera. The [2D spectator inspector](../../../replay/README.md) still reads the original scripted match format. Player recordings contain controls for all ten seats and must stay outside policy inputs.
+
+## Ten-wave farming
+
+Choose a champion, team, lane and seed. The first command opens a game and automatically records a fresh attempt. Use the other commands for a headless baseline, an independent review, playback and an aligned frame. Use a fresh filename for each new recording.
+
+```sh
+.venv/bin/python -m moba_env.arena.farming --champion vesper --team blue --lane mid --seed 1
+.venv/bin/python -m moba_env.arena.farming --champion quill --team blue --lane mid --seed 1 --simulate --record runs/quill.jsonl
+.venv/bin/python -m moba_env.arena.farming --review runs/quill.jsonl
+.venv/bin/python -m moba_env.arena --replay runs/quill.jsonl --seat 3
+.venv/bin/python -m moba_env.arena --replay runs/quill.jsonl --seat 3 --capture 1279 --output runs/inspection
+```
+
+The exercise starts at tick zero with one controlled seat and nine idle champions at home. Waves spawn in all lanes at seconds 45, 75, …, 315. The selected lane defines the score. The CLI ends on core destruction, after 420 seconds (105 seconds after wave ten), or on exit. Escape seals a partial recording. Only spawned units count. Survivors remain unresolved. Other lanes, towers, purchases, passive gold, leveling and combat run normally. You can leave the lane, die or return to base. The engine's time-cap winner is irrelevant to this exercise.
+
+To plug in a controller, create `Match(Settings(seed=1, seconds=DRILL_SECONDS, drill=Drill(2, "mid")))` from [match.py](match.py). Read `sample(game, 2, Mode.PIXELS)`, then call `game.step({2: events})` with physical inputs. Use [recording.py](recording.py) to record the returned steps and finish at the final boundary. Set `--width 1280 --height 720` and `--visual-seed 2` to change the view on a new run.
+
+### Read the score
+
+[Scoring](scoring.py) verifies the inputs, resolved actions and fingerprint before returning a report. Review writes a `.score.json` sidecar. The privileged timeline from `practice.rs` and `wire/practice.rs` is for evaluation only. Never feed these files or callbacks to an actor.
+
+- Each enemy minion belongs to one wave from spawn through death. An opportunity means at least one decision boundary with the actor alive, target anchor on screen, target visible and within edge-to-edge basic range. This counts distinct units, regardless of HP, windup and cooldown. A spell can secure a kill outside that set. There is no estimate of what the player should have killed.
+- Unattended counts lost deaths with no such window. Unattacked counts losses with a window but no basic windup and no player hit. A missed ground spell cannot reveal its intended victim. Survivors, kills and losses are distinct. An early exit can leave attacks unresolved.
+- Secured and gold come from engine credit, including spell kills. Engine CS covers all lanes. Total CS/min uses elapsed time from tick zero. Each row assigns kills by wave membership and divides by minutes in that wave's accounting period. Periods start at the transition spawning each wave and run to the next spawn. Wave one includes the initial walk and the last row includes the tail until exit. Passive income uses the same disjoint periods. Row rates describe throughput per cohort, independent of death times. Starting gold and purchases are excluded.
+- `commands` preserves the input tick, event index within the seat batch, pixel, action, observed pick, rejection and scoring identity when known. A repeated click on the same standing attack leaves it active. Each windup links back to its initiating order. Release, impact, death and end ticks name the resulting boundary. An attack can be nonlethal, canceled, overtaken by death during preparation or flight, or part of a lethal batch. Shared contact means another unit received the award. The report keeps every simultaneous hit and actual HP removed. Direct spell hits also carry slot, release and the accepted cast. An empowered basic remains a basic. An area aim has no invented unit pick.
+
+Reproduce the reference case with the following commands. At 1279 a 72 HP hit shares a tick with 12 from a minion. At 1345 Volley takes the last 12 HP for 26 gold. Inspect the shot lost at 1595, cancellation at 1836 and tower kill at 5689. The kiting sample moves immediately after four releases.
+
+```sh
+.venv/bin/python python/tools/farming_case.py runs/case.jsonl
+.venv/bin/python -m moba_env.arena.farming --review runs/case.jsonl
+.venv/bin/python python/tools/farming_case.py --kite runs/kite.jsonl
+.venv/bin/python -m moba_env.arena --replay runs/kite.jsonl --seat 3
+```
 
 ## First game
 
@@ -62,6 +96,8 @@ Right-click **Iron Blade** in the Stormbow tree. The 400 G component stays in yo
 
 Left-click a champion to pin current equipment, health, mana and visible conditions. Hover equipment for stats or the panel for the effects list. Death, loss of team vision or an empty scene click clears selection. Tab shows visible inventory on both teams. The upper right shows team kills, your kills / deaths / assists, minion kills and game time. The purple strip under your portrait tracks experience.
 
+Floating numbers are on by default. Large amber digits show HP you personally removed after mitigation, shields and the remaining HP limit. Blue brackets show your damage absorbed by shields. Small pale and coral numbers show other visible health changes to enemies and allies. A short amber bar trails missing health. A separate +G marks a visible last hit. Your hit and reward take priority when space is tight. Dense fights can still obscure individual contacts. No number predicts a future impact.
+
 Right-click a target to start attacking. The gold line under the health bar grows during the windup. Moving before release cancels the attack. Move after release to kite while the projectile travels and the next attack recharges. A fresh click cannot shorten recovery. The windup scales with attack speed. The picker prioritizes a direct body hit, then the displayed health bar, then a small margin around the silhouette.
 
 In arena play, Bramble and Hamstring prepare for 0.15 s. Arc Bolt, Bind, Volley and Gravity Well take 0.25 s. Landslide and Sanctuary take 0.35 s. Starfall and Longshot take 0.5 s. Other abilities are instant. The cast bar shows the remaining time. Preparation interrupts an unfinished basic attack. A movement or attack order waits until release. Another ability, Flash and recall are blocked during preparation. Death, stun or knock-up interrupts the cast. Mana and cooldown commit on acceptance. The separate scripted controller keeps its immediate spell rules.
@@ -85,7 +121,9 @@ SDL events       LaneBot         external policy       recording
                                     └─ labels for training only
 ```
 
-Start in [match.py](match.py). It samples before issuing, applies simultaneous batches in seat order, and owns simulation advancement. The driver receives a frozen player view and public map. The original scripted match controller is excluded from player matches. Use [baseline.py](baseline.py) for tactics, [controls.py](controls.py) for input mappings, and [camera.py](camera.py) for projection. The lane heuristic makes one decision every eight ticks. It budgets toward role-specific upgrades and sends the jungle role to mid. Its strength and team balance are uncalibrated.
+Start in [match.py](match.py). It samples before issuing, applies simultaneous batches in seat order, and owns simulation advancement. The driver receives a frozen player view and public map. The original scripted match controller is excluded from player matches. Use [baseline.py](baseline.py) for tactics, [controls.py](controls.py) for input mappings, and [camera.py](camera.py) for projection. [Formation](../../../crates/moba-core/src/minions/formation.rs) assigns mirrored files and rear ranks. Minions alone give way to other minions. They resolve nearby intended positions simultaneously with a speed-limited step, holding their ground during windup and immobilization. Existing unit radii still govern attacks and collisions. A champion can pass through a wave. Temporary contact is possible in a bottleneck. All projections, sight, picks and labels use the resulting ground position.
+
+The lane heuristic makes one decision every eight ticks. It budgets toward role-specific upgrades and sends the jungle role to mid. Its strength and team balance are uncalibrated.
 
 The engine owns prices, item modifiers and recipes in `crates/moba-core/src/items.rs` and `balance.rs`. [shop.py](shop.py) computes the same visible tiles for input and [shop_render.py](shop_render.py). Filters come from positive engine modifiers. A policy can read `view.shop.filters`, `view.player.prices` and `view.player.can_trade`. To inspect tile bounds, construct `Shop(view.camera.display, terrain, view.player, view.shop)`. Send ordinary cursor and button events to interact. A pixel policy can use the rendered layout alone.
 
@@ -99,7 +137,7 @@ The structured view includes self resources, team-visible units, public structur
 
 [observations.py](observations.py) keeps labels out of the actor input. Each target has an observed identity, ground anchor in pixels, health fraction in [0,1], optional bar center and masks. Masks describe projected anchor and HUD availability, not per-pixel segmentation. Cooldowns use seconds and named slots. Ignore unlearned or obscured slots. Preserve the match settings, seat and tick when storing samples. Playback yields the same mutable match at successive boundaries, so save the sample while iterating.
 
-The game publishes motion (heading, aim, normalized attack wind-up, shield HP and action flags), effects and one second of recent cues. Each cue names its observed actor, action and first visible boundary. Positions use ground coordinates. A counterpart or destination is absent when unavailable. The same team-filtered data drives effects and labels. A click marker acknowledges input, a cross and message indicate rejection, a wind-up line shows a threat, and release, contact and damage cues describe separate outcomes. The visible cast bar carries the spell name, duration and remaining time in ticks. Each champion's six equipment slots contain an identifier and stack count or null. Version 2 changes lane waypoints, recipes, controls and cast timing. Use the fork at `f0dd683` with its matching build to replay version 1 recordings. Preserve the exact build and driver for pixel comparisons.
+The game publishes motion (heading, aim, normalized attack wind-up, shield HP and action flags), effects and one second of recent cues. Each cue names its observed actor, action and first visible boundary. Positions use ground coordinates. A counterpart or destination is absent when unavailable. The same team-filtered data drives effects and labels. A click marker acknowledges input, a cross and message indicate rejection, a wind-up line shows a threat, and release, contact and damage cues describe separate outcomes. The visible cast bar carries the spell name, duration and remaining time in ticks. Each champion's six equipment slots contain an identifier and stack count or null. For personal damage and shield absorption, actor is the victim and counterpart is the attacking champion. For a last hit, actor is the champion and counterpart is the victim. The recorded result preserves the pressed pixel and public target after picking. Version 3 changes wave movement, fingerprints, player result fields and the practice header. To replay version 2 recordings use a separate checkout at `4c24e89` and run the same locked install there. Use the fork at `f0dd683` with its matching build to replay version 1 recordings. Preserve the exact build and driver for pixel comparisons.
 
 `prepare(match, seat, mode)` freezes the tick before returning a callable. Invoke it on a persistent drawing thread to complete readback while the game advances. Window play offers three paint opportunities per tick with one frame in flight. It can drop a display frame. The clock never waits for GPU completion during play. Pose interpolation uses only the current action. Positions, hit tests and labels remain at the last simulation boundary. F2 saves the boundary view independently of fractional poses. Player samples always use boundary poses.
 
@@ -108,13 +146,13 @@ The game publishes motion (heading, aim, normalized attack wind-up, shield HP an
 Run from the fork root with fresh output directories.
 
 ```sh
-.venv/bin/python python/tools/gallery.py --record runs/shop-paths runs/shop-gallery
-.venv/bin/python -m moba_env.arena --replay runs/shop-paths/duel.jsonl --seat 5 --capture 623 --output runs/duel
-.venv/bin/python -m moba_env.arena --replay runs/shop-paths/match.jsonl --seat 2
-.venv/bin/python python/tools/score_replay.py runs/shop-paths/match.jsonl
+.venv/bin/python python/tools/gallery.py --record runs/review-recordings runs/review-gallery
+.venv/bin/python -m moba_env.arena --replay runs/review-recordings/duel.jsonl --seat 5 --capture 623 --output runs/duel
+.venv/bin/python -m moba_env.arena --replay runs/review-recordings/match.jsonl --seat 2
+.venv/bin/python python/tools/score_replay.py runs/review-recordings/match.jsonl
 ```
 
-Open [the local gallery](../../../runs/shop-gallery/index.html) and hover a clip to play at 20 Hz. Each caption gives the recording, seat and starting tick. The JSON report checks the engine inventory and detected player evidence. The armory drill buys and sells all catalog items. The lineup shows both teams and their buildings at close range. Only `match` is a complete five-a-side bot game. The other recordings stage specific encounters through normal inputs. The map tour visits the same landmarks from both teams at three zooms. Omit `--record` and choose a new output directory to reuse recordings. The full gallery needs about 800 MiB.
+Open [the local gallery](../../../runs/review-gallery/index.html) and hover a clip to play at 20 Hz. Each caption gives the recording, seat and starting tick. The JSON report checks the engine inventory and detected player evidence. The armory drill buys and sells all catalog items. The lineup shows both teams and their buildings at close range. Only `match` is a complete five-a-side bot game. The other recordings stage specific encounters through normal inputs. The map tour visits the same landmarks from both teams at three zooms. Omit `--record` and choose a new output directory to reuse recordings. The full gallery needs about 800 MiB.
 
 The scoring check takes seat 2 at ticks 1500–1800 and carries previous labels forward as a deliberately simple prediction. It scores visible attack phases and casts, joins adjacent visible homing shots and impacts by observed source and victim, excludes ambiguous duplicates and measures health-fraction and cooldown errors with availability masks. These are alignment checks. The predictor uses previous labels, so its score says nothing about a vision model.
 
@@ -123,7 +161,7 @@ The scoring check takes seat 2 at ticks 1500–1800 and carries previous labels 
 From the fork root, use the play environment above. Run these checks when changing input, visibility, observations, rendering or playback.
 
 ```sh
-.venv/bin/python -m pytest -q -rs python/tests/test_arena.py python/tests/test_visuals.py
+.venv/bin/python -m pytest -q -rs python/tests/test_arena.py python/tests/test_visuals.py python/tests/test_farming.py
 .venv/bin/python python/tools/verify_arena.py
 ```
 
@@ -139,7 +177,8 @@ Review the capture at gameplay size. Examine frames before, during and after a v
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --locked
-cargo test --locked --release --test full_game golden_full_match_hash -- --ignored
+cargo test --locked --release -- --ignored --skip bench_
+cargo test --locked --release --test full_game bench_bot_game_is_fast -- --ignored
 cargo build --locked --release -p moba-cli
 .venv/bin/ruff check python art
 .venv/bin/ruff format --check python art

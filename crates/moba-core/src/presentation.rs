@@ -36,6 +36,7 @@ pub struct Motion {
     pub heading: Vec2,
     pub moving: bool,
     pub started: Option<Tick>,
+    windup_end: Option<Tick>,
     pub aim: Option<Vec2>,
     pub windup: f32,
     pub shield: f32,
@@ -47,6 +48,7 @@ pub struct Motion {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
     pub(crate) cues: Vec<Cue>,
+    contributions: BTreeMap<UnitId, Vec<Cue>>,
     pub(crate) motion: BTreeMap<UnitId, Motion>,
 }
 
@@ -105,6 +107,61 @@ impl Game {
         self.unit(id)
             .filter(|u| vision::sees_actor(self, team, u))
             .map(|_| TeamIds::new(self, team).view(id))
+    }
+
+    /// Queue the champion's actual contribution. Publication also requires sight at settlement.
+    pub(crate) fn signal_damage(
+        &mut self,
+        source: UnitId,
+        victim: UnitId,
+        lost: f32,
+        blocked: f32,
+    ) {
+        if !self.config.player_controls {
+            return;
+        }
+        let Some(seat) = self.unit(source).and_then(crate::unit::Unit::seat) else {
+            return;
+        };
+        let team = seat.team();
+        let Some(index) = self.index_of(victim) else {
+            return;
+        };
+        let target = &self.units[index];
+        if !vision::sees_actor(self, team, target) {
+            return;
+        };
+        for (action, amount) in [("dealt", lost), ("blocked", blocked)] {
+            if amount <= 0. {
+                continue;
+            }
+            let mut cue = Cue::new(self, team, target, action, None, amount);
+            cue.counterpart = self.visible_id(team, source);
+            self.history[team.index()]
+                .contributions
+                .entry(victim)
+                .or_default()
+                .push(cue);
+        }
+    }
+
+    /// Attach the exact award to its victim only if the player saw the death.
+    pub(crate) fn signal_last_hit(&mut self, seat: crate::Seat, victim: UnitId, amount: f32) {
+        if !self.config.player_controls {
+            return;
+        }
+        let team = seat.team();
+        let mut cue = Cue::new(self, team, self.champion(seat), "last_hit", None, amount);
+        cue.counterpart = self.visible_id(team, victim);
+        if cue.counterpart.is_some() {
+            cue.to = self.unit(victim).map(|u| u.pos);
+        }
+        // The global wallet change remains available even if vision is lost.
+        self.history[team.index()]
+            .contributions
+            .entry(victim)
+            .or_default()
+            .push(cue);
     }
 
     /// Remember a committed release. The other end must also be in view.
@@ -183,6 +240,48 @@ impl Cue {
     }
 }
 
+impl History {
+    /// A visible victim died before a friendly windup or homing shot reached it.
+    fn lost_target(&mut self, game: &Game, team: Team, victim: &crate::unit::Unit) {
+        for actor in game
+            .units
+            .iter()
+            .filter(|a| a.team == Some(team) && a.champion().is_some())
+        {
+            let preparing =
+                actor.attack.windup_done_at.is_some() && actor.attack.target == Some(victim.id);
+            let flying = game.projectiles.iter().any(|shot|{
+                shot.owner == actor.id && matches!(shot.kind, crate::combat::ProjectileKind::Homing{target,..} if target == victim.id)
+            });
+            if preparing || flying {
+                let action = if flying { "lost_shot" } else { "lost_target" };
+                let mut cue = Cue::new(game, team, actor, action, Some(victim.pos), 0.);
+                cue.counterpart = Some(TeamIds::new(game, team).view(victim.id));
+                self.cues.push(cue);
+            }
+        }
+    }
+
+    /// Replacement and interruption both cancel a windup unless it already resolved.
+    fn check_cancellation(
+        &mut self,
+        game: &Game,
+        team: Team,
+        actor: &crate::unit::Unit,
+        key: UnitId,
+    ) {
+        let resolved = self.cues.iter().any(|c| {
+            c.actor == key
+                && ((c.tick == game.tick + 1 && matches!(c.action, "strike" | "release"))
+                    || (c.tick == game.tick && c.action == "lost_target"))
+        });
+        if !resolved {
+            self.cues
+                .push(Cue::new(game, team, actor, "cancel", None, 0.));
+        }
+    }
+}
+
 /// Update once after vision, before dead units leave the engine.
 pub(crate) fn publish(game: &mut Game, old: &[Before]) {
     for team in Team::ALL {
@@ -198,6 +297,9 @@ pub(crate) fn publish(game: &mut Game, old: &[Before]) {
                 continue;
             }
             if past.seen[index] {
+                if let Some(hits) = history.contributions.remove(&u.id) {
+                    history.cues.extend(hits);
+                }
                 let mut note = |action, amount| {
                     history
                         .cues
@@ -227,11 +329,21 @@ pub(crate) fn publish(game: &mut Game, old: &[Before]) {
                     }
                 }
             }
+            if past.alive && past.seen[index] && !u.alive {
+                history.lost_target(game, team, u);
+            }
             if !u.alive || !vision::sees_actor(game, team, u) {
                 continue;
             }
             let key = ids.view(u.id);
             let mut motion = previous.remove(&key).unwrap_or_default();
+            if motion.windup_end != u.attack.windup_done_at {
+                if motion.started.is_some() && u.team == Some(team) && u.champion().is_some() {
+                    history.check_cancellation(game, team, u, key);
+                }
+                motion.windup_end = u.attack.windup_done_at;
+                motion.started = None;
+            }
             let delta = u.pos - past.pos;
             motion.moving = past.seen[index] && delta.length_sq() > 0.01;
             let target = match &u.kind {
@@ -262,7 +374,54 @@ pub(crate) fn publish(game: &mut Game, old: &[Before]) {
             motion.recalling = u.champion().is_some_and(|c| c.recall_done_at.is_some());
             history.motion.insert(key, motion);
         }
+        history.contributions.clear();
         history.cues.sort_by_key(|cue| (cue.tick, cue.actor));
         game.history[index] = history;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Seat,
+        testkit::{open_point, place, sandbox, spawn_dummy},
+    };
+
+    /// Losing the last source of sight must suppress victim coordinates and damage amounts.
+    #[test]
+    fn personal_hits_require_sight_through_settlement() {
+        let mut game = sandbox();
+        game.config.player_controls = true;
+        let seat = Seat(2);
+        let source = game.champion_id(seat);
+        let home = game.champion(seat).pos;
+        let point = open_point(0);
+        place(&mut game, seat, point);
+        let victim = spawn_dummy(&mut game, Some(Team::Red), point, 100.);
+        let old = before(&game);
+        game.signal_damage(source, victim, 25., 15.);
+        game.signal_last_hit(seat, victim, 26.);
+        let mut hidden = game.clone();
+        place(&mut hidden, seat, home);
+        assert!(hidden.visible_id(Team::Blue, victim).is_none());
+        publish(&mut hidden, &old);
+        assert!(
+            !hidden
+                .recent_cues(Team::Blue)
+                .iter()
+                .any(|c| matches!(c.action, "dealt" | "blocked" | "last_hit"))
+        );
+        publish(&mut game, &old);
+        let shown: Vec<_> = game
+            .recent_cues(Team::Blue)
+            .iter()
+            .map(|c| (c.action, c.amount))
+            .collect();
+        assert!(
+            shown.contains(&("dealt", 25.))
+                && shown.contains(&("blocked", 15.))
+                && shown.contains(&("last_hit", 26.))
+        );
     }
 }

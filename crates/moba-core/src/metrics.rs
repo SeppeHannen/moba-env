@@ -918,6 +918,7 @@ mod tests {
             }
             g.unit_mut(v).unwrap().hp = 1.0;
             g.zones.push(Zone {
+                cast: None,
                 team: Team::Blue,
                 area: Area::Circle {
                     center: spot,

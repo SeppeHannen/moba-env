@@ -175,7 +175,22 @@ pub(crate) struct PendingCast {
     pub target: CastTarget,
 }
 
+/// Identify one released ability even when its projectile or zone lasts several ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CastOrigin {
+    pub slot: Slot,
+    pub release: Tick,
+}
+
 impl PendingCast {
+    /// Label the transition at which effects become active in player matches.
+    pub(crate) fn origin(&self) -> CastOrigin {
+        CastOrigin {
+            slot: self.slot,
+            release: self.release_at + 1,
+        }
+    }
+
     /// Index into the ability's per-rank arrays.
     pub fn rank_index(&self) -> usize {
         usize::from(self.rank.saturating_sub(1))

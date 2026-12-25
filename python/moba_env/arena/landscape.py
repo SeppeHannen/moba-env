@@ -179,10 +179,10 @@ class Basin:
                     )
                 ]
                 stone = shade(
-                    (184, 168, 122) if abs(row) < 3 else (159, 151, 98), r.uniform(0.89, 1.11)
+                    (152, 143, 119) if abs(row) < 3 else (141, 139, 103), r.uniform(0.93, 1.07)
                 )
                 pygame.draw.polygon(self.surface, stone, shape)
-                pygame.draw.lines(self.surface, shade(stone, 1.12), False, shape[-3:])
+                pygame.draw.lines(self.surface, shade(stone, 1.07), False, shape[-3:])
                 t += size
         for _ in range(round(length / 6)):
             offset = r.choice((-1, 1)) * r.uniform(217, 377)
@@ -228,6 +228,15 @@ class Basin:
                     [(point[0] + cos(a) * r * i / 10), (point[1] + sin(a) * r * i / 10)],
                     (point[0] + cos(a) * r * (i - 1) / 10, point[1] + sin(a) * r * (i - 1) / 10),
                 )
+        # Directional mosaics break the repetition of the courtyard rings.
+        for k in range(12):
+            angle = tau * k / 12
+            facet = [
+                (point[0] + r * f * cos(angle + d), point[1] + r * f * sin(angle + d))
+                for f, d in ((0.67, 0), (0.78, -0.038), (0.93, 0), (0.78, 0.038))
+            ]
+            pygame.draw.polygon(self.surface, shade(color, 0.62), facet)
+            pygame.draw.lines(self.surface, (184, 162, 109), True, facet)
         for fraction in (0.29, 0.66, 0.97):
             pygame.draw.circle(self.surface, color, point, round(r * fraction), 2)
 

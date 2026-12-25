@@ -29,6 +29,7 @@ pub enum ProjectileKind {
     /// allows that it touches (see `effects::line_contact`); gone once it has flown
     /// `remaining` more units. Passes over walls.
     Line {
+        cast: Option<crate::abilities::CastOrigin>,
         dir: Vec2,
         remaining: f32,
         width: f32,
@@ -61,6 +62,7 @@ pub enum OnHit {
 /// Damage, and its on-hit effect, landing in the combat phase.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Hit {
+    pub cast: Option<crate::abilities::CastOrigin>,
     pub source: UnitId,
     pub target: UnitId,
     pub damage: f32,
@@ -128,6 +130,7 @@ pub(crate) fn begin_attack(game: &mut Game, attacker: UnitId, target: UnitId) ->
     a.attack.target = Some(target);
     a.attack.windup_done_at = Some(now.saturating_add(secs(profile.windup_frac / speed)));
     a.attack.next_attack_at = now.saturating_add(secs(1.0 / speed));
+    game.note_attack(attacker, target, crate::practice::Event::Windup);
     true
 }
 
@@ -185,8 +188,10 @@ fn advance_projectiles(game: &mut Game) -> Vec<Hit> {
                 };
                 let step = p.speed * DT;
                 if p.pos.distance(pos) <= step + radius {
+                    game.note_attack(p.owner, *target, crate::practice::Event::Contact);
                     game.signal(*target, crate::orders::CastTarget::Unit(p.owner), "impact");
                     hits.push(Hit {
+                        cast: None,
                         source: p.owner,
                         target: *target,
                         damage: *damage,
@@ -199,6 +204,7 @@ fn advance_projectiles(game: &mut Game) -> Vec<Hit> {
                 }
             }
             ProjectileKind::Line {
+                cast,
                 dir,
                 remaining,
                 width,
@@ -214,6 +220,7 @@ fn advance_projectiles(game: &mut Game) -> Vec<Hit> {
                 if let Some(target) = struck {
                     game.signal(target, crate::orders::CastTarget::Unit(p.owner), "impact");
                     hits.push(Hit {
+                        cast: *cast,
                         source: p.owner,
                         target,
                         damage: *damage,
@@ -356,6 +363,10 @@ fn land_windups(game: &mut Game, landing: Vec<Landing>) -> Vec<Hit> {
                 "strike"
             },
         );
+        game.note_attack(l.attacker, l.target, crate::practice::Event::Release);
+        if l.projectile_speed.is_none() {
+            game.note_attack(l.attacker, l.target, crate::practice::Event::Contact);
+        }
         match (l.projectile_speed, l.team) {
             (Some(speed), Some(team)) => game.projectiles.push(Projectile {
                 owner: l.attacker,
@@ -370,6 +381,7 @@ fn land_windups(game: &mut Game, landing: Vec<Landing>) -> Vec<Hit> {
                 },
             }),
             _ => hits.push(Hit {
+                cast: None,
                 source: l.attacker,
                 target: l.target,
                 damage: l.damage,
@@ -408,7 +420,15 @@ fn land_hit(game: &mut Game, hit: &Hit) {
         vision::hit_ward(game, hit.target, hit.source);
         return;
     }
-    game.apply_damage(hit.target, hit.damage, hit.dtype, Some(hit.source));
+    let lost = game.apply_damage(hit.target, hit.damage, hit.dtype, Some(hit.source));
+    game.note_minion(
+        hit.target,
+        crate::practice::Event::Damage {
+            source: hit.source,
+            cast: hit.cast,
+            lost,
+        },
+    );
     let statuses = match &hit.on_hit {
         OnHit::None | OnHit::HealSource { .. } => &[][..],
         OnHit::Status { kind, secs } => &[(*kind, *secs)][..],
@@ -555,6 +575,7 @@ impl Game {
         if let Some(source) = source
             && damage > 0.0
         {
+            self.signal_damage(source, target, lost, absorbed);
             jungle::record_attacker(self, target, source);
         }
         if absorbed > 0. {
@@ -889,6 +910,7 @@ mod tests {
         // On 50 HP and about to take 100 in the same combat phase as the heals.
         g.unit_mut(me).unwrap().hp = 50.0;
         g.pending_hits.push(Hit {
+            cast: None,
             source: enemy,
             target: me,
             damage: 100.0,
@@ -897,6 +919,7 @@ mod tests {
         });
         let now = g.tick;
         g.zones.push(Zone {
+            cast: None,
             team: Team::Blue,
             area: Area::Circle {
                 center: c,
@@ -1054,6 +1077,7 @@ mod tests {
             for i in order {
                 let (seat, damage, kind) = hitters[i];
                 g.pending_hits.push(Hit {
+                    cast: None,
                     source: g.champion_id(seat),
                     target: v,
                     damage,

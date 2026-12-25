@@ -73,6 +73,7 @@ pub(crate) fn bind(
         pos: u.pos,
         speed: p.speed,
         kind: ProjectileKind::Line {
+            cast: Some(cast.origin()),
             dir,
             remaining: def.range,
             width: p.width,
@@ -131,6 +132,7 @@ pub(crate) fn sanctuary(game: &Game, cast: &PendingCast, p: &Sanctuary, out: &mu
     let total = p.heal[cast.rank_index()] + p.ap_ratio * u.stats.ap;
     let now = game.tick;
     out.push(Effect::Zone(Zone {
+        cast: Some(cast.origin()),
         team,
         area: Area::Circle {
             center,

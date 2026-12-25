@@ -57,7 +57,12 @@ class World:
         """Load the compiled Blender assets once for this player's render target."""
         self.device = context()
         self.fraction = 0.0
-        self.target = self.device.simple_framebuffer(display.size, components=4)
+        # Shade a regular 2x2 subpixel grid and resolve it in one linear sample.
+        size = (display.width * 2, display.height * 2)
+        self.color = self.device.texture(size, 4)
+        self.target = self.device.framebuffer([self.color], self.device.depth_renderbuffer(size))
+        self.resolved = self.device.simple_framebuffer(display.size, components=4)
+        self.reduce = self.device.vertex_array(program(self.device, "resolve"), [])
         self.ground = program(self.device, "ground")
         self.figure = program(self.device, "world")
         uniform(self.ground, "extent").value = terrain.size
@@ -66,7 +71,7 @@ class World:
         uniform(self.ground, "light").value = 1.0 + 0.065 * sin(seed)
         uniform(self.figure, "sun").value = (-0.55 + 0.24 * cos(seed), 0.33, 0.79)
         for stage in (self.ground, self.figure):
-            uniform(stage, "size").value = display.size
+            uniform(stage, "size").value = size
             uniform(stage, "sight").value = 1
         self.quad = self.device.vertex_array(self.ground, [])
         basin = Basin(terrain, seed)
@@ -104,7 +109,7 @@ class World:
                 )
         with np.load(ASSETS / "motion.npz") as archive:
             self.clips = {k: archive[k].transpose(0, 1, 3, 2).copy() for k in archive.files}
-        self.rest = np.tile(np.eye(4, dtype="f4"), (7, 1, 1))
+        self.rest = np.tile(np.eye(4, dtype="f4"), (self.clips["idle"].shape[1], 1, 1))
 
     def background(self, view: View, visibility: list[bool]) -> None:
         """Draw the atlas and instanced public foliage with team fog."""
@@ -149,7 +154,11 @@ class World:
             uniform(self.figure, "shadow").value = shadow
             for unit in bodies:
                 self.unit(view, unit, hover == unit and not shadow)
-        data = self.target.read(components=3, alignment=1)
+        self.resolved.use()
+        self.device.enable_only(0)
+        self.color.use(0)
+        self.reduce.render(mode=gl.TRIANGLE_STRIP, vertices=4)
+        data = self.resolved.read(components=3, alignment=1)
         return pygame.image.frombytes(data, view.camera.display.size, "RGB")
 
     def edge_structures(self, view: View) -> list[Entity]:
@@ -179,7 +188,7 @@ class World:
         if action.clip != "rest":
             name = (
                 f"{unit.name}_{action.clip}"
-                if unit.kind == "champion" and action.clip in ("walk", "attack", "cast")
+                if f"{unit.name}_{action.clip}" in self.clips
                 else action.clip
             )
             clip = self.clips[name]

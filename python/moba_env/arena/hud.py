@@ -1,7 +1,9 @@
 """Player-facing status bars, quick keys, shop and tactical inset."""
 
+from collections.abc import Iterator
 from math import ceil, cos, sin, tau
 from textwrap import wrap
+from typing import NamedTuple
 
 import pygame
 
@@ -15,6 +17,55 @@ from .view import Entity, Map, View
 INK = (12, 24, 39)
 PANEL = (25, 44, 58)
 MINT = (96, 232, 170)
+
+
+class CombatLabel(NamedTuple):
+    point: Point
+    text: str
+    color: Color
+    size: int
+    age: int
+    personal: bool
+
+
+def combat_labels(view: View) -> Iterator[CombatLabel]:
+    """Prioritize personal hits and awards over incidental damage to nearby units."""
+    # Own hits keep the individual post-mitigation amounts. Suppress the
+    # corresponding aggregate HP delta, even when other units hit at once.
+    own = {
+        c.actor
+        for c in view.player.recent
+        if c.action in ("dealt", "blocked") and view.player.tick - c.tick < 15
+    }
+    priority = {"last_hit": 3, "dealt": 2, "blocked": 1, "damage": 0}
+    recent = sorted(
+        (c for c in view.player.recent if c.action in priority),
+        key=lambda c: (priority[c.action], c.tick),
+        reverse=True,
+    )
+    ambient = set()
+    for cue in recent:
+        age = view.player.tick - cue.tick
+        point = cue.origin
+        if cue.action == "last_hit" and cue.destination:
+            point = cue.destination
+            label, color, size = f"+{round(cue.amount)} G", GOLD, 20
+        elif cue.action == "dealt" and age < 15:
+            label, color, size = str(round(cue.amount)), (255, 190, 90), 22
+        elif cue.action == "blocked" and age < 15:
+            label, color, size = f"[{round(cue.amount)}]", (142, 222, 255), 18
+        elif cue.action == "damage" and cue.amount >= 1 and age < 10:
+            if cue.actor in own or cue.actor in ambient:
+                continue
+            ambient.add(cue.actor)
+            label, color, size = (
+                str(round(cue.amount)),
+                (255, 157, 113) if cue.team == view.player.team else IVORY,
+                16,
+            )
+        else:
+            continue
+        yield CombatLabel(point, label, color, size, age, cue.action != "damage")
 
 
 class Hud:
@@ -56,24 +107,41 @@ class Hud:
         hero = unit.kind == "champion"
         x, y = position
         anchor = view.bar_anchor(unit)
-        if abs(y - anchor[1]) > 5:
-            pygame.draw.line(self.image, INK, (x, y), anchor)
+        if abs(y - anchor[1]) > 5 or abs(x - anchor[0]) > 5:
+            pygame.draw.aaline(self.image, INK, (x, y), anchor)
+            pygame.draw.circle(self.image, TEAMS[unit.team], anchor, max(1, 2 * self.scale))
 
         own = unit.identity == view.player.champion.identity
         width = unit.bar_width * self.scale
-        h = max(4, 9 * self.scale) if hero else max(3, 5 * self.scale)
+        h = max(4, 9 * self.scale) if hero else max(4, 7 * self.scale)
         trail = sum(
             c.amount * max(0.0, 1 - (view.player.tick - c.tick) / 12)
             for c in view.player.recent
             if c.actor == unit.identity and c.action == "damage"
         )
         prior = min(1.0, unit.fraction + trail / unit.maximum)
-        self.bar((x, y), width, h, prior, (193, 117, 54))
+        self.bar((x, y), width, h, prior, (211, 147, 78))
         rect = pygame.Rect(0, 0, width, h)
         rect.center = (x, y)
         fill = rect.inflate(-2, -2)
-        fill.width = round(fill.width * unit.fraction)
-        pygame.draw.rect(self.image, MINT if own else TEAMS[unit.team], fill)
+        fill.width = max(1, round(fill.width * unit.fraction))
+        color = MINT if own else TEAMS[unit.team]
+        pygame.draw.rect(self.image, color, fill)
+        pygame.draw.line(
+            self.image,
+            tuple(min(255, v + 42) for v in color),
+            fill.topleft,
+            (fill.right - 1, fill.top),
+        )
+        if unit.kind == "minion" and unit.winding_up and unit.motion:
+            pygame.draw.line(self.image, INK, rect.bottomleft, rect.bottomright, 2)
+            pygame.draw.line(
+                self.image,
+                IVORY,
+                rect.bottomleft,
+                (rect.left + width * unit.motion.windup, rect.bottom),
+                1,
+            )
         if unit.motion and unit.motion.shield:
             pygame.draw.line(
                 self.image,
@@ -453,7 +521,9 @@ class Hud:
         """Keep action refusals, recall, deaths and purchases apparent."""
         p = view.player
         message = view.feedback.replace("_", " ")
-        if p.outcome:
+        if p.outcome == "practice":
+            message = "Practice complete"
+        elif p.outcome:
             message = (
                 "Draw" if p.outcome == "draw" else ("Victory" if p.outcome == p.team else "Defeat")
             )
@@ -488,13 +558,78 @@ class Hud:
                 "use_potion": "Potion used",
                 "place_ward": "Ward placed",
             }[view.last.action]
+        if not message and not view.shopping:
+            outcomes = {
+                "cancel": "Attack canceled",
+                "lost_shot": "Target died in flight",
+                "lost_target": "Target died before release",
+            }
+            message = next(
+                (
+                    outcomes[c.action]
+                    for c in reversed(p.recent)
+                    if c.action in outcomes and p.tick - c.tick < 12
+                ),
+                "",
+            )
         if message:
             self.message(message, 0.049 if view.shopping else 0.1)
+
+    def combat_text(self, view: View, units: list[Entity], positions: dict[int, Point]) -> None:
+        """Reserve bars and bodies first, dropping low-priority chip damage in crowds."""
+        scale = self.scale
+        blocked = []
+        for unit in units:
+            x, y = positions[unit.identity]
+            width = unit.bar_width * scale
+            above = (21 if unit.kind == "champion" else 6) * scale
+            blocked.append(pygame.Rect(x - width / 2, y - above, width, above + 8 * scale))
+            x, y = view.camera.project(unit.position, unit.lift + unit.size)
+            r = unit.size * view.camera.scale(unit.position[1])
+            blocked.append(pygame.Rect(x - r, y - r, r * 2, r * 2))
+        for number in combat_labels(view):
+            if view.scene_pixel(view.camera.project(number.point)):
+                self.place_number(view, number, blocked)
+
+    def place_number(self, view: View, number: CombatLabel, blocked: list[pygame.Rect]) -> None:
+        """Fit each number close to impact without covering a label or combatant."""
+        scale = self.scale
+        point, label, color, size, age, personal = number
+        offsets: tuple[Point, ...] = (
+            (0, -33),
+            (23, -16),
+            (-23, -16),
+            (0, -51),
+            (32, -39),
+            (-32, -39),
+            (0, -69),
+            (42, -57),
+            (-42, -57),
+        )
+        if personal:
+            offsets += ((45, 0), (-45, 0), (28, 17), (-28, 17), (56, -28), (-56, -28), (0, 31))
+        x, y = view.camera.project(point, 90)
+        for dx, dy in offsets:
+            center = (x + dx * scale, y + (dy - age * 0.85) * scale)
+            area = pygame.Rect(0, 0, (len(label) * size * 0.48 + 5) * scale, size * scale)
+            area.center = center
+            if area.collidelist(blocked) >= 0 or not view.scene_pixel(center):
+                continue
+            blocked.append(area)
+            for sx, sy in ((-1, 0), (1, 0), (0, 1), (0, -1)):
+                self.text(label, (center[0] + sx, center[1] + sy), size, INK)
+            self.text(label, center, size, color)
+            break
 
     def status(self, view: View, hover: Entity | None) -> None:
         """Compose the normal HUD, modal layer and context-sensitive pointer."""
         for cue in view.player.recent:
             age = view.player.tick - cue.tick
+            if cue.action == "gold" and any(
+                c.action == "last_hit" and c.tick == cue.tick and c.destination
+                for c in view.player.recent
+            ):
+                continue
             if cue.action in ("gold", "level") and cue.actor == view.player.champion.identity:
                 x, y = self.width / 2, self.height - 104 * self.scale
                 if cue.action == "level":

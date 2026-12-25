@@ -2,31 +2,31 @@ time 10:00; score blue: 0 kills, 0 structures destroyed, 0 ember stacks; red: 0 
 objectives: ember up, titan spawns 20:00
 events:
 5:00 ember spawned
-you: seat 7 red mid vesper #4196302885 (6212, 6212) map center, hp 2670/2670, mana 740/740, level 9, 510 xp to level 10, gold 251, ward charges 2
+you: seat 7 red mid vesper #4196302885 (6294, 6297) map center, hp 2670/2670, mana 740/740, level 9, 720 xp to level 10, gold 123, ward charges 2
 abilities: Q rank 5 ready, W rank 2 ready, E rank 1 ready, R rank 1 ready; flash ready, heal ready
 stats: hp regen 2, mana regen 2.24, ad 74.4, ap 90, armor 82.8, mr 46, attack speed 0.705, attack range 525, move speed 335, ability haste 15
 items: Vitality Gem, Health Potion x2, Archmage Staff
 order: push mid
 allies:
-seat 5 red top gravel #4246767657 (1418, 10800) top lane d 6635, hp 3000/3000, mana 620, level 9, R ready, flash ready, heal ready, items Vitality Gem, Health Potion x2
-seat 6 red jungle thorn #2758534900 (5612, 8973) red north jungle d 2825, hp 1940/1940, mana 93, level 4, R not learned, flash ready, smite ready, items Vitality Gem, Health Potion x2
-seat 8 red bot quill #2541795500 (11388, 8625) red bot base tower d 5710, hp 2220/2220, mana 475, level 6, R in 21s, flash ready, heal ready, items Vitality Gem, Health Potion x2
-seat 9 red support mender #1303269657 (11188, 4037) red bot outer tower d 5430, hp 2140/2140, mana 412, level 5, R not learned, flash ready, heal ready, items Spirit Charm, Health Potion x2
+seat 5 red top gravel #4246767657 (3142, 11219) red top lane d 5845, hp 2800/2800, mana 580, level 8, R in 7s, flash ready, heal ready, items Vitality Gem, Health Potion x2
+seat 6 red jungle thorn #2758534900 (5612, 8973) red north jungle d 2762, hp 1940/1940, mana 93, level 4, R not learned, flash ready, smite ready, items Vitality Gem, Health Potion x2
+seat 8 red bot quill #2541795500 (11383, 8460) red bot base tower d 5530, hp 2220/2220, mana 475, level 6, R ready, flash ready, heal ready, items Vitality Gem, Health Potion x2
+seat 9 red support mender #1303269657 (11133, 3886) red bot outer tower d 5407, hp 1211/2220, mana 217, level 6, R in 77s, flash ready, heal in 82s, items Spirit Charm, Health Potion
 enemies:
-seat 0 blue top gravel #1222154327 (1200, 10582) top lane d 6649, hp 3000/3000, mana 620, level 9, items Vitality Gem, Health Potion x2
-seat 2 blue mid vesper #3224994274 (5788, 5788) map center d 601, hp 2670/2670, mana 740, level 9, items Vitality Gem, Health Potion x2, Archmage Staff
-seat 3 blue bot quill #1826755429 (10639, 1253) bot lane d 6648, hp 2220/2220, mana 422, level 6, items Vitality Gem, Health Potion x2
-seat 4 blue support mender #2400262548 (10548, 1452) bot lane d 6439, hp 2195/2220, mana 551, level 6, items Spirit Charm, Health Potion x2
+seat 0 blue top gravel #3635250711 (2913, 11240) red top lane d 5989, hp 2690/2800, mana 270, level 8, items Vitality Gem, Health Potion x2
+seat 2 blue mid vesper #3224994274 (5703, 5706) map center d 835, hp 2670/2670, mana 740, level 9, items Vitality Gem, Health Potion x2, Archmage Staff
+seat 3 blue bot quill #648477835 (10930, 2236) red bot lane d 6163, hp 1133/2220, mana 152, level 6, items Vitality Gem, Health Potion, healing 8/s for 10s
+seat 4 blue support mender #2583201134 (10729, 2386) red bot lane d 5913, hp 2140/2140, mana 397, level 5, items Spirit Charm, Health Potion x2
 not in sight: seat 1 blue jungle thorn
 minions:
-red top: (5176, 11193) red top inner tower d 5087: #1328821990 caster hp 354/354, #1336730555 melee hp 567/567, #3926933363 caster hp 354/354, #4075216911 melee hp 567/567, #4225272974 melee hp 567/567; (1504, 10874) top lane d 6626: #125452159 caster hp 345/345, #623878403 caster hp 354/354, #2549565136 caster hp 354/354, #4005094631 siege hp 48/1062
-blue top: (1126, 10496) top lane d 6650: #1613424036 caster hp 345/345, #2007027258 siege hp 48/1062, #2737107618 caster hp 354/354, #3204473184 caster hp 354/354
-red mid: (6185, 6185) map center d 38: #2142717640 caster hp 354/354, #3369165357 caster hp 226/354; (6541, 6541) red mid lane d 465: #866932084 melee hp 567/567, #3165908758 caster hp 354/354, #3248483383 melee hp 567/567, #3511247470 melee hp 567/567, #3597140958 caster hp 354/354
-blue mid: (5815, 5815) map center d 562: #156322729 caster hp 354/354, #3095357576 caster hp 226/354; (5459, 5459) blue mid lane d 1066: #853797970 melee hp 567/567, #1701650015 caster hp 354/354, #1817506792 melee hp 567/567, #2019830714 melee hp 567/567, #4235370416 caster hp 354/354
-red bot: (11193, 5176) red bot inner tower d 5087: #710279406 melee hp 567/567, #835353939 melee hp 567/567, #1426342282 caster hp 354/354, #1692978287 melee hp 567/567, #2155141657 caster hp 354/354; (11088, 1727) bot lane d 6625: #1614494884 caster hp 156/354
-blue bot: (10987, 1623) bot lane d 6623: #1460290565 melee hp 567/567, #1715974424 siege hp 1062/1062, #2877540470 melee hp 38/567; (10719, 1340) bot lane d 6637: #3027706721 caster hp 345/345, #3195478426 caster hp 354/354, #4244847776 caster hp 354/354
+red top: (5106, 11044) red top inner tower d 4893: #1328821990 melee hp 567/567, #3926933363 melee hp 567/567; (5445, 11265) red top inner tower d 5040: #866932084 caster hp 354/354, #3248483383 caster hp 354/354, #3511247470 melee hp 567/567; (3127, 11295) red top lane d 5917: #2142717640 caster hp 328/354, #3369165357 caster hp 354/354
+blue top: (3014, 11192) red top lane d 5892: #2737107618 melee hp 567/567, #4244847776 melee hp 51/567; (2614, 11060) red top lane d 6019: #1448894905 caster hp 354/354, #1460290565 siege hp 1062/1062, #4225272974 caster hp 354/354
+red mid: (6123, 6305) map center d 171: #1614494884 caster hp 354/354, #2300677637 caster hp 354/354, #3771308497 siege hp 246/1062; (6431, 6652) red mid lane d 381: #710279406 melee hp 567/567, #835353939 caster hp 354/354, #3597140958 melee hp 567/567; (6763, 6652) red mid lane d 589: #1692978287 caster hp 354/354, #3165908758 melee hp 567/567
+blue mid: (5863, 5692) map center d 743: #1894255615 caster hp 354/354, #2007027258 caster hp 354/354, #4122220289 siege hp 246/1062
+red bot: (11044, 5106) red bot inner tower d 4897: #122554632 melee hp 567/567, #1426342282 melee hp 567/567; (11116, 5375) red bot inner tower d 4910: #752267033 caster hp 354/354, #3555164328 caster hp 354/354; (11341, 5246) red bot inner tower d 5156: #2155141657 melee hp 567/567; (11148, 2630) red bot lane d 6084: #1967103338 caster hp 314/354; (10885, 2157) red bot lane d 6182: #1038521844 siege hp 82/1062; (11305, 2324) red bot lane d 6395: #3548842200 caster hp 328/354
+blue bot: (11081, 2533) red bot lane d 6090: #1715974424 melee hp 352/567; (11089, 1971) red bot lane d 6459: #3204473184 melee hp 137/567; (10806, 1621) bot lane d 6498: #2877540470 caster hp 354/354; (11227, 1664) bot lane d 6768: #1336730555 caster hp 354/354, #3195478426 siege hp 1062/1062, #4075216911 melee hp 567/567
 wards:
-red: stealth (10175, 1875) bot lane d 5875, stealth (9775, 3725) red lizards camp d 4345
+red: stealth (4325, 10675) red top outer tower d 4800, stealth (1875, 10175) top lane d 5879
 structures:
-red: top outer tower hp 2700/2700 vulnerable, top inner tower hp 2700/2700, top base tower hp 2700/2700, top barracks hp 3750/3750, mid outer tower hp 2700/2700 vulnerable d 1538, mid inner tower hp 2700/2700, mid base tower hp 2700/2700, mid barracks hp 3750/3750, bot outer tower hp 1600/2700 vulnerable, bot inner tower hp 2700/2700, bot base tower hp 2700/2700, bot barracks hp 3750/3750, core tower 1 hp 3750/3750, core tower 2 hp 3750/3750, core hp 6000/6000
-blue: #217337776 top outer tower hp 2700/2700 vulnerable, #43027718 top inner tower hp 2700/2700, #1534115500 top base tower hp 2700/2700, #3614569407 top barracks hp 3750/3750, #2179461997 mid outer tower hp 2700/2700 vulnerable d 2139, #1237619832 mid inner tower hp 2700/2700, #4026382558 mid base tower hp 2700/2700, #905627647 mid barracks hp 3750/3750, #2496518010 bot outer tower hp 1323/2700 vulnerable, #3060412050 bot inner tower hp 2700/2700, #733642158 bot base tower hp 2700/2700, #2892991311 bot barracks hp 3750/3750, #652398919 core tower 1 hp 3750/3750, #1235099902 core tower 2 hp 3750/3750, #310803722 core hp 6000/6000
+red: top outer tower hp 2700/2700 vulnerable, top inner tower hp 2700/2700, top base tower hp 2700/2700, top barracks hp 3750/3750, mid outer tower hp 2700/2700 vulnerable d 1421, mid inner tower hp 2700/2700, mid base tower hp 2700/2700, mid barracks hp 3750/3750, bot outer tower hp 2284/2700 vulnerable, bot inner tower hp 2700/2700, bot base tower hp 2700/2700, bot barracks hp 3750/3750, core tower 1 hp 3750/3750, core tower 2 hp 3750/3750, core hp 6000/6000
+blue: #217337776 top outer tower hp 2474/2700 vulnerable, #43027718 top inner tower hp 2700/2700, #1534115500 top base tower hp 2700/2700, #3614569407 top barracks hp 3750/3750, #2179461997 mid outer tower hp 2700/2700 vulnerable d 2256, #1237619832 mid inner tower hp 2700/2700, #4026382558 mid base tower hp 2700/2700, #905627647 mid barracks hp 3750/3750, #2496518010 bot outer tower hp 2700/2700 vulnerable, #3060412050 bot inner tower hp 2700/2700, #733642158 bot base tower hp 2700/2700, #2892991311 bot barracks hp 3750/3750, #652398919 core tower 1 hp 3750/3750, #1235099902 core tower 2 hp 3750/3750, #310803722 core hp 6000/6000

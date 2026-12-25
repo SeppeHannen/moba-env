@@ -68,10 +68,10 @@ def attack(view: View, target: Entity) -> Inputs:
     return *cast, *aim(pixel, "mouse3")
 
 
-def advance(view: View, terrain: Map) -> Inputs:
+def advance(view: View, terrain: Map, lane: str | None = None) -> Inputs:
     """Walk the assigned lane toward the enemy core using minimap clicks."""
     player = view.player
-    lane = {"jungle": "mid", "support": "bot"}.get(player.role, player.role)
+    lane = lane or {"jungle": "mid", "support": "bot"}.get(player.role, player.role)
     path = terrain.lanes[lane]
     enemy = next(
         unit for unit in player.entities if unit.kind == "core" and unit.team != player.team
@@ -85,7 +85,7 @@ def advance(view: View, terrain: Map) -> Inputs:
     return aim(view.camera.display.minimap(enemy.position, terrain.size), "mouse3")
 
 
-def fight_or_move(view: View, terrain: Map) -> Inputs:
+def fight_or_move(view: View, terrain: Map, lane: str | None = None) -> Inputs:
     """Back off exposed towers and fight visible units through the same cursor."""
     player = view.player
     me = player.champion
@@ -118,10 +118,14 @@ def fight_or_move(view: View, terrain: Map) -> Inputs:
     targets = [u for u in enemies if u.vulnerable and dist(u.position, me.position) < 1050]
     if targets:
         return attack(view, min(targets, key=lambda unit: priority(view, unit)))
-    return advance(view, terrain)
+    return advance(view, terrain, lane)
 
 
 class LaneBot:
+    def __init__(self, lane: str | None = None) -> None:
+        """Choose the player role's normal route or a designated practice lane."""
+        self.lane: str | None = lane
+
     def due(self, seat: int, tick: int) -> bool:
         """Stagger lane decisions without limiting other input sources."""
         return tick % 8 == seat % 8
@@ -133,4 +137,4 @@ class LaneBot:
             learned = sum(a.rank for a in view.player.abilities)
             skill = terrain.level_orders[view.player.champion.name][learned]
             level = Input("down", "ctrl"), *tap(skill.lower()), Input("up", "ctrl")
-        return *level, *purchase(view, terrain), *fight_or_move(view, terrain)
+        return *level, *purchase(view, terrain), *fight_or_move(view, terrain, self.lane)

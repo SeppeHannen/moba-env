@@ -48,6 +48,10 @@ def pose(view: View, unit: Entity, fraction: float = 0.0) -> Pose:
         if cue.action == "damage" and age < 5:
             hurt = Pose("hurt", (age + 1) / 6, yaw)
         if cue.action in ("strike", "release") and age < 6:
+            if motion and motion.moving and age >= 2:
+                break
+            if cue.destination and cue.destination != cue.origin:
+                yaw = atan2(cue.destination[0] - cue.origin[0], cue.origin[1] - cue.destination[1])
             return Pose("attack", 0.55 + age * 0.075, yaw)
         if cue.action in SPELLS and age < 9:
             if cue.destination and cue.destination != cue.origin:

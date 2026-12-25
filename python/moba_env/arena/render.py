@@ -33,5 +33,7 @@ class Renderer:
         positions = view.bar_positions()
         for unit in units:
             self.hud.label(view, unit, positions[unit.identity])
+        if not view.shopping and "tab" not in view.held:
+            self.hud.combat_text(view, units, positions)
         self.hud.status(view, hover)
         return pygame.image.tobytes(self.image, "RGB")

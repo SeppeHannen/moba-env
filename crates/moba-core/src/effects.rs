@@ -131,6 +131,7 @@ pub enum DashDest {
 /// Damage a dash deals to the unit it ends on, worked out on contact.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Strike {
+    pub cast: Option<crate::abilities::CastOrigin>,
     pub damage: f32,
     /// Extra damage per point of HP the target is missing on contact.
     pub missing_hp_ratio: f32,
@@ -191,6 +192,7 @@ impl Area {
 /// ticks, while `starts_at <= tick < ends_at`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Zone {
+    pub cast: Option<crate::abilities::CastOrigin>,
     pub team: Team,
     pub area: Area,
     pub starts_at: Tick,
@@ -269,6 +271,7 @@ pub(crate) fn advance_dashes(game: &mut Game) {
         let target = ties::pick(game, Site::DashStrike, source, &step.struck);
         let missing = game.unit(target).map_or(0.0, |t| t.stats.max_hp - t.hp);
         game.pending_hits.push(Hit {
+            cast: strike.cast,
             source,
             target,
             damage: strike.damage + strike.missing_hp_ratio * missing,
@@ -435,6 +438,7 @@ pub(crate) fn advance_zones(game: &mut Game) -> Vec<Hit> {
                 dtype,
                 on_hit,
             } => hits.extend(inside.into_iter().map(|target| Hit {
+                cast: z.cast,
                 source: z.source,
                 target,
                 damage: amount,
@@ -587,6 +591,7 @@ mod tests {
             pos: from,
             speed: 1600.0,
             kind: ProjectileKind::Line {
+                cast: None,
                 dir: east(1.0),
                 remaining: 1000.0,
                 width: 70.0,
@@ -612,6 +617,7 @@ mod tests {
 
     fn strike(damage: f32, on_hit: OnHit) -> Option<Strike> {
         Some(Strike {
+            cast: None,
             damage,
             missing_hp_ratio: 0.0,
             dtype: DamageType::True,
@@ -633,6 +639,7 @@ mod tests {
     /// A Blue zone pulsing at ticks 5, 15, and 25.
     fn zone(g: &Game, center: Vec2, radius: f32, effect: ZoneEffect) -> Zone {
         Zone {
+            cast: None,
             team: Team::Blue,
             area: Area::Circle { center, radius },
             starts_at: 5,
@@ -823,6 +830,7 @@ mod tests {
             dest: DashDest::Unit(d),
             speed: 1200.0,
             strike: Some(Strike {
+                cast: None,
                 damage: 100.0,
                 missing_hp_ratio: 0.5,
                 dtype: DamageType::True,
@@ -1068,6 +1076,7 @@ mod tests {
             },
         );
         let hit = Hit {
+            cast: None,
             source: me,
             target: d,
             damage: 10.0,

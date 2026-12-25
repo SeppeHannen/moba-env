@@ -158,6 +158,10 @@ impl MinionKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MinionState {
     pub kind: MinionKind,
+    /// One-based wave number. Zero denotes a manually placed unit.
+    pub wave: u32,
+    /// Lateral distance from the center line, in the team's frame of reference.
+    pub file_offset: f32,
     pub lane: Lane,
     /// Index into the team's lane waypoints of the next one to walk to.
     pub waypoint: usize,
@@ -175,6 +179,8 @@ impl MinionState {
         MinionState {
             kind,
             lane,
+            wave: 0,
+            file_offset: 0.,
             waypoint: 1,
             aggro_target: None,
             leash_origin: None,
