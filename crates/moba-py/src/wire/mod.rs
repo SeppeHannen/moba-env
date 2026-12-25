@@ -15,7 +15,7 @@ pub(crate) mod observation;
 pub(crate) mod practice;
 pub(crate) mod snapshot;
 
-use moba_core::abilities::{Summoner, Targeting};
+use moba_core::abilities::{AmountKind, ScalingStat, Summoner, Targeting};
 use moba_core::champions::ChampionKind;
 use moba_core::events::Event;
 use moba_core::items::{ItemId, ItemSlot};
@@ -207,6 +207,14 @@ macro_rules! named {
 }
 
 named! {
+    AmountKind {
+        Physical => "physical", BonusPhysical => "bonus_physical", Magic => "magic",
+        TrueDamage => "true_damage", Healing => "healing", Shield => "shield",
+    }
+    ScalingStat {
+        AttackDamage => "attack_damage", AbilityPower => "ability_power",
+        MaxHealth => "max_health", LevelsGained => "levels_gained",
+    }
     Team { Blue => "blue", Red => "red" }
     Lane { Top => "top", Mid => "mid", Bot => "bot" }
     Role { Top => "top", Jungle => "jungle", Mid => "mid", Bot => "bot", Support => "support" }

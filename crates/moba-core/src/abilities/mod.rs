@@ -1,6 +1,9 @@
 //! Ability definitions, cast validation, and level-up rules.
 
+mod amount;
 mod summoners;
+
+pub use amount::{AmountKind, ScalingStat, SpellAmount};
 
 pub(crate) use summoners::{PendingSummoner, cast_summoner, plan_summoner};
 pub use summoners::{Summoner, heal_amount, smite_damage};
@@ -56,6 +59,13 @@ pub struct AbilityDef {
     pub mana: [f32; 5],
     /// What the cast does, with its own numbers.
     pub effect: AbilityEffect,
+}
+
+impl AbilityDef {
+    /// Return the actual cooldown in simulation ticks for a zero-based rank index.
+    pub fn cooldown_ticks(&self, index: usize, haste: f32) -> Tick {
+        secs(hasted_cooldown(self.cooldown[index], haste))
+    }
 }
 
 /// The kit an ability belongs to and that kit's numbers.
@@ -271,7 +281,7 @@ pub(crate) fn cast(
         return Err(Reject::Disabled);
     }
     let target = aim(game, me, def, target)?;
-    let cooldown = secs(hasted_cooldown(def.cooldown[r], me.stats.ability_haste));
+    let cooldown = def.cooldown_ticks(r, me.stats.ability_haste);
     let (caster, now) = (me.id, game.tick);
     let u = game.unit_mut(caster).expect("champions are never removed");
     if duration > 0 {

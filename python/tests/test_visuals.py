@@ -215,3 +215,132 @@ def test_caster_shots_reach_the_final_frame() -> None:
         patch = np.s_[y - 6 : y + 7, x - 6 : x + 7]
         change = np.abs(complete[patch] - without[patch]).max(axis=2)
         assert np.count_nonzero(change > 48) >= 5
+
+
+def test_spell_amounts_follow_equipment_and_frozen_frames() -> None:
+    """Buying and selling AP changes future frames while a queued pair keeps its formula."""
+    from moba_env.arena.shop import shop_slot
+    from moba_env.arena.tooltips import spell_formula
+
+    match = Match(Settings())
+    layout = Layout(match.settings.display)
+    q = match.view(2).player.abilities[0]
+    assert q.rank == 0 and q.amount and q.amount.total == 190
+    x, y, w, h = layout.upgrade(0)
+    match.step({2: aim((x + w / 2, y + h / 2), "mouse1")})
+    index = next(
+        i for i, item in enumerate(match.terrain.items) if item.identifier == "apprentice_tome"
+    )
+    x, y, w, h = shop_slot(match.settings.display, index)
+    buy = tap("p") + aim((x + w / 2, y + h / 2), "mouse3") + tap("p")
+    x, y, w, h = layout.skill(0)
+    match.step({2: buy + (Input("cursor", pixel=(x + w / 2, y + h / 2)),)})
+    queued = prepare(match, 2, Mode.PAIRED)
+    image = match.pixels(2)
+    match.step({2: tap("p") + tap("1") + tap("p")})
+    assert match.view(2).player.abilities[0].amount == q.amount
+
+    pair = queued()
+    assert pair.pixels and pair.pixels.rgb == image and pair.vector
+    bolt, well, blink, starfall = pair.vector.player.abilities
+    assert bolt.rank == 1 and bolt.amount and bolt.amount.stat_value == 25
+    assert bolt.amount.total == 194.5 and bolt.amount.kind == "magic"
+    assert spell_formula(bolt.amount) == ("Magic damage    190 + 0.18 × 25 AP = 194.5",)
+    assert well.amount and well.amount.total == 168.75
+    assert blink.amount is None
+    assert starfall.amount and starfall.amount.pulses == 4
+    assert starfall.amount.per_pulse == 90.4375
+
+
+def test_caster_terms_and_conditional_damage() -> None:
+    """Keep attack bonuses, target scaling, healing and utility distinct for both teams."""
+    from moba_env.arena.tooltips import spell_formula
+
+    match = Match(Settings())
+    for side in (0, 5):
+        gravel, thorn, _, quill, mender = [match.view(side + i).player for i in range(5)]
+        bonus = gravel.abilities[0].amount
+        assert bonus and bonus.kind == "bonus_physical" and bonus.stat_value == gravel.attack_damage
+        shield = gravel.abilities[1].amount
+        assert shield and shield.kind == "shield" and shield.stat_value == gravel.champion.maximum
+        hunt = thorn.abilities[3].amount
+        assert hunt and hunt.missing_health_ratio == 0.2
+        assert hunt.total == pytest.approx(hunt.base + hunt.ratio * thorn.attack_damage)
+        assert "missing HP on contact" in spell_formula(hunt)[1]
+        assert thorn.spell_amount.kind == "true_damage" and thorn.spell_amount.total == 450
+        assert quill.abilities[1].amount is quill.abilities[2].amount is None
+        sanctuary = mender.abilities[3].amount
+        assert sanctuary and sanctuary.kind == "healing" and sanctuary.pulses == 6
+        assert mender.spell_amount.kind == "healing" and mender.spell_amount.total == 90
+
+
+def test_upgrade_buttons_match_rank_limits() -> None:
+    """Check level gates with spare points and ignore clicks where no button exists."""
+    from dataclasses import replace
+
+    match = Match(Settings())
+    layout = Layout(match.settings.display)
+    player = match.view(2).player
+    assert [a.slot for a in player.abilities if player.can_upgrade(a)] == ["Q", "W", "E"]
+    x, y, w, h = layout.upgrade(3)
+    assert not match.step({2: aim((x + w / 2, y + h / 2), "mouse1")}).actions
+    assert match.view(2).player.skill_points == 1
+    x, y, w, h = layout.upgrade(0)
+    match.step({2: aim((x + w / 2, y + h / 2), "mouse1")})
+    learned = match.view(2).player
+    assert not any(learned.can_upgrade(a) for a in learned.abilities)
+    for index, levels in ((0, (1, 3, 5, 7, 9)), (3, (6, 11, 16))):
+        ability = player.abilities[index]
+        for rank, level in enumerate(levels):
+            current = replace(ability, rank=rank)
+            assert replace(player, level=level).can_upgrade(current)
+            if level > 1:
+                assert not replace(player, level=level - 1).can_upgrade(current)
+        assert not replace(player, level=18).can_upgrade(replace(ability, rank=len(levels)))
+
+
+def test_upgrade_grid_and_mana_badges() -> None:
+    """Exercise hover, Shift, cost overlays and cooldown changes on all five kits."""
+    import pygame
+
+    from moba_env.arena.hud import INK, MANA, Hud
+    from moba_env.arena.tooltips import ability_tooltip, rank_changes
+
+    game = Match(Settings())
+    layout = Layout(game.settings.display)
+    image = pygame.Surface(game.settings.display.size)
+    hud = Hud(image, game.terrain)
+    initial = game.view(2)
+    hud.tray(initial)
+    for i, ability in enumerate(initial.player.abilities):
+        rect = pygame.Rect(layout.skill(i))
+        area = pygame.Rect(rect.right - 20, rect.top, 20, 12)
+        assert any(
+            image.get_at((x, y))[:3] == MANA
+            for x in range(area.left, area.right)
+            for y in range(area.top, area.bottom)
+        )
+        x, y, w, h = layout.upgrade(i)
+        assert (image.get_at((x + w // 2, y + h // 2))[:3] != INK) == (
+            initial.player.can_upgrade(ability)
+        )
+    x, y, w, h = layout.upgrade(0)
+    cursor = Input("cursor", pixel=(x + w / 2, y + h / 2))
+    game.step({2: (cursor,)})
+    hud.tooltip(game.view(2))
+    assert image.get_at((480, 370))[:3] != (0, 0, 0)
+    game.step({2: tap("mouse1")})
+    bolt = game.view(2).player.abilities[0]
+    assert rank_changes(bolt) == (
+        ("Lv 3", "Now", "Rank 2"),
+        ("Damage", "190", "275"),
+        ("Cooldown", "6s", "5.5s"),
+        ("Mana", "50", "55"),
+    )
+    assert len(ability_tooltip(bolt, False).lines) < len(ability_tooltip(bolt, True).lines)
+    x, y, w, h = layout.upgrade(1)
+    game.step({seat: aim((x + w / 2, y + h / 2), "mouse1") for seat in (0, 1, 3, 4)})
+    assert ("Armor", "10", "12.5") in rank_changes(game.view(0).player.abilities[1])
+    assert ("Minion heal", "8", "11") in rank_changes(game.view(1).player.abilities[1])
+    assert len(rank_changes(game.view(3).player.abilities[1])) == 2
+    assert ("Healing", "18", "24") in rank_changes(game.view(4).player.abilities[1])

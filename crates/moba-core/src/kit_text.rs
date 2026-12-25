@@ -199,6 +199,68 @@ pub fn ability_description(
     )
 }
 
+/// One-line arena instructions. The HUD supplies the rank, costs and live amounts.
+pub fn ability_summary(effect: &AbilityEffect) -> String {
+    use AbilityEffect::*;
+    match effect {
+        ShatterStrike(p) => format!(
+            "Empower your next attack within {} to slow by {} for {}.",
+            duration(p.window_secs),
+            percent(p.slow),
+            duration(p.slow_secs)
+        ),
+        StoneSkin(p) => format!("Gain a shield and armor for {}.", duration(p.duration_secs)),
+        Charge(p) => format!(
+            "Dash and knock up the first enemy champion for {}.",
+            duration(p.stun_secs)
+        ),
+        Landslide(p) => format!(
+            "After {}, stun nearby enemies for {}.",
+            duration(p.delay_secs),
+            duration(p.stun_secs)
+        ),
+        Lunge(_) => "Dash to an enemy and strike on contact.".into(),
+        Bramble(_) => "Strike nearby enemies and heal for each hit.".into(),
+        Hamstring(p) => format!(
+            "Strike an enemy and slow by {} for {}.",
+            percent(p.slow),
+            duration(p.slow_secs)
+        ),
+        Hunt(_) => "Leap to an enemy champion and strike on contact.".into(),
+        ArcBolt(_) => "Fire a bolt that hits the first enemy in its path.".into(),
+        GravityWell(p) => format!(
+            "After {}, stun enemies in the circle for {}.",
+            duration(p.delay_secs),
+            duration(p.stun_secs)
+        ),
+        Blink => "Teleport to a point, even across walls.".into(),
+        Starfall(p) => format!(
+            "Strike enemies in the circle over {}. First pulse is immediate.",
+            duration(p.duration_secs)
+        ),
+        Volley(_) => "Strike all enemies in a straight line.".into(),
+        Focus(p) => format!(
+            "Gain {} attack speed for {}.",
+            percent(p.attack_speed_pct),
+            duration(p.duration_secs)
+        ),
+        Tumble(_) => "Dash toward the cursor, stopping at walls.".into(),
+        Longshot(_) => "Fire through minions to hit the first enemy champion.".into(),
+        Bind(p) => format!("Root the first enemy hit for {}.", duration(p.root_secs)),
+        Mend(_) => "Heal yourself or an allied champion.".into(),
+        Bulwark(p) => format!(
+            "Shield another ally and grant {} move speed for {}.",
+            percent(p.move_speed_pct),
+            duration(p.duration_secs)
+        ),
+        Sanctuary(p) => format!(
+            "Heal allies in the circle over {} and reduce damage taken by {}.",
+            duration(p.duration_secs),
+            percent(p.damage_reduction)
+        ),
+    }
+}
+
 /// One summoner spell: its name, what it is aimed at and how far, its cooldown
 /// (which ability haste does not shorten), what it does, and which seats have it.
 pub fn summoner_text(balance: &Balance, summoner: Summoner) -> String {

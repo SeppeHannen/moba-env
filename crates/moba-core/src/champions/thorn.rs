@@ -1,11 +1,11 @@
 //! Thorn, the jungle skirmisher (spec section 6.7).
 
-use crate::abilities::PendingCast;
+use crate::abilities::{PendingCast, SpellAmount};
 use crate::combat::{Hit, OnHit};
 use crate::effects::{Area, Dash, DashDest, Effect, Strike, Zone, ZoneEffect};
 use crate::game::Game;
 use crate::orders::CastTarget;
-use crate::stats::DamageType;
+use crate::stats::{DamageType, Stats};
 use crate::types::UnitId;
 use crate::unit::{StatusKind, Unit};
 
@@ -16,6 +16,13 @@ pub struct Lunge {
     pub damage: [f32; 5],
     pub ad_ratio: f32,
     pub speed: f32,
+}
+
+impl Lunge {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount::physical(self.damage[index], self.ad_ratio, stats)
+    }
 }
 
 /// W: physical damage to enemies within `radius` of Thorn (edge to edge); Thorn
@@ -32,6 +39,13 @@ pub struct Bramble {
     pub heal_champion_or_monster: [f32; 5],
 }
 
+impl Bramble {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount::physical(self.damage[index], self.ad_ratio, stats)
+    }
+}
+
 /// E: physical damage and a slow to an enemy unit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hamstring {
@@ -41,6 +55,13 @@ pub struct Hamstring {
     /// Move speed reduction as a fraction.
     pub slow: f32,
     pub slow_secs: f32,
+}
+
+impl Hamstring {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount::physical(self.damage[index], self.ad_ratio, stats)
+    }
 }
 
 /// R: a leap after an enemy champion; the damage on contact grows with the HP the
@@ -53,6 +74,16 @@ pub struct Hunt {
     /// Extra damage per point of missing HP, by rank.
     pub missing_hp_ratio: [f32; 3],
     pub speed: f32,
+}
+
+impl Hunt {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount {
+            missing_health_ratio: self.missing_hp_ratio[index],
+            ..SpellAmount::physical(self.damage[index], self.ad_ratio, stats)
+        }
+    }
 }
 
 /// The caster and the unit a resolving cast targets.
@@ -70,7 +101,7 @@ pub(crate) fn lunge(game: &Game, cast: &PendingCast, p: &Lunge, out: &mut Vec<Ef
     };
     let strike = Strike {
         cast: Some(cast.origin()),
-        damage: p.damage[cast.rank_index()] + p.ad_ratio * u.stats.ad,
+        damage: p.amount(cast.rank_index(), &u.stats).total,
         missing_hp_ratio: 0.0,
         dtype: DamageType::Physical,
         on_hit: OnHit::None,
@@ -105,7 +136,7 @@ pub(crate) fn bramble(game: &Game, cast: &PendingCast, p: &Bramble, out: &mut Ve
         pulse_every: 1,
         next_pulse: now,
         effect: ZoneEffect::Damage {
-            amount: p.damage[r] + p.ad_ratio * u.stats.ad,
+            amount: p.amount(r, &u.stats).total,
             dtype: DamageType::Physical,
             on_hit: OnHit::HealSource {
                 base: p.heal[r],
@@ -126,7 +157,7 @@ pub(crate) fn hamstring(game: &Game, cast: &PendingCast, p: &Hamstring, out: &mu
         cast: Some(cast.origin()),
         source: u.id,
         target,
-        damage: p.damage[cast.rank_index()] + p.ad_ratio * u.stats.ad,
+        damage: p.amount(cast.rank_index(), &u.stats).total,
         dtype: DamageType::Physical,
         on_hit: OnHit::Status {
             kind: StatusKind::Slow(p.slow),
@@ -141,11 +172,11 @@ pub(crate) fn hunt(game: &Game, cast: &PendingCast, p: &Hunt, out: &mut Vec<Effe
     let Some((u, target)) = caster_and_target(game, cast) else {
         return;
     };
-    let r = cast.rank_index();
+    let amount = p.amount(cast.rank_index(), &u.stats);
     let strike = Strike {
         cast: Some(cast.origin()),
-        damage: p.damage[r] + p.ad_ratio * u.stats.ad,
-        missing_hp_ratio: p.missing_hp_ratio[r],
+        damage: amount.total,
+        missing_hp_ratio: amount.missing_health_ratio,
         dtype: DamageType::Physical,
         on_hit: OnHit::None,
     };

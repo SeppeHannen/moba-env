@@ -2,11 +2,11 @@
 //! its `AbilityDef`.
 
 use super::{caster_and_direction, caster_and_point};
-use crate::abilities::{self, AbilityDef, PendingCast};
+use crate::abilities::{self, AbilityDef, AmountKind, PendingCast, SpellAmount};
 use crate::combat::{OnHit, Projectile, ProjectileKind};
 use crate::effects::{Area, Effect, LineHits, Zone, ZoneEffect};
 use crate::game::Game;
-use crate::stats::DamageType;
+use crate::stats::{DamageType, Stats};
 use crate::types::secs;
 use crate::unit::StatusKind;
 
@@ -20,6 +20,13 @@ pub struct ArcBolt {
     pub width: f32,
 }
 
+impl ArcBolt {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount::powered(AmountKind::Magic, self.damage[index], self.ap_ratio, stats)
+    }
+}
+
 /// W: a circle at a point that, after a delay, deals magic damage and stuns.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GravityWell {
@@ -31,6 +38,13 @@ pub struct GravityWell {
     pub stun_secs: f32,
 }
 
+impl GravityWell {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount::powered(AmountKind::Magic, self.damage[index], self.ap_ratio, stats)
+    }
+}
+
 /// R: a circle at a point dealing magic damage in equal pulses, the first at once.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Starfall {
@@ -40,6 +54,16 @@ pub struct Starfall {
     pub radius: f32,
     pub duration_secs: f32,
     pub pulses: u32,
+}
+
+impl Starfall {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount {
+            pulses: self.pulses.max(1),
+            ..SpellAmount::powered(AmountKind::Magic, self.damage[index], self.ap_ratio, stats)
+        }
+    }
 }
 
 /// Fires the bolt from Vesper toward the target point. A point on Vesper herself
@@ -66,7 +90,7 @@ pub(crate) fn arc_bolt(
             remaining: def.range,
             width: p.width,
             hits: LineHits::FirstEnemy,
-            damage: p.damage[cast.rank_index()] + p.ap_ratio * u.stats.ap,
+            damage: p.amount(cast.rank_index(), &u.stats).total,
             dtype: DamageType::Magic,
             on_hit: OnHit::None,
         },
@@ -96,7 +120,7 @@ pub(crate) fn gravity_well(
         pulse_every: 1,
         next_pulse: start,
         effect: ZoneEffect::Damage {
-            amount: p.damage[cast.rank_index()] + p.ap_ratio * u.stats.ap,
+            amount: p.amount(cast.rank_index(), &u.stats).total,
             dtype: DamageType::Magic,
             on_hit: OnHit::Status {
                 kind: StatusKind::Stun,
@@ -123,9 +147,9 @@ pub(crate) fn starfall(game: &Game, cast: &PendingCast, p: &Starfall, out: &mut 
     let Some((u, team, center)) = caster_and_point(game, cast) else {
         return;
     };
-    let pulses = p.pulses.max(1);
+    let amount = p.amount(cast.rank_index(), &u.stats);
+    let pulses = amount.pulses;
     let every = secs(p.duration_secs / pulses as f32).max(1);
-    let total = p.damage[cast.rank_index()] + p.ap_ratio * u.stats.ap;
     let now = game.tick;
     out.push(Effect::Zone(Zone {
         cast: Some(cast.origin()),
@@ -139,7 +163,7 @@ pub(crate) fn starfall(game: &Game, cast: &PendingCast, p: &Starfall, out: &mut 
         pulse_every: every,
         next_pulse: now,
         effect: ZoneEffect::Damage {
-            amount: total / pulses as f32,
+            amount: amount.total / pulses as f32,
             dtype: DamageType::Magic,
             on_hit: OnHit::None,
         },
@@ -212,6 +236,33 @@ mod tests {
         assert_eq!(hp(&g, minion), 1000.0 - q.damage[0]);
         assert_eq!(hp(&g, champ), full);
         assert!(g.projectiles.is_empty());
+    }
+
+    /// The player sees the amount carried by the projectile before any contact.
+    #[test]
+    fn arc_bolt_preview_matches_release_at_each_rank() {
+        for rank in 1..=5 {
+            let (mut game, point) = vesper_at_open_point();
+            let id = game.champion_id(VESPER);
+            let caster = game.unit_mut(id).unwrap();
+            caster.champion_mut().unwrap().ranks[Slot::Q.index()] = rank;
+            caster.base.ap = 25.0;
+            caster.stats.ap = caster.base.ap;
+            let effect = def(&game, Slot::Q).effect;
+            let preview = effect.preview(rank, &game.champion(VESPER).stats).unwrap();
+            assert_eq!(preview.stat_value, 25.0);
+            let AbilityEffect::ArcBolt(bolt) = effect else {
+                unreachable!()
+            };
+            assert_eq!(preview.base, bolt.damage[usize::from(rank - 1)]);
+            cast(&mut game, Slot::Q, point + east(900.0)).unwrap();
+            game.tick();
+            let ProjectileKind::Line { damage, dtype, .. } = game.projectiles[0].kind else {
+                panic!("expected an Arc Bolt projectile");
+            };
+            assert_eq!(damage, preview.total);
+            assert_eq!(dtype, DamageType::Magic);
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ from .controls import Controls, Input, Inputs
 from .view import Map, Player, View, Wire, observe, read_map
 
 DRILL_SECONDS = 420
-PRESENTATION = "basin-5 / assets-4"
+PRESENTATION = "basin-6 / assets-4"
 
 
 class Drill(Struct, frozen=True, forbid_unknown_fields=True):

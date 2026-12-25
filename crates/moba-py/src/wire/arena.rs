@@ -1,10 +1,16 @@
 //! Geometry and transient cues that supplement a player observation.
 use super::observation::StatusKindW;
-use super::{Named, Wire};
-use moba_core::items;
+use super::{Named, Wire, game_secs, num};
+use moba_core::abilities::{
+    AbilityDef, AmountKind, ScalingStat, SpellAmount, Summoner, rank_count,
+};
+use moba_core::kit_text::ability_summary;
+use moba_core::stats::Stats;
 use moba_core::{Game, Lane, Seat, Team, Vec2, effects::Area, unit::StatusKind, vision};
+use moba_core::{Slot, items};
 use moba_core::{abilities::AbilityEffect, combat::ProjectileKind, presentation::Body};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 #[derive(Serialize)]
 pub(crate) struct Terrain {
@@ -44,6 +50,7 @@ pub(crate) fn terrain(game: &Game) -> Terrain {
                 _ => (0., 0.),
             };
             Shape {
+                summary: ability_summary(&a.effect),
                 cast_ticks: a.effect.cast_ticks(),
                 name: a.name,
                 radius,
@@ -75,6 +82,7 @@ pub(crate) fn terrain(game: &Game) -> Terrain {
 
 #[derive(Serialize)]
 struct Shape {
+    summary: String,
     cast_ticks: u32,
     name: &'static str,
     radius: f32,
@@ -125,8 +133,84 @@ struct PersonalScore {
     minion_kills: u16,
 }
 
+super::mirror!(SpellAmount => SpellAmountW {
+    kind: AmountKind, base: f32, stat: ScalingStat, stat_value: f32, ratio: f32,
+    total: f32, pulses: u32, missing_health_ratio: f32,
+});
+
+#[derive(Serialize)]
+struct RankValues {
+    mana: f64,
+    duration: f64,
+    amount: Option<SpellAmountW>,
+    bonuses: BTreeMap<&'static str, f64>,
+}
+
+#[derive(Serialize)]
+struct AbilityPreview {
+    current: RankValues,
+    next_rank: Option<RankValues>,
+}
+
+/// Include secondary effects that change on upgrade, such as armor and on-hit healing.
+fn rank_values(game: &Game, ability: &AbilityDef, rank: u8, stats: &Stats) -> RankValues {
+    let index = usize::from(rank - 1);
+    let mut bonuses = BTreeMap::new();
+    match &ability.effect {
+        AbilityEffect::StoneSkin(p) => {
+            bonuses.insert("armor", num(p.armor[index]));
+        }
+        AbilityEffect::Bramble(p) => {
+            bonuses.insert("minion_heal", num(p.heal[index]));
+            bonuses.insert(
+                "champion_or_monster_heal",
+                num(p.heal_champion_or_monster[index]),
+            );
+        }
+        _ => {}
+    }
+    RankValues {
+        mana: num(ability.mana[index]),
+        duration: game_secs(ability.cooldown_ticks(index, stats.ability_haste)),
+        amount: ability.effect.preview(rank, stats).wire(&game.map),
+        bonuses,
+    }
+}
+
+/// Compare ranks at identical caster stats without consulting any target.
+fn ability_previews(game: &Game, seat: Seat) -> BTreeMap<&'static str, AbilityPreview> {
+    let own = game.champion_state(seat);
+    let stats = &game.champion(seat).stats;
+    let kit = game.balance().champion(own.champ);
+    let mut previews = BTreeMap::new();
+    for slot in [Slot::Q, Slot::W, Slot::E, Slot::R] {
+        let rank = own.ranks[slot.index()];
+        let ability = &kit.abilities[slot.index()];
+        let current = rank_values(game, ability, rank.max(1), stats);
+        let next_rank = (rank > 0 && rank < rank_count(slot))
+            .then(|| rank_values(game, ability, rank + 1, stats));
+        previews.insert(slot.name(), AbilityPreview { current, next_rank });
+    }
+    previews
+}
+
+/// Return the level-scaled effect of the player's non-Flash summoner.
+fn summoner_amount(game: &Game, seat: Seat) -> SpellAmountW {
+    let own = game.champion_state(seat);
+    let spell = Summoner::for_role(seat.role());
+    let balance = &game.balance().summoners;
+    let amount = match spell {
+        Summoner::Smite => SpellAmount::smite(balance, own.level),
+        Summoner::Heal => SpellAmount::heal(balance, own.level),
+        Summoner::Flash => unreachable!("Flash is the fixed first summoner"),
+    };
+    amount.wire(&game.map)
+}
+
 #[derive(Serialize)]
 pub(crate) struct Cues {
+    abilities: BTreeMap<&'static str, AbilityPreview>,
+    spell_amount: SpellAmountW,
     personal: PersonalScore,
     prices: Vec<(&'static str, f32)>,
     can_trade: bool,
@@ -335,6 +419,8 @@ pub(crate) fn cues(game: &Game, seat: Seat) -> Cues {
     motion.sort_by_key(|m| m.actor);
     let own = &game.champion_state(seat).log;
     Cues {
+        abilities: ability_previews(game, seat),
+        spell_amount: summoner_amount(game, seat),
         personal: PersonalScore {
             kills: own.kills,
             deaths: own.deaths,

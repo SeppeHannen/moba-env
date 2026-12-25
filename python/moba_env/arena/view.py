@@ -1,7 +1,7 @@
 """Typed player data. Only this boundary reads engine observation dictionaries."""
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
 from moba_env._core import Engine
 
@@ -9,6 +9,48 @@ from .camera import Camera, Point
 from .layout import Layout
 
 Wire = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class SpellAmount:
+    """Raw primary effect per target across all pulses, excluding contact bonuses."""
+
+    kind: Literal["physical", "bonus_physical", "magic", "true_damage", "healing", "shield"]
+    base: float
+    stat: Literal["attack_damage", "ability_power", "max_health", "levels_gained"]
+    stat_value: float
+    ratio: float
+    total: float
+    pulses: int
+    missing_health_ratio: float
+
+    @property
+    def per_pulse(self) -> float:
+        """Return the raw amount for one hit or pulse."""
+        return self.total / self.pulses
+
+
+class SummonerSpell(NamedTuple):
+    slot: str
+    name: str
+    cooldown: float
+    amount: SpellAmount | None
+
+
+@dataclass(frozen=True)
+class RankValues:
+    """Cost, cooldown in seconds, and raw effects at one rank and fixed caster stats."""
+
+    mana: float
+    duration: float
+    amount: SpellAmount | None
+    bonuses: dict[str, float]
+
+
+@dataclass(frozen=True)
+class AbilityGuide:
+    summary: str
+    rank_levels: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -25,6 +67,16 @@ class Ability:
     radius: float
     width: float
     cast_ticks: int
+    amount: SpellAmount | None
+    bonuses: dict[str, float]
+    guide: AbilityGuide
+    next_rank: RankValues | None
+
+    @property
+    def required_level(self) -> int | None:
+        """Return the level to learn or upgrade this ability, or None at maximum rank."""
+        levels = self.guide.rank_levels
+        return levels[self.rank] if self.rank < len(levels) else None
 
 
 @dataclass(frozen=True)
@@ -164,6 +216,7 @@ class Map:
     seats: dict[str, tuple[int, ...]]
     recall_seconds: float
     shapes: dict[str, Footprint]
+    guides: dict[str, AbilityGuide]
     lanes: dict[str, tuple[Point, ...]]
     walls: tuple[tuple[Point, ...], ...]
     bushes: tuple[tuple[Point, ...], ...]
@@ -207,6 +260,7 @@ class Player:
     flash: float
     spell: str
     spell_cooldown: float
+    spell_amount: SpellAmount
     recall: float | None
     respawn: float | None
     kills: tuple[int, int]
@@ -225,6 +279,19 @@ class Player:
     haste: float
     personal: PersonalScore
     experience: float
+
+    def can_upgrade(self, ability: Ability) -> bool:
+        """Show and accept a rank click only when the catalog allows spending a point."""
+        required = ability.required_level
+        return self.skill_points > 0 and required is not None and self.level >= required
+
+    @property
+    def summoners(self) -> tuple[SummonerSpell, SummonerSpell]:
+        """Label the two summoner slots for display and vector consumers."""
+        return (
+            SummonerSpell("D", "flash", self.flash, None),
+            SummonerSpell("F", self.spell, self.spell_cooldown, self.spell_amount),
+        )
 
     @property
     def items(self) -> tuple[str | None, ...]:
@@ -385,6 +452,13 @@ def read_map(terrain: Wire, catalog: Wire) -> Map:
             for kit in catalog["champions"]
             for a in kit["abilities"]
         },
+        {
+            a["name"]: AbilityGuide(shapes[a["name"]]["summary"], tuple(levels))
+            for kit in catalog["champions"]
+            for a, levels in zip(
+                kit["abilities"], catalog["rules"]["levels"]["rank_levels"], strict=True
+            )
+        },
         {name: tuple(line) for name, line in terrain["lanes"]},
         tuple(map(tuple, terrain["walls"])),
         tuple(map(tuple, terrain["bushes"])),
@@ -477,27 +551,50 @@ def unit(row: Wire, motion: Wire | None) -> Entity:
     )
 
 
-def skills(me: Wire, kit: Wire, shapes: dict[str, Footprint]) -> tuple[Ability, ...]:
-    """Pair ranks and timers with the catalog's named slots."""
-    return tuple(
-        Ability(
-            a["slot"],
-            a["name"],
-            a["targeting"],
-            a["range"],
-            rank,
-            cooldown,
-            a["mana"][max(0, rank - 1)],
-            a["text"],
-            a["cooldown"][max(0, rank - 1)] * 100 / (100 + me["stats"]["ability_haste"]),
-            shapes[a["name"]].radius,
-            shapes[a["name"]].width,
-            shapes[a["name"]].cast_ticks,
+def read_amount(row: Wire | None) -> SpellAmount | None:
+    """Read the caster calculation, leaving utility spells without a numeric effect."""
+    return SpellAmount(**row) if row is not None else None
+
+
+def skills(me: Wire, kit: Wire, terrain: Map, previews: Wire) -> tuple[Ability, ...]:
+    """Pair slots with live costs, timers and the next legal rank at identical stats."""
+    abilities = []
+    for entry, rank, cooldown in zip(
+        kit["abilities"], me["ranks"], me["cooldowns_secs"], strict=True
+    ):
+        name, slot = entry["name"], entry["slot"]
+        shape = terrain.shapes[name]
+        current = previews[slot]["current"]
+        upcoming = previews[slot]["next_rank"]
+        next_rank = None
+        if upcoming is not None:
+            next_rank = RankValues(
+                upcoming["mana"],
+                upcoming["duration"],
+                read_amount(upcoming["amount"]),
+                upcoming["bonuses"],
+            )
+        abilities.append(
+            Ability(
+                slot,
+                name,
+                entry["targeting"],
+                entry["range"],
+                rank,
+                cooldown,
+                current["mana"],
+                entry["text"],
+                current["duration"],
+                shape.radius,
+                shape.width,
+                shape.cast_ticks,
+                read_amount(current["amount"]),
+                current["bonuses"],
+                terrain.guides[name],
+                next_rank,
+            )
         )
-        for a, rank, cooldown in zip(
-            kit["abilities"], me["ranks"], me["cooldowns_secs"], strict=True
-        )
-    )
+    return tuple(abilities)
 
 
 def observe(
@@ -549,7 +646,7 @@ def observe(
         hero,
         tuple(entities),
         tuple(effects),
-        skills(me, kit, terrain.shapes),
+        skills(me, kit, terrain, cues["abilities"]),
         me["mana"],
         stats["max_mana"],
         stats["attack_range"],
@@ -561,6 +658,7 @@ def observe(
         me["flash_cd_secs"],
         kit["summoner"],
         me["spell_cd_secs"],
+        SpellAmount(**cues["spell_amount"]),
         me["recall_secs_left"],
         me["respawn_secs"],
         (score[0]["kills"], score[1]["kills"]),

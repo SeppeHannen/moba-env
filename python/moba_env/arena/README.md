@@ -20,8 +20,8 @@ export LD_LIBRARY_PATH="/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 Record into a new file. Escape closes an open shop. Otherwise it exits and seals a partial match. For a live spectator session use `--watch`. To produce and verify a full bot recording without opening a window, run the following.
 
 ```sh
-.venv/bin/python -m moba_env.arena --simulate --record runs/arena-v5.jsonl
-.venv/bin/python -m moba_env.arena --replay runs/arena-v5.jsonl --seat 2 --capture 1550
+.venv/bin/python -m moba_env.arena --simulate --record runs/arena-v6.jsonl
+.venv/bin/python -m moba_env.arena --replay runs/arena-v6.jsonl --seat 2 --capture 1550
 ```
 
 The second command reconstructs to the end and checks action results and the engine fingerprint. Open the paired PNG and JSON under `runs/inspection/`. F2 saves the same pair while playing or watching. On playback and while watching, use 0 through 9 for perspective and Space to pause. Each seat has its own recorded camera. The [2D spectator inspector](../../../replay/README.md) still reads the original scripted match format. Player recordings contain controls for all ten seats and must stay outside policy inputs.
@@ -75,7 +75,7 @@ Blue seats 0–4 are Gravel, Thorn, Vesper, Quill and Mender. Red seats 5–9 fo
 | Hold backtick (&#96;) | Target champions only with direct clicks and compatible targeted spells. A gold ring marks the cursor. Release to target other units again |
 | Left-click a unit / empty ground | Inspect the target in the top left / clear selection |
 | A / S | Attack-move at cursor / stop without acquiring a new target |
-| Q W E R / Ctrl + slot | Quick cast / spend a skill point. Hover the slot for targeting and mana |
+| Q W E R / Ctrl + slot | Quick cast / spend a skill point. Hover the slot or its + to compare ranks. Hold Shift for full details |
 | Shift + ability / right-click | Hold the ability to preview, release to cast, right-click to cancel |
 | Tab / click allied portrait | Hold the visible scoreboard / move the camera to an ally |
 | Click a skill / + / gold / consumable | Aim with a left-click or cast on self / learn / open shop / use or aim |
@@ -96,6 +96,14 @@ Resize the window freely. The image keeps its aspect ratio. Moving into the marg
 Open **P**, click **Attack damage** and **Attack speed**, then left-click **Stormbow**. The four results give both stats. Add **Health** to narrow the results to Blood Banner. Click a filter again to remove it, or use **Clear filters**. **Recommended** shows a fixed shortlist for the seat's role. Filters also apply to this list.
 
 Right-click **Iron Blade** in the Stormbow tree. The 400 G component stays in your inventory and the price of Stormbow drops from 2,800 G to 2,400 G. Select the blade to follow its upgrade links back up. Use **Purchase** or right-click the result when you have enough gold. The game consumes complete components first and individual ingredients for missing components, using each copy once. Combining works with a full inventory if it makes room. You can browse anywhere and trade in your own fountain or while dead. Selling refunds 70% of full price. Each inventory slot shows one equipment item or consumable stack.
+
+### Read a spell
+
+The blue number on each Q/W/E/R icon is its mana cost, even during cooldown. Hover the icon or its **+** for the current calculation. Hold **Shift** on hover for the full catalog text. The comparison shows just what changes if you invest one point with your current stats. The level in the grid is the minimum champion level. A **+** appears only if you have a point and can spend it there. Unlearned spells preview rank one. Maxed spells have no next rank.
+
+Try Vesper in seat 2. Learn Q and buy Apprentice Tome at the fountain. The 25 AP changes Arc Bolt from 190 to **190 + 0.18 × 25 = 194.5** magic damage. At the same AP, rank two gives 279.5, changes cooldown from 6 to 5.5 seconds and costs 55 instead of 50 mana.
+
+Amounts are raw per target before defenses, shields and remaining health. They use your effective stats at the observed tick. A cast uses its committed rank and the stats at release. Multi-pulse spells show the total and one pulse. Hunt lists its missing-health coefficient separately because contact determines the bonus. Shatter Strike shows only the bonus on the next basic attack.
 
 ### Read a fight
 
@@ -142,11 +150,13 @@ Call `sample(match, seat, Mode.PAIRED)` before `match.step({seat: events})`. An 
 
 The structured view includes self resources, team-visible units, public structures, kill scores, recent team pings and visible spell footprints. An anchor can be visible on the minimap while outside the camera. Unit identities are team-observed ids. A visual lift changes only the rendered body. RGB is packed unsigned bytes with shape (height, width, 3) and no spectator overlays. Appearance settings are recorded separately. Pixel equality is tested on the same renderer build and platform.
 
+Each player ability carries its current `amount`, `mana`, hasted cooldown `duration` in seconds and secondary `bonuses`. The timer `cooldown` is the remaining time. `next_rank` holds the same terms for the next rank of a learned, non-maxed ability. `player.can_upgrade(ability)` is the button state. `player.summoners` exposes D and F. A spell with no primary damage, heal or shield has a null amount. See [the formula definitions](../../../crates/moba-core/src/abilities/amount.rs) and [tooltip formatting](tooltips.py).
+
 [observations.py](observations.py) keeps labels out of the actor input. Each target has an observed identity, ground anchor in pixels, health fraction in [0,1], optional bar center and masks. Masks describe projected anchor and HUD availability, not per-pixel segmentation. Cooldowns use seconds and named slots. Ignore unlearned or obscured slots. Preserve the match settings, seat and tick when storing samples. Playback yields the same mutable match at successive boundaries, so save the sample while iterating.
 
 Each visible projectile or zone carries an optional `spell` name. The binding publishes the actual originating ability only while the owner is visible. A basic attack or unobserved source has no spell label. An unseen target supplies no homing direction. The renderer uses the same view to choose the projectile silhouette, spell tint and team border.
 
-The game publishes motion (heading, aim, normalized attack wind-up, shield HP and action flags), effects and one second of recent cues. Each cue names its observed actor, action and first visible boundary. Positions use ground coordinates. A counterpart or destination is absent when unavailable. The same team-filtered data drives effects and labels. A click marker acknowledges input, a cross and message indicate rejection, a wind-up line shows a threat, and release, contact and damage cues describe separate outcomes. The visible cast bar carries the spell name, duration and remaining time in ticks. Each champion's six equipment slots contain an identifier and stack count or null. For personal damage and shield absorption, actor is the victim and counterpart is the attacking champion. For a last hit, actor is the champion and counterpart is the victim. The recorded result preserves the pressed pixel and public target after picking. Version 5 changes how the same pixel can resolve to a target. Use the fork at `2a93d61` for version 4 recordings. For a version 3 recording use the fork at `4acb931` with its matching locked install. To replay version 2 recordings use a separate checkout at `4c24e89` and run the same locked install there. Use the fork at `f0dd683` with its matching build to replay version 1 recordings. Preserve the exact build and driver for pixel comparisons.
+The game publishes motion (heading, aim, normalized attack wind-up, shield HP and action flags), effects and one second of recent cues. Each cue names its observed actor, action and first visible boundary. Positions use ground coordinates. A counterpart or destination is absent when unavailable. The same team-filtered data drives effects and labels. A click marker acknowledges input, a cross and message indicate rejection, a wind-up line shows a threat, and release, contact and damage cues describe separate outcomes. The visible cast bar carries the spell name, duration and remaining time in ticks. Each champion's six equipment slots contain an identifier and stack count or null. For personal damage and shield absorption, actor is the victim and counterpart is the attacking champion. For a last hit, actor is the champion and counterpart is the victim. The recorded result preserves the pressed pixel and public target after picking. Version 6 ignores clicks on unavailable upgrade buttons and changes the rendered HUD. Use the fork at `e5b213a` with its locked install for version 5 recordings. Version 5 changes how the same pixel can resolve to a target. Use the fork at `2a93d61` for version 4 recordings. For a version 3 recording use the fork at `4acb931` with its matching locked install. To replay version 2 recordings use a separate checkout at `4c24e89` and run the same locked install there. Use the fork at `f0dd683` with its matching build to replay version 1 recordings. Preserve the exact build and driver for pixel comparisons.
 
 `prepare(match, seat, mode)` freezes the tick before returning a callable. Invoke it on a persistent drawing thread to complete readback while the game advances. Window play offers three paint opportunities per tick with one frame in flight. It can drop a display frame. The clock never waits for GPU completion during play. Pose interpolation uses only the current action. Positions, hit tests and labels remain at the last simulation boundary. F2 saves the boundary view independently of fractional poses. Player samples always use boundary poses.
 

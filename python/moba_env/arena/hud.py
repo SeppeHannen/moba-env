@@ -12,11 +12,23 @@ from .icons import Icons
 from .layout import Box, Layout
 from .models import GOLD, IVORY, TEAMS, Color
 from .shop_render import Storefront
+from .tooltips import SpellTooltip, ability_tooltip, spell_formula
 from .view import Entity, Map, View
 
 INK = (12, 24, 39)
 PANEL = (25, 44, 58)
 MINT = (96, 232, 170)
+
+
+AMOUNT_COLORS = {
+    "magic": (193, 169, 255),
+    "physical": (255, 164, 111),
+    "bonus_physical": (255, 164, 111),
+    "true_damage": IVORY,
+    "healing": MINT,
+    "shield": (142, 222, 255),
+}
+MANA = (127, 213, 255)
 
 
 class CombatLabel(NamedTuple):
@@ -79,12 +91,16 @@ class Hud:
         self.width, self.height = image.get_size()
         self.scale = self.height / 540
 
-    def text(self, label: str, position: Point, size: int = 19, color: Color = IVORY) -> None:
-        """Center a glyph run at a display coordinate."""
+    def glyphs(self, label: str, size: int, color: Color) -> pygame.Surface:
+        """Render a label at HUD scale with a shared font cache."""
         height = max(8, round(size * self.scale))
         if height not in self.fonts:
             self.fonts[height] = pygame.font.Font(None, height)
-        glyphs = self.fonts[height].render(label, True, color)
+        return self.fonts[height].render(label, True, color)
+
+    def text(self, label: str, position: Point, size: int = 19, color: Color = IVORY) -> None:
+        """Center a glyph run at a display coordinate."""
+        glyphs = self.glyphs(label, size, color)
         self.image.blit(glyphs, glyphs.get_rect(center=position))
 
     def scene_text(self, label: str, center: Point, size: int, color: Color) -> None:
@@ -273,6 +289,14 @@ class Hud:
         self.panel(pos, width, 22 * self.scale)
         self.text(text, pos, 16, GOLD)
 
+    def mana_badge(self, rect: pygame.Rect, cost: float) -> None:
+        """Keep the cost above the cooldown shading and clear of the centered timer."""
+        glyphs = self.glyphs(f"{cost:g}", 15, MANA)
+        padding = max(1, round(2 * self.scale))
+        box = glyphs.get_rect(topright=(rect.right - padding, rect.top + 1))
+        pygame.draw.rect(self.image, INK, box.inflate(2 * padding, 0))
+        self.image.blit(glyphs, box)
+
     def skill(
         self, view: View, index: int, key: str, name: str, delay: float, total: float, rank: int
     ) -> None:
@@ -295,20 +319,22 @@ class Hud:
             pygame.draw.polygon(dark, (4, 9, 23, 177), [center, *points])
             self.image.blit(dark, rect)
             if delay:
-                self.text(str(ceil(delay)), rect.center, 18)
+                self.text(str(ceil(delay)), (rect.centerx, rect.centery + 2 * s), 18)
         hot = rect.collidepoint(view.cursor) or view.preview == key.lower()
         pygame.draw.rect(self.image, GOLD if hot else (98, 120, 125), rect, 2 if hot else 1)
         pos = (rect.right - 5 * s, rect.bottom - 4 * s)
         self.panel(pos, 11 * s, 11 * s)
         self.text(key, pos, 13)
         if index < 4:
-            for i in range(3 if key == "R" else 5):
+            ability = view.player.abilities[index]
+            self.mana_badge(rect, ability.mana)
+            for i in range(len(ability.guide.rank_levels)):
                 pygame.draw.rect(
                     self.image,
                     GOLD if i < rank else (57, 69, 76),
                     (rect.left + i * 6 * s, rect.bottom + s, 5 * s, max(1, 2 * s)),
                 )
-            if view.player.skill_points:
+            if view.player.can_upgrade(ability):
                 level = self.frame(layout.upgrade(index), (92, 65, 21))
                 self.text("+", level.center, 22, GOLD)
 
@@ -334,10 +360,16 @@ class Hud:
         )
         for i, a in enumerate(p.abilities):
             self.skill(view, i, a.slot, a.name, a.cooldown, a.duration, a.rank)
-        for i, (name, delay, key) in enumerate(
-            (("flash", p.flash, "D"), (p.spell, p.spell_cooldown, "F")), 4
-        ):
-            self.skill(view, i, key, name.title(), delay, self.terrain.summoners[name][1], 1)
+        for i, spell in enumerate(p.summoners, 4):
+            self.skill(
+                view,
+                i,
+                spell.slot,
+                spell.name.title(),
+                spell.cooldown,
+                self.terrain.summoners[spell.name][1],
+                1,
+            )
         for index, held in enumerate(p.champion.equipment):
             rect = self.frame(layout.item(index), PANEL)
             if held:
@@ -489,18 +521,68 @@ class Hud:
         if p.titan:
             self.text(f"Titan blessing    {p.titan:.0f}s", (x, y + 119 * s), 17, GOLD)
 
+    def tooltip_bottom(self, view: View) -> float:
+        """Reserve room above the skill tray for cast and recall bars."""
+        offset = 102
+        player = view.player
+        if player.champion.motion and player.champion.motion.casting:
+            offset += 28
+        if player.recall is not None:
+            offset += 50
+        return self.height - offset * self.scale
+
+    def spell_tooltip(self, view: View, card: SpellTooltip) -> None:
+        """Draw the current equation first, then the effects of spending one point."""
+        scale = max(self.scale, 0.48)
+        formula = spell_formula(card.amount) if card.amount else ()
+        height = (
+            42 + len(card.lines) * 16 + len(formula) * 22 + (54 if card.changes else 0)
+        ) * scale
+        x = self.width / 2
+        y = max(0.0, self.tooltip_bottom(view) - height)
+        box = self.panel((x, y + height / 2), 426 * scale, height)
+        pygame.draw.rect(self.image, GOLD, box, max(1, round(self.scale)), border_radius=4)
+        self.text(card.heading, (x, y + 16 * scale), 18, GOLD)
+        y += 30 * scale
+        if card.amount:
+            color = AMOUNT_COLORS[card.amount.kind]
+            self.panel(
+                (x, y + len(formula) * 11 * scale), 410 * scale, len(formula) * 22 * scale, PANEL
+            )
+            for line in formula:
+                self.text(line, (x, y + 11 * scale), 20, color)
+                y += 22 * scale
+        for line in card.lines:
+            self.text(line, (x, y + 13 * scale), 16)
+            y += 16 * scale
+        if card.changes:
+            width = 410 * scale / len(card.changes)
+            self.panel((x, y + 36 * scale), 410 * scale, 50 * scale, PANEL)
+            for index, change in enumerate(card.changes):
+                column = x - 205 * scale + (index + 0.5) * width
+                self.text(change.label, (column, y + 20 * scale), 14, MANA)
+                self.text(change.current, (column, y + 36 * scale), 16)
+                self.text(change.upgraded, (column, y + 52 * scale), 17, GOLD)
+
     def tooltip(self, view: View) -> None:
-        """Wrap catalog descriptions without covering the hovered skill."""
+        """Show one tooltip for the hovered skill, item or inspected unit."""
         layout = Layout(view.camera.display)
         p = view.player
+        for index, ability in enumerate(p.abilities):
+            hover = pygame.Rect(layout.skill(index)).collidepoint(view.cursor)
+            upgrade = p.can_upgrade(ability) and pygame.Rect(layout.upgrade(index)).collidepoint(
+                view.cursor
+            )
+            if hover or upgrade:
+                self.spell_tooltip(view, ability_tooltip(ability, "shift" in view.held))
+                return
+        for index, spell in enumerate(p.summoners, 4):
+            if pygame.Rect(layout.skill(index)).collidepoint(view.cursor):
+                heading = f"{spell.slot}   {spell.name.title()}    ·    Level {p.level}"
+                details = tuple(wrap(self.terrain.summoners[spell.name][0], 56))
+                self.spell_tooltip(view, SpellTooltip(heading, spell.amount, details))
+                return
         description = ""
-        for index, a in enumerate(p.abilities):
-            if pygame.Rect(layout.skill(index)).collidepoint(view.cursor):
-                timing = f"{a.cast_ticks / 20:g}s cast" if a.cast_ticks else "Instant"
-                description = f"{timing}   {a.slot}   {a.name}   {a.mana:g} MP   {a.targeting.replace('_', ' ')}  {a.reach:g}   {a.description}"
-        for index, name in enumerate(("flash", p.spell), 4):
-            if pygame.Rect(layout.skill(index)).collidepoint(view.cursor):
-                description = self.terrain.summoners[name][0]
         for index, key in enumerate(p.items):
             if key and pygame.Rect(layout.item(index)).collidepoint(view.cursor):
                 item = next(i for i in self.terrain.items if i.identifier == key)
@@ -514,11 +596,7 @@ class Hud:
         if description:
             lines = wrap(description, 57)
             s = self.scale
-            y = self.height - (104 + len(lines) * 16) * s
-            if p.champion.motion and p.champion.motion.casting:
-                y -= 28 * s
-            if p.recall is not None:
-                y -= 50 * s
+            y = self.tooltip_bottom(view) - (2 + len(lines) * 16) * s
             self.panel(
                 (self.width / 2, y + len(lines) * 8 * s), 412 * s, (len(lines) * 16 + 14) * s
             )

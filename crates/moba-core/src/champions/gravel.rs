@@ -1,7 +1,7 @@
 //! Gravel, the top lane bruiser (spec section 6.7).
 
 use super::caster_and_point;
-use crate::abilities::PendingCast;
+use crate::abilities::{AmountKind, PendingCast, SpellAmount};
 use crate::combat::OnHit;
 use crate::effects::{Area, Dash, DashDest, Effect, LineHits, Strike, Zone, ZoneEffect};
 use crate::game::Game;
@@ -22,6 +22,16 @@ pub struct ShatterStrike {
     pub window_secs: f32,
 }
 
+impl ShatterStrike {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount {
+            kind: AmountKind::BonusPhysical,
+            ..SpellAmount::physical(self.bonus[index], self.ad_ratio, stats)
+        }
+    }
+}
+
 /// W: a shield and bonus armor, both lasting `duration_secs`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoneSkin {
@@ -32,6 +42,13 @@ pub struct StoneSkin {
     /// By rank.
     pub armor: [f32; 5],
     pub duration_secs: f32,
+}
+
+impl StoneSkin {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount::health_shield(self.shield[index], self.hp_ratio, stats)
+    }
 }
 
 /// E: a dash toward a point, up to the ability's range. The first enemy champion
@@ -45,6 +62,13 @@ pub struct Charge {
     pub stun_secs: f32,
 }
 
+impl Charge {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount::physical(self.damage[index], self.ad_ratio, stats)
+    }
+}
+
 /// R: after a delay, physical damage and a stun to enemies within `radius` of
 /// Gravel (edge to edge), wherever he stands by then.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +79,13 @@ pub struct Landslide {
     pub radius: f32,
     pub delay_secs: f32,
     pub stun_secs: f32,
+}
+
+impl Landslide {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount::physical(self.damage[index], self.ad_ratio, stats)
+    }
 }
 
 /// Empowers Gravel's next basic attack; the bonus is set by his attack damage now.
@@ -70,7 +101,7 @@ pub(crate) fn shatter_strike(
     out.push(Effect::Status {
         target: u.id,
         kind: StatusKind::EmpoweredAttack {
-            bonus: p.bonus[cast.rank_index()] + p.ad_ratio * u.stats.ad,
+            bonus: p.amount(cast.rank_index(), &u.stats).total,
             slow: p.slow,
             slow_secs: p.slow_secs,
         },
@@ -87,7 +118,7 @@ pub(crate) fn stone_skin(game: &Game, cast: &PendingCast, p: &StoneSkin, out: &m
     let r = cast.rank_index();
     out.push(Effect::Shield {
         target: u.id,
-        amount: p.shield[r] + p.hp_ratio * u.stats.max_hp,
+        amount: p.amount(r, &u.stats).total,
         secs: p.duration_secs,
     });
     let armor = StatMods {
@@ -113,7 +144,7 @@ pub(crate) fn charge(game: &Game, cast: &PendingCast, p: &Charge, out: &mut Vec<
     };
     let strike = Strike {
         cast: Some(cast.origin()),
-        damage: p.damage[cast.rank_index()] + p.ad_ratio * u.stats.ad,
+        damage: p.amount(cast.rank_index(), &u.stats).total,
         missing_hp_ratio: 0.0,
         dtype: DamageType::Physical,
         on_hit: OnHit::Status {
@@ -160,7 +191,7 @@ pub(crate) fn landslide(game: &Game, cast: &PendingCast, p: &Landslide, out: &mu
         pulse_every: 1,
         next_pulse: start,
         effect: ZoneEffect::Damage {
-            amount: p.damage[cast.rank_index()] + p.ad_ratio * u.stats.ad,
+            amount: p.amount(cast.rank_index(), &u.stats).total,
             dtype: DamageType::Physical,
             on_hit: OnHit::Status {
                 kind: StatusKind::Stun,

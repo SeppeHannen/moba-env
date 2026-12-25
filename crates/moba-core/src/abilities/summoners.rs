@@ -1,7 +1,7 @@
 //! Summoner spells (spec section 6.7): validation and payment, and what each does as
 //! it resolves.
 
-use super::{move_pending, pull_in, rooted_during, stunned_during, unit_in_range};
+use super::{SpellAmount, move_pending, pull_in, rooted_during, stunned_during, unit_in_range};
 use crate::balance::SummonerBalance;
 use crate::combat::{Hit, OnHit};
 use crate::effects::Effect;
@@ -55,12 +55,12 @@ pub(crate) struct PendingSummoner {
 
 /// Smite's true damage at `level`.
 pub fn smite_damage(b: &SummonerBalance, level: u8) -> f32 {
-    b.smite_damage + b.smite_damage_per_level * f32::from(level.saturating_sub(1))
+    SpellAmount::smite(b, level).total
 }
 
 /// HP Heal restores to each champion it heals at `level`.
 pub fn heal_amount(b: &SummonerBalance, level: u8) -> f32 {
-    b.heal_amount + b.heal_per_level * f32::from(level.saturating_sub(1))
+    SpellAmount::heal(b, level).total
 }
 
 /// Validates a summoner spell for `seat` and pays for it: its cooldown starts now

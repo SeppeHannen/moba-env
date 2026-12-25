@@ -349,7 +349,11 @@ class Controls:
             self.preview = None
             self.shopping = True
         for index, key in enumerate(("q", "w", "e", "r", "d", "f")):
-            if index < 4 and contains(layout.upgrade(index), self.cursor) and player.skill_points:
+            if (
+                index < 4
+                and contains(layout.upgrade(index), self.cursor)
+                and player.can_upgrade(player.abilities[index])
+            ):
                 return {"type": "level_up", "ability": key.upper()}
             if contains(layout.skill(index), self.cursor):
                 if (index < 4 and player.abilities[index].targeting == "self_cast") or (

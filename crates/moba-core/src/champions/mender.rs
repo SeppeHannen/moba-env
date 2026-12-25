@@ -1,12 +1,12 @@
 //! Mender, the support enchanter (spec section 6.7).
 
 use super::{caster_and_direction, caster_and_point};
-use crate::abilities::{AbilityDef, PendingCast};
+use crate::abilities::{AbilityDef, AmountKind, PendingCast, SpellAmount};
 use crate::combat::{OnHit, Projectile, ProjectileKind};
 use crate::effects::{Area, Effect, LineHits, Zone, ZoneEffect};
 use crate::game::Game;
 use crate::orders::CastTarget;
-use crate::stats::{DamageType, StatMods};
+use crate::stats::{DamageType, StatMods, Stats};
 use crate::types::secs;
 use crate::unit::StatusKind;
 
@@ -22,12 +22,26 @@ pub struct Bind {
     pub root_secs: f32,
 }
 
+impl Bind {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount::powered(AmountKind::Magic, self.damage[index], self.ap_ratio, stats)
+    }
+}
+
 /// W: heals an allied champion or Mender.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mend {
     /// By rank.
     pub heal: [f32; 5],
     pub ap_ratio: f32,
+}
+
+impl Mend {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount::powered(AmountKind::Healing, self.heal[index], self.ap_ratio, stats)
+    }
 }
 
 /// E: a shield and bonus move speed for another allied champion, both lasting
@@ -42,6 +56,13 @@ pub struct Bulwark {
     pub move_speed_pct: f32,
 }
 
+impl Bulwark {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount::powered(AmountKind::Shield, self.shield[index], self.ap_ratio, stats)
+    }
+}
+
 /// R: a circle at a point that heals allied champions inside in equal pulses, the
 /// first at once; until the next pulse they take `damage_reduction` less damage.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +75,16 @@ pub struct Sanctuary {
     pub pulses: u32,
     /// A fraction: `0.25` is 25% less damage taken.
     pub damage_reduction: f32,
+}
+
+impl Sanctuary {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount {
+            pulses: self.pulses.max(1),
+            ..SpellAmount::powered(AmountKind::Healing, self.heal[index], self.ap_ratio, stats)
+        }
+    }
 }
 
 /// Fires the bind from Mender toward the target point.
@@ -78,7 +109,7 @@ pub(crate) fn bind(
             remaining: def.range,
             width: p.width,
             hits: LineHits::FirstEnemy,
-            damage: p.damage[cast.rank_index()] + p.ap_ratio * u.stats.ap,
+            damage: p.amount(cast.rank_index(), &u.stats).total,
             dtype: DamageType::Magic,
             on_hit: OnHit::Status {
                 kind: StatusKind::Root,
@@ -95,7 +126,7 @@ pub(crate) fn mend(game: &Game, cast: &PendingCast, p: &Mend, out: &mut Vec<Effe
     };
     out.push(Effect::Heal {
         target,
-        amount: p.heal[cast.rank_index()] + p.ap_ratio * u.stats.ap,
+        amount: p.amount(cast.rank_index(), &u.stats).total,
     });
 }
 
@@ -106,7 +137,7 @@ pub(crate) fn bulwark(game: &Game, cast: &PendingCast, p: &Bulwark, out: &mut Ve
     };
     out.push(Effect::Shield {
         target,
-        amount: p.shield[cast.rank_index()] + p.ap_ratio * u.stats.ap,
+        amount: p.amount(cast.rank_index(), &u.stats).total,
         secs: p.duration_secs,
     });
     let faster = StatMods {
@@ -127,9 +158,9 @@ pub(crate) fn sanctuary(game: &Game, cast: &PendingCast, p: &Sanctuary, out: &mu
     let Some((u, team, center)) = caster_and_point(game, cast) else {
         return;
     };
-    let pulses = p.pulses.max(1);
+    let amount = p.amount(cast.rank_index(), &u.stats);
+    let pulses = amount.pulses;
     let every = secs(p.duration_secs / pulses as f32).max(1);
-    let total = p.heal[cast.rank_index()] + p.ap_ratio * u.stats.ap;
     let now = game.tick;
     out.push(Effect::Zone(Zone {
         cast: Some(cast.origin()),
@@ -143,7 +174,7 @@ pub(crate) fn sanctuary(game: &Game, cast: &PendingCast, p: &Sanctuary, out: &mu
         pulse_every: every,
         next_pulse: now,
         effect: ZoneEffect::Heal {
-            amount: total / pulses as f32,
+            amount: amount.total / pulses as f32,
             damage_reduction: p.damage_reduction,
         },
         source: u.id,

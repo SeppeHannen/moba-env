@@ -1,11 +1,11 @@
 //! Quill, the bot lane marksman (spec section 6.7).
 
 use super::caster_and_direction;
-use crate::abilities::{AbilityDef, PendingCast};
+use crate::abilities::{AbilityDef, PendingCast, SpellAmount};
 use crate::combat::{OnHit, Projectile, ProjectileKind};
 use crate::effects::{Area, Dash, DashDest, Effect, LineHits, Zone, ZoneEffect};
 use crate::game::Game;
-use crate::stats::{DamageType, StatMods};
+use crate::stats::{DamageType, StatMods, Stats};
 use crate::unit::StatusKind;
 
 /// Q: physical damage to every enemy in a rectangle running from Quill toward the
@@ -16,6 +16,13 @@ pub struct Volley {
     pub damage: [f32; 5],
     pub ad_ratio: f32,
     pub width: f32,
+}
+
+impl Volley {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount::physical(self.damage[index], self.ad_ratio, stats)
+    }
 }
 
 /// W: bonus attack speed for a while.
@@ -41,6 +48,13 @@ pub struct Longshot {
     pub ad_ratio: f32,
     pub speed: f32,
     pub width: f32,
+}
+
+impl Longshot {
+    /// Return the raw amount for this rank and caster.
+    pub(crate) fn amount(&self, index: usize, stats: &Stats) -> SpellAmount {
+        SpellAmount::physical(self.damage[index], self.ad_ratio, stats)
+    }
 }
 
 /// A single pulse over the rectangle. A point on Quill herself is rejected when the
@@ -70,7 +84,7 @@ pub(crate) fn volley(
         pulse_every: 1,
         next_pulse: now,
         effect: ZoneEffect::Damage {
-            amount: p.damage[cast.rank_index()] + p.ad_ratio * u.stats.ad,
+            amount: p.amount(cast.rank_index(), &u.stats).total,
             dtype: DamageType::Physical,
             on_hit: OnHit::None,
         },
@@ -142,7 +156,7 @@ pub(crate) fn longshot(
             remaining: def.range,
             width: p.width,
             hits: LineHits::FirstEnemyChampion,
-            damage: p.damage[cast.rank_index()] + p.ad_ratio * u.stats.ad,
+            damage: p.amount(cast.rank_index(), &u.stats).total,
             dtype: DamageType::Physical,
             on_hit: OnHit::None,
         },
