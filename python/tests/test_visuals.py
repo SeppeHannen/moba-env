@@ -53,6 +53,9 @@ def test_preview_cancel_and_cast() -> None:
     for _ in range(game.view(2).player.abilities[0].cast_ticks):
         game.step({})
     assert any(c.action == "Arc Bolt" for c in game.view(2).player.recent)
+    (bolt,) = game.view(2).player.effects
+    assert bolt.spell == "Arc Bolt" and bolt.owner == game.view(2).player.champion.identity
+    assert not game.view(7).player.effects
     assert game.step({2: tap("q")}).actions[0].rejected == game.view(2).feedback
     game.step({2: (Input("down", "tab"),)})
     assert not any(c.visible for c in labels(game.view(2)).cooldowns)
@@ -171,3 +174,44 @@ def test_unseen_wall_crossing_and_brush() -> None:
     while game.tick < 1100:
         game.step({})
     assert any(u.seat == 2 for u in game.view(7).player.entities)
+
+
+def test_ground_texture_upload_order() -> None:
+    """An asymmetric pigment must reach the shader in RGB order without a second copy."""
+    from moba_env.arena.landscape import Basin
+
+    atlas = Basin(Match(Settings()).terrain, 1).surface
+    assert atlas.get_size() == (4096, 4096)
+    atlas.set_at((0, 0), (12, 72, 152))
+    assert bytes(memoryview(atlas.get_view("1")).cast("B")[:3]) == bytes((12, 72, 152))
+
+
+def test_caster_shots_reach_the_final_frame() -> None:
+    """Remove each shot separately and check for local contrast after HUD composition."""
+    from dataclasses import replace
+
+    import numpy as np
+
+    from moba_env.arena.baseline import LaneBot
+    from moba_env.arena.match import Drill
+    from moba_env.arena.render import Renderer
+
+    display = Display(1280, 720)
+    game = Match(Settings(display=display, drill=Drill(2, "mid")), {2: LaneBot("mid")})
+    while game.tick < 1250:
+        game.step({})
+    view, fog = game.scene(2)
+    renderer = Renderer(game.terrain, display, game.settings.visual_seed)
+    shape = (display.height, display.width, 3)
+    complete = np.frombuffer(renderer.draw(view, fog), np.uint8).reshape(shape).astype(np.int16)
+    effects = view.player.effects
+    assert len(effects) == 4
+    for shot in effects:
+        assert shot.kind == "projectile"
+        remaining = tuple(e for e in effects if e is not shot)
+        partial = replace(view, player=replace(view.player, effects=remaining))
+        without = np.frombuffer(renderer.draw(partial, fog), np.uint8).reshape(shape)
+        x, y = map(round, view.camera.project(shot.position, 72))
+        patch = np.s_[y - 6 : y + 7, x - 6 : x + 7]
+        change = np.abs(complete[patch] - without[patch]).max(axis=2)
+        assert np.count_nonzero(change > 48) >= 5

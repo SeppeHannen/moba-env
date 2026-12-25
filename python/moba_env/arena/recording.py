@@ -8,6 +8,8 @@ import msgspec
 from .controls import Input
 from .match import PRESENTATION, Match, Settings, Step
 
+VERSION = 4
+
 
 class Header(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     version: int
@@ -24,7 +26,7 @@ class Recorder:
     def __init__(self, stream: TextIO, settings: Settings) -> None:
         """Write the player rules version and camera settings."""
         self._stream = stream
-        self._write(Header(3, settings, PRESENTATION))
+        self._write(Header(VERSION, settings, PRESENTATION))
 
     def _write(self, row: Header | Step | End) -> None:
         """Append one typed JSON record."""
@@ -61,9 +63,9 @@ def live(
 def playback(stream: TextIO, on_step: Callable[[Step], None] | None = None) -> Iterator[Match]:
     """Yield the live reconstruction at every boundary, then verify its final hash."""
     header = msgspec.json.decode(stream.readline(), type=Header)
-    if header.version != 3:
+    if header.version != VERSION:
         raise ValueError(
-            "Expected player recording version 3. Use 4c24e89 for v2 or f0dd683 for v1."
+            f"Expected player recording version {VERSION}. Use 4acb931 for v3, 4c24e89 for v2 or f0dd683 for v1."
         )
     if header.presentation != PRESENTATION:
         raise ValueError(f"Expected presentation {PRESENTATION}")

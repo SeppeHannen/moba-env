@@ -139,6 +139,7 @@ pub(crate) struct Cues {
 }
 #[derive(Serialize)]
 struct Effect {
+    spell: Option<&'static str>,
     direction: [f32; 2],
     owner: Option<u32>,
     target: Option<u32>,
@@ -155,25 +156,49 @@ fn point(p: Vec2) -> [f32; 2] {
     [p.x, p.y]
 }
 
+/// Reveal spell art only while the caster is also visible to this team.
+fn visible_source(
+    game: &Game,
+    team: Team,
+    source: moba_core::UnitId,
+    cast: Option<moba_core::abilities::CastOrigin>,
+) -> (Option<u32>, Option<&'static str>) {
+    let Some(owner) = game.visible_id(team, source) else {
+        return (None, None);
+    };
+    let spell = cast.map(|cast| {
+        let caster = game
+            .unit(source)
+            .and_then(|u| u.champion())
+            .expect("only champions cast");
+        game.balance().champion(caster.champ).abilities[cast.slot.index()].name
+    });
+    (Some(owner.0), spell)
+}
+
 /// Include only effects whose ground anchor the team sees.
 pub(crate) fn cues(game: &Game, seat: Seat) -> Cues {
     let team = seat.team();
     let mut effects = Vec::new();
     for p in &game.projectiles {
         if vision::sees_point(game, team, p.pos) {
-            let (direction, radius, target) = match p.kind {
-                ProjectileKind::Line { dir, width, .. } => (point(dir), width * 0.5, None),
+            let (direction, radius, target, cast) = match p.kind {
+                ProjectileKind::Line {
+                    dir, width, cast, ..
+                } => (point(dir), width * 0.5, None, cast),
                 ProjectileKind::Homing { target, .. } => {
                     let seen = game.visible_id(team, target);
                     let dir = seen
                         .and_then(|_| game.unit(target))
                         .map_or(Vec2::ZERO, |u| (u.pos - p.pos).normalized());
-                    (point(dir), 18., seen.map(|id| id.0))
+                    (point(dir), 18., seen.map(|id| id.0), None)
                 }
             };
+            let (owner, spell) = visible_source(game, team, p.owner, cast);
             effects.push(Effect {
+                spell,
                 direction,
-                owner: game.visible_id(team, p.owner).map(|id| id.0),
+                owner,
                 target,
                 starts: game.tick,
                 ends: game.tick,
@@ -204,10 +229,12 @@ pub(crate) fn cues(game: &Game, seat: Seat) -> Cues {
             }
         };
         if vision::sees_point(game, team, p) {
+            let (owner, spell) = visible_source(game, team, z.source, z.cast);
             effects.push(Effect {
+                spell,
                 kind: "zone",
                 direction: [0., 0.],
-                owner: game.visible_id(team, z.source).map(|id| id.0),
+                owner,
                 target: None,
                 starts: z.starts_at,
                 ends: z.ends_at,

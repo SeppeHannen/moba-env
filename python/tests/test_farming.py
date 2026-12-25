@@ -4,6 +4,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from io import StringIO
+from math import dist
 from pathlib import Path
 
 import pytest
@@ -83,45 +84,44 @@ def test_reference_drill(tmp_path: Path) -> None:
         sum(w.secured for w in report.waves.values())
         == report.engine_cs
         == report.totals.secured
-        == 10
+        == 6
     )
-    assert report.totals.spawned == 53 and report.totals.opportunities == 27
-    assert report.totals.no_attack == 9 and report.totals.unattended == 26
-    assert report.totals.survivors == 0 and report.totals.cs_per_minute == pytest.approx(10 / 7)
+    assert report.totals.spawned == 53 and report.totals.opportunities == 29
+    assert report.totals.no_attack == 8 and report.totals.unattended == 24
+    assert report.totals.survivors == 2 and report.totals.cs_per_minute == pytest.approx(6 / 7)
     assert sum(w.passive_income for w in report.waves.values()) == pytest.approx(1080)
     assert report.totals.passive_income == pytest.approx(1080)
     assert [c.tick for c in report.commands if c.result.rejected] == [1240]
     victims = list(report.minions.values())
     assert sum(u.killer == "tower" for u in victims) == 10
-    assert any(u.death == 1595 and sum(h.tick == 1595 for h in u.hits) > 1 for u in victims)
+    assert any(u.death == 2271 and sum(h.tick == 2271 for h in u.hits) > 1 for u in victims)
     spell = next(u for u in victims if u.death == 1345)
     hit = spell.hits[-1]
     assert (
         hit.command and hit.command.tick == 1339 and hit.command.result.ability == hit.slot == "Q"
     )
-    assert hit.release == hit.tick == 1345 and hit.lost == 12 and spell.gold == 26
+    assert hit.release == hit.tick == 1345 and hit.lost == 60 and spell.gold == 26
     attacks = {a.start: a for u in victims for a in u.attacks}
     kill = attacks[1445]
     assert kill.command and kill.command.minion == kill.unit and kill.command.tick == 1347
     assert (kill.release, kill.impact, kill.outcome) == (1453, 1459, "lethal_contact")
-    assert attacks[1475].outcome == "died_before_release"
-    assert attacks[1585].release == 1593 and attacks[1585].outcome == "died_in_flight"
-    assert attacks[1828].outcome == attacks[3000].outcome == "canceled"
+    assert attacks[3424].outcome == "died_before_release"
+    assert attacks[2260].release == 2267 and attacks[2260].outcome == "died_in_flight"
+    assert attacks[1733].outcome == "canceled"
     assert report.totals.attacks["nonlethal"] == 39
 
     awards = []
     expected = {
         1345: "Volley",
-        1478: "lost_target",
-        1595: "lost_shot",
-        1836: "cancel",
-        3004: "cancel",
+        3427: "lost_target",
+        2271: "lost_shot",
+        1740: "cancel",
     }
     with path.open() as stream:
         for game in playback(stream):
             if (
                 game.tick not in expected
-                and game.tick != 1279
+                and game.tick != 1249
                 and not any(u.death == game.tick and u.gold for u in victims)
             ):
                 continue
@@ -130,11 +130,47 @@ def test_reference_drill(tmp_path: Path) -> None:
             awards.extend(c.amount for c in cues if c.action == "last_hit")
             if game.tick in expected:
                 assert expected[game.tick] in {c.action for c in cues}
-            if game.tick in (1279, 1345):
+            if game.tick in (1249, 1345):
                 amounts = {c.action: c.amount for c in cues if c.actor == spell.observed}
-                if game.tick == 1279:
+                if game.tick == 1249:
                     assert amounts["damage"] == 84 and amounts["dealt"] == 72
                 else:
-                    assert amounts["dealt"] == 12
+                    assert amounts["dealt"] == 60
                 assert not any(c.action == "dealt" for c in game.view(2).player.recent)
-    assert sum(awards) == report.totals.gold == 289
+    assert sum(awards) == report.totals.gold == 136
+
+
+def test_player_wave_cadence_and_flight() -> None:
+    """Track one visible caster salvo and the first melee trades through real controls."""
+    game = Match(Settings(drill=Drill(2, "mid")), {2: LaneBot("mid")})
+    while game.tick < 1248:
+        game.step({})
+    shots = {
+        (e.owner, e.target): e.position
+        for e in game.view(2).player.effects
+        if e.team == "blue" and e.kind == "projectile"
+    }
+    assert len(shots) == 2
+    game.step({})
+    flying = {(e.owner, e.target): e for e in game.view(2).player.effects}
+    for identity, origin in shots.items():
+        shot = flying[identity]
+        assert dist(shot.position, origin) == pytest.approx(62.5, abs=0.001)
+        assert shot.spell is None
+    impacts = {}
+    strikes = {}
+    releases = {}
+    while game.tick <= 1288:
+        for cue in game.view(2).player.recent:
+            if cue.tick != game.tick:
+                continue
+            if cue.action == "impact" and (cue.counterpart, cue.actor) in shots:
+                impacts[cue.counterpart, cue.actor] = cue.tick
+            if cue.body == "melee" and cue.action == "strike":
+                strikes.setdefault(cue.actor, []).append(cue.tick)
+            if cue.body == "caster" and cue.action == "release" and cue.team == "blue":
+                releases[cue.actor, cue.counterpart] = cue.tick
+        game.step({})
+    assert impacts == dict.fromkeys(shots, 1255)
+    assert releases == dict.fromkeys(shots, 1288)
+    assert len(strikes) == 6 and all(ticks == [1249, 1271] for ticks in strikes.values())

@@ -109,13 +109,20 @@ def check_event(name: str, match: Match) -> None:
         raise ValueError("Expected the complete game to reach core destruction")
     if (
         name == "match"
-        and tick == 3833
+        and tick == 3847
         and not any(
             c.action == "release" and c.body == "building" and c.tick == tick and c.counterpart
             for c in match.view(7).player.recent
         )
     ):
         raise ValueError("Expected a visible tower shot")
+    if name == "match" and tick == 5985:
+        effects = match.view(2).player.effects
+        if not any(
+            e.kind == "projectile" and e.team == "red" and e.owner is None and e.spell is None
+            for e in effects
+        ):
+            raise ValueError("Expected the incoming shot to conceal its unseen caster and spell")
     required = RESOLUTIONS.get((name, tick))
     if required:
         seat, actions = required
@@ -135,9 +142,9 @@ RESOLUTIONS = {
     ("expedition", 1609): (3, {"death"}),
     ("expedition", 6276): (0, {"death"}),
     ("expedition", 24684): (0, {"death"}),
-    ("match", 16851): (2, {"death"}),
-    ("match", 21651): (5, {"spawn"}),
-    ("match", 1543): (2, {"last_hit", "gold"}),
+    ("match", 13877): (0, {"death"}),
+    ("recovery", 18677): (0, {"spawn"}),
+    ("match", 1478): (2, {"last_hit", "gold"}),
 }
 
 
@@ -318,13 +325,13 @@ MOMENTS = {
     ("crossing", 1320): [(7, "Team sight lost", 1)],
     ("skirmish", 596): [(0, "Empowered attack", 25), (5, "Shield absorption", 25)],
     ("skirmish", 631): [(1, "Pursuit", 22)],
-    ("match", 1386): [(2, "Simultaneous shots", 24)],
-    ("match", 1526): [(2, "Contested last hit", 32)],
-    ("match", 3826): [(7, "Under tower fire", 25)],
-    ("match", 16840): [(2, "Barracks falls", 24)],
-    ("match", 21641): [(5, "Barracks returns", 23)],
-    ("match", 17700): [(6, "Super wave", 20)],
-    ("match", 23505): [(8, "Nine champions", 31)],
+    ("match", 1278): [(2, "Simultaneous shots", 24)],
+    ("match", 1462): [(2, "Contested last hit", 32)],
+    ("match", 3840): [(7, "Under tower fire", 25)],
+    ("match", 13866): [(0, "Barracks falls", 24)],
+    ("recovery", 18667): [(0, "Barracks returns", 23)],
+    ("match", 15100): [(0, "Super wave", 20)],
+    ("match", 22065): [(0, "Nine champions", 31)],
     ("jungle", 1567): [(1, "Leash reset", 33)],
     ("vision", 614): [(5, "Sentry reveal", 25)],
     ("vision", 640): [(5, "Clear the ward", 83)],
@@ -344,7 +351,7 @@ MOMENTS = {
     ("match", 1500): [(2, "Mid wave", 40)],
     ("match", 10500): [(4, "Bot lane", 1)],
     ("match", 800): [(0, "Top lane", 1)],
-    ("match", 21800): [(2, "Core siege", 14)],
+    ("match", 21700): [(0, "Core siege", 14)],
     ("jungle", 1521): [(1, "Smite and retreat", 40)],
     ("jungle", 6030): [(1, "Ember contest", 40)],
     ("jungle", 24030): [(2, "Titan fight", 40)],

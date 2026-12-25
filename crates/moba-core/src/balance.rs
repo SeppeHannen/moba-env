@@ -10,7 +10,7 @@ use crate::champions::{ChampionDef, ChampionKind};
 use crate::items::{ItemDef, ItemId};
 use crate::map::StructureKind;
 use crate::stats::{StatMods, Stats};
-use crate::unit::MonsterKind;
+use crate::unit::{MinionKind, MonsterKind};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Balance {
@@ -32,6 +32,22 @@ pub struct Balance {
 }
 
 impl Balance {
+    /// Give screen players time to read wave attacks. Keep the strategic benchmark
+    /// on its calibrated balance and share every other stat between the two.
+    pub(crate) fn player_match() -> Self {
+        let mut balance = Self::default();
+        for (kind, attacks_per_second) in [
+            (MinionKind::Melee, 0.9),
+            (MinionKind::Caster, 0.5),
+            (MinionKind::Siege, 0.5),
+            (MinionKind::Super, 0.67),
+        ] {
+            balance.minions.stats[kind.index()].attack_speed = attacks_per_second;
+        }
+        balance.combat.minion_projectile_speed = 1250.0;
+        balance
+    }
+
     pub fn item(&self, id: ItemId) -> &ItemDef {
         &self.items[id.index()]
     }

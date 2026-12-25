@@ -176,3 +176,10 @@ Formation and separation change where units acquire targets, how long they live 
 | Gold leader at 15 minutes loses | 27.5% | 40.0% |
 
 All 18 acceptance targets passed on 400 games. The held-out comeback rate exceeded the 35% ceiling. Keep this miss visible. No target, bot or balance value was adjusted on those seeds.
+
+
+## Arena player recordings v4
+
+In player matches only, the melee, caster, siege and super attack rates change from 1.25, 0.67, 0.67 and 0.85 to 0.90, 0.50, 0.50 and 0.67 per second. Minion projectile speed changes from 2,000 to 1,250 ground units per second. This gives a player more time to read a windup or a shot. The change reduces sustained minion damage. Per-hit damage, wave schedule, minion movement and all champion, spell, monster and structure parameters stay fixed. The strategic stats harness retains balance v6.
+
+On seed 1 in the blue Vesper mid-lane drill with the stock screen bot, two allied casters released at tick 1248, hit at 1255 and released again at 1288. The first six melee units traded at 1249 and 1271. In ten waves the bot secured 27 of 53, compared with 17 of 53 on player v3. This single run measures a changed opportunity set and cannot predict human performance.

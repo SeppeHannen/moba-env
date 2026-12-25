@@ -37,6 +37,8 @@ class Sculpt:
     pigments: list[str] = field(default_factory=list)
     joints: list[str] = field(default_factory=list)
     joint: str = "body"
+    rounded_sides: int = 8
+    smooth_faces: set[int] = field(default_factory=set)
 
     def profile(
         self,
@@ -48,6 +50,9 @@ class Sculpt:
         lean: tuple[float, float] = (0.0, 0.0),
     ) -> None:
         """Sweep elliptical sections along a leaning axis around the given pivot."""
+        # Downward sweeps need the same outward winding for directional lighting.
+        if levels[-1][0] < levels[0][0]:
+            levels = list(reversed(levels))
         start = len(self.points)
         x, y, z = center
         for height, rx, ry in levels:
@@ -73,12 +78,17 @@ class Sculpt:
     def orb(self, center: Point, radii: Point, color: Color, sides: int = 8) -> None:
         """Add a rounded gemstone or organic mass."""
         x, y, z = radii
+        start = len(self.faces)
+        if sides == 8 and self.rounded_sides > 8:
+            sides = self.rounded_sides
         self.profile(
             center,
             [(z * sin(a), x * cos(a), y * cos(a)) for a in (-1.47, -0.87, -0.24, 0.39, 1.0, 1.47)],
             color,
             sides,
         )
+        if sides > 8:
+            self.smooth_faces.update(range(start, len(self.faces)))
 
     def taper(
         self,
@@ -111,6 +121,7 @@ class Sculpt:
             mesh.materials.append(material)
         for polygon, color in zip(mesh.polygons, self.pigments, strict=True):
             polygon.material_index = colors.index(color)
+            polygon.use_smooth = polygon.index in self.smooth_faces
         for joint in PIVOTS:
             indices = [i for i, bone in enumerate(self.joints) if bone == joint]
             if indices:

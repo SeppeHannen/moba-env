@@ -81,10 +81,13 @@ impl Engine {
         bot_decide_every_ticks: IntArg,
     ) -> PyResult<Engine> {
         let config = GameConfig {
-            player_controls,
             seed: seed.get("seed", 0, u64::MAX)?,
             max_game_secs: max_game_secs.get("max_game_secs", 1, u32::MAX)?,
-            ..GameConfig::default()
+            ..if player_controls {
+                GameConfig::player_match()
+            } else {
+                GameConfig::default()
+            }
         };
         let every = bot_decide_every_ticks.get("bot_decide_every_ticks", 1, u32::MAX)?;
         let seats = bot_seats.seats("bot_seats")?;

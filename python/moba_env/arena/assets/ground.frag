@@ -8,12 +8,21 @@ uniform float time;
 in vec2 uv;
 out vec4 result;
 void main(){
-    vec3 base=texture(atlas,uv).rgb;
+    // Break up the banks and moss in map space. Leave masonry edges sharp.
+    vec2 eddies=texture(textureDetail,uv*.19).rg-.5;
+    vec2 flecks=texture(textureDetail,uv*2.7).rg-.5;
+    vec3 flatColor=texture(atlas,uv).rgb;
+    float foliage=smoothstep(-.05,.08,flatColor.g-flatColor.r);
+    vec2 drift=(eddies*.004+flecks*.0018)*foliage;
+    vec3 base=texture(atlas,uv+drift).rgb;
     float broad=texture(textureDetail,uv*2.).r;
-    float grain=texture(textureDetail,uv*18.).r;
+    float grain=texture(textureDetail,uv*13.).r;
     float moss=texture(textureDetail,uv*5.).g;
     vec3 color=base*(.79+.16*broad+.08*grain+.1*moss)*light;
     color+=vec3(.038,.044,-.026)*smoothstep(.68,.92,moss);
+    float grass=smoothstep(.04,.19,base.g-base.r)*(1.-smoothstep(.25,.5,base.b));
+    float blades=texture(textureDetail,vec2(uv.x*10.,uv.y*3.)+eddies*.02).r;
+    color+=grass*(blades-.5)*vec3(.10,.125,.043);
     // Low-frequency light and quiet mineral veins keep the fighting surface subdued.
     float pool=texture(textureDetail,uv*.45).g;
     color*=mix(vec3(.84,.9,.99),vec3(1.06,1.02,.92),smoothstep(.08,.98,pool));

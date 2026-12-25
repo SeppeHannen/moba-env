@@ -59,6 +59,15 @@ impl Default for GameConfig {
 }
 
 impl GameConfig {
+    /// Use the same wave timing for screen controllers in drills and full games.
+    pub fn player_match() -> Self {
+        Self {
+            player_controls: true,
+            balance: Arc::new(Balance::player_match()),
+            ..Self::default()
+        }
+    }
+
     /// No minion waves, jungle camps, or epic objectives.
     pub fn sandbox(seed: u64) -> GameConfig {
         GameConfig {
@@ -537,6 +546,19 @@ mod tests {
     use crate::testkit::*;
     use crate::types::secs;
     use crate::unit::{Status, StatusKind};
+
+    /// Guard every non-wave stat, including champion projectiles and spells.
+    #[test]
+    fn player_pacing_changes_only_wave_attacks() {
+        let config = GameConfig::player_match();
+        assert!(config.player_controls);
+        let mut expected = Balance::default();
+        for (minion, speed) in expected.minions.stats.iter_mut().zip([0.9, 0.5, 0.5, 0.67]) {
+            minion.attack_speed = speed;
+        }
+        expected.combat.minion_projectile_speed = 1250.;
+        assert_eq!(*config.balance, expected);
+    }
 
     #[test]
     fn new_game_spawns_champions_and_structures() {

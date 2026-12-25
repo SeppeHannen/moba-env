@@ -137,6 +137,7 @@ class Effect:
     target: int | None = None
     starts: int = 0
     ends: int = 0
+    spell: str | None = None
 
 
 @dataclass(frozen=True)
@@ -528,6 +529,7 @@ def observe(
             e["target"],
             e["starts"],
             e["ends"],
+            e["spell"],
         )
         for e in cues["effects"]
     ]

@@ -77,7 +77,7 @@ class World:
         basin = Basin(terrain, seed)
         self.props = basin.props
         self.atlas = self.device.texture(
-            basin.surface.get_size(), 3, pygame.image.tobytes(basin.surface, "RGB")
+            basin.surface.get_size(), 3, memoryview(basin.surface.get_view("1"))
         )
         self.atlas.repeat_x = self.atlas.repeat_y = False
         self.atlas.build_mipmaps()

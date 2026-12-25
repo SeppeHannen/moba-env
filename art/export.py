@@ -202,7 +202,8 @@ def bake(obj: bpy.types.Object) -> np.ndarray:
         for idx in tri.vertices:
             vertex = mesh.vertices[idx]
             group = obj.vertex_groups[vertex.groups[0].group].name
-            rows.append((*vertex.co, *tri.normal, *rgb, list(PIVOTS).index(group)))
+            normal = vertex.normal if tri.use_smooth else tri.normal
+            rows.append((*vertex.co, *normal, *rgb, list(PIVOTS).index(group)))
     return np.asarray(rows, dtype="f4")
 
 

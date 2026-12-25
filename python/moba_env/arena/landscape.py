@@ -11,7 +11,7 @@ from .camera import Camera, Point
 from .models import TEAMS, Color, shade
 from .view import Map
 
-SIDE = 2048
+SIDE = 4096
 
 
 @dataclass(frozen=True)
@@ -53,7 +53,8 @@ class Basin:
         """Generate a stable atlas without reading any match state."""
         self.terrain = terrain
         self.factor = SIDE / terrain.size
-        self.surface = pygame.Surface((SIDE, SIDE))
+        # A packed RGB row is four-byte aligned at this width. Upload it directly.
+        self.surface = pygame.image.frombuffer(bytearray(SIDE * SIDE * 3), (SIDE, SIDE), "RGB")
         self.random = Random(seed)
         self.props: list[Prop] = []
         self.meadows()
@@ -97,14 +98,18 @@ class Basin:
                     self.surface,
                     color,
                     (r.randrange(SIDE), r.randrange(SIDE)),
-                    r.randint(radius // 2, radius),
+                    2 * r.randint(radius // 2, radius),
                 )
         for _ in range(9500):
             x, y = r.randrange(SIDE), r.randrange(SIDE)
-            color = r.choice(((133, 161, 75), (46, 88, 56), (157, 178, 94), (233, 189, 121)))
-            for i in range(3):
-                pygame.draw.line(
-                    self.surface, color, (x + i * 2, y), (x + i * 2 + 2, y + r.randint(1, 4))
+            color = r.choice(((133, 161, 75), (46, 88, 56), (157, 178, 94), (178, 169, 97)))
+            for lean in (-1, 0, 1):
+                height = 1 + r.randint(1, 4)
+                root = x + lean * 2
+                pygame.draw.polygon(
+                    self.surface,
+                    color,
+                    [(root - 1, y), (root + 1, y), (root + lean * 2 + 2, y + height)],
                 )
 
     def river(self) -> None:
@@ -120,18 +125,18 @@ class Basin:
             pygame.draw.line(
                 self.surface,
                 color,
-                (88, SIDE - 88),
-                (SIDE - 88, 88),
+                (176, SIDE - 176),
+                (SIDE - 176, 176),
                 round(width * self.factor * 2.83),
             )
         for _ in range(1250):
-            x = r.randrange(110, SIDE - 110)
-            y = SIDE - x + r.randrange(-62, 62)
+            x = 2 * r.randrange(110, SIDE // 2 - 110)
+            y = SIDE - x + 2 * r.randrange(-62, 62)
             pygame.draw.line(
                 self.surface,
                 r.choice(((88, 166, 163), (54, 136, 155), (33, 105, 126))),
                 (x, y),
-                (x + r.randrange(2, 17), y + 1),
+                (x + 2 * r.randrange(2, 17), y + 2),
             )
 
     def lane(self, line: tuple[Point, ...]) -> None:
@@ -182,13 +187,26 @@ class Basin:
                     (152, 143, 119) if abs(row) < 3 else (141, 139, 103), r.uniform(0.93, 1.07)
                 )
                 pygame.draw.polygon(self.surface, stone, shape)
-                pygame.draw.lines(self.surface, shade(stone, 1.07), False, shape[-3:])
+                # A cool occluded edge and a sunlit bevel separate adjacent pavers.
+                pygame.draw.lines(self.surface, shade(stone, 0.81), False, shape[:3])
+                pygame.draw.lines(self.surface, shade(stone, 1.14), False, shape[-3:])
+                if size > 120:
+                    pygame.draw.lines(
+                        self.surface,
+                        shade(stone, 0.89),
+                        False,
+                        [
+                            shape[2],
+                            tile(t + size - 22, d - width + 14),
+                            tile(t + size - 41, d - width + 17),
+                        ],
+                    )
                 t += size
         for _ in range(round(length / 6)):
             offset = r.choice((-1, 1)) * r.uniform(217, 377)
             pygame.draw.circle(
                 self.surface,
-                r.choice(((106, 132, 64), (153, 156, 85), (129, 135, 80))),
+                r.choice(((99, 132, 69), (136, 146, 86), (116, 135, 75))),
                 tile(r.uniform(0, length), offset),
                 r.randint(1, 5),
             )
@@ -202,11 +220,27 @@ class Basin:
                 (303, (131, 116, 76)),
             ):
                 pygame.draw.circle(self.surface, color, self.xy(camp), round(radius * self.factor))
+            self.camp_stones(camp)
         for pit in self.terrain.pits:
             self.dais(pit, 546, (222, 166, 87))
         for team, center in self.terrain.fountains.items():
             self.dais(center, 1910, TEAMS[team])
             self.props.append(Prop("fountain", center, 110, 0, team))
+
+    def camp_stones(self, center: Point) -> None:
+        """Break up the bare circular clearing with half-buried stone steps."""
+        for index in range(23):
+            angle = tau * index / 23
+            distance = 324 + 28 * cos(5 * angle)
+            x, y = center
+            stones = []
+            for offset, delta in ((-27, -0.09), (-21, 0.07), (12, 0.1), (26, 0.04), (18, -0.12)):
+                radius = distance + offset
+                stones.append(
+                    self.xy((x + radius * cos(angle + delta), y + radius * sin(angle + delta)))
+                )
+            pygame.draw.polygon(self.surface, (101, 106, 76), stones)
+            pygame.draw.lines(self.surface, (157, 150, 102), False, stones[2:])
 
     def dais(self, center: Point, radius: int, color: Color) -> None:
         """Inlay concentric stones with bronze borders."""
@@ -238,7 +272,7 @@ class Basin:
             pygame.draw.polygon(self.surface, shade(color, 0.62), facet)
             pygame.draw.lines(self.surface, (184, 162, 109), True, facet)
         for fraction in (0.29, 0.66, 0.97):
-            pygame.draw.circle(self.surface, color, point, round(r * fraction), 2)
+            pygame.draw.circle(self.surface, color, point, round(r * fraction), 3)
 
     def grove(self, outline: tuple[Point, ...], brush: bool) -> None:
         """Fill only authored footprints, leaving passable gaps in the canopy."""

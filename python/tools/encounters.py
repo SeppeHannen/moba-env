@@ -316,7 +316,34 @@ def armory(stream: TextIO) -> None:
                     batch[seat] = tap("p") + tap("1") + tap("p")
 
 
-SCENARIOS = (lineup, support, duel, jungle, vision, expedition, crossing, skirmish, armory, tour)
+def recovery(stream: TextIO) -> None:
+    """Follow normal play, then pan to the rebuilding top barracks from its team's seat."""
+    game = Match(Settings(seconds=935), {seat: LaneBot() for seat in range(1, 10)})
+    bot = LaneBot()
+    recorder = Recorder(stream, game.settings)
+    while not game.outcome:
+        inputs: Inputs = ()
+        if game.tick < 18660 and bot.due(0, game.tick):
+            inputs = bot.decide(game.view(0), game.terrain)
+        if game.tick == 18660:
+            inputs = aim(game.settings.display.minimap((800, 2600), game.terrain.size), "mouse1")
+        recorder.record(game.step({0: inputs}))
+    recorder.finish(game)
+
+
+SCENARIOS = (
+    recovery,
+    lineup,
+    support,
+    duel,
+    jungle,
+    vision,
+    expedition,
+    crossing,
+    skirmish,
+    armory,
+    tour,
+)
 
 
 def record(directory: Path) -> None:

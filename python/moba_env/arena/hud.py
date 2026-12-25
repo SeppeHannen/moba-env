@@ -87,6 +87,12 @@ class Hud:
         glyphs = self.fonts[height].render(label, True, color)
         self.image.blit(glyphs, glyphs.get_rect(center=position))
 
+    def scene_text(self, label: str, center: Point, size: int, color: Color) -> None:
+        """Outline text drawn over moving units without an opaque background."""
+        for dx, dy in ((-1, 0), (1, 0), (0, 1), (0, -1)):
+            self.text(label, (center[0] + dx, center[1] + dy), size, INK)
+        self.text(label, center, size, color)
+
     def panel(self, center: Point, width: float, height: float, color: Color = INK) -> pygame.Rect:
         """Draw a panel and return its interior bounds."""
         box = pygame.Rect(0, 0, width, height)
@@ -153,7 +159,11 @@ class Hud:
         if not unit.vulnerable:
             self.text("X", (x - width / 2 - 5 * self.scale, y), 13, GOLD)
         if hero:
-            self.panel((x, y - 11 * self.scale), width, 15 * self.scale)
+            center = (x, y - 11 * self.scale)
+            plate = pygame.Surface((width, 15 * self.scale))
+            plate.fill(INK)
+            plate.set_alpha(100)
+            self.image.blit(plate, plate.get_rect(center=center))
             for step in range(250, int(unit.maximum), 250):
                 px = rect.left + width * step / unit.maximum
                 pygame.draw.line(self.image, INK, (px, rect.top), (px, rect.bottom), 1)
@@ -167,7 +177,7 @@ class Hud:
             )
             if unit.motion and unit.motion.casting:
                 title = unit.motion.casting.name
-            self.text(title, (x, y - 11 * self.scale), 15, GOLD if own else IVORY)
+            self.scene_text(title, center, 15, GOLD if own else IVORY)
             if unit.motion and unit.motion.casting:
                 cast = unit.motion.casting
                 self.bar((x, y + 7 * self.scale), width, 6 * self.scale, cast.progress, GOLD)
@@ -616,9 +626,7 @@ class Hud:
             if area.collidelist(blocked) >= 0 or not view.scene_pixel(center):
                 continue
             blocked.append(area)
-            for sx, sy in ((-1, 0), (1, 0), (0, 1), (0, -1)):
-                self.text(label, (center[0] + sx, center[1] + sy), size, INK)
-            self.text(label, center, size, color)
+            self.scene_text(label, center, size, color)
             break
 
     def status(self, view: View, hover: Entity | None) -> None:

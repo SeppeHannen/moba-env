@@ -6,6 +6,7 @@ import pygame
 
 from .camera import Camera, Point
 from .models import GOLD, IVORY, TEAMS, Color, ring, shade
+from .projectiles import draw_shot, project
 from .spells import SPELLS
 from .view import Cue, Effect, Entity, Footprint, Map, View
 
@@ -45,24 +46,36 @@ class Effects:
         self.rotation = seed % 360 * tau / 360
         self.scale = image.get_height() / 540
         self.glow = pygame.Surface(image.get_size())
+        self.lights: dict[tuple[int, Color], pygame.Surface] = {}
 
     def draw(self, view: View, units: list[Entity]) -> None:
         """Layer wind-ups, actual flying objects, impacts and personal commands."""
         self.glow.fill("black")
         for unit in units:
             self.status(view, unit)
-        self.flights(view)
         for event in view.player.recent:
             age = view.player.tick - event.tick
             if age < 15 and view.camera.display.contains(view.camera.project(event.origin)):
                 self.burst(view, event, age)
+        self.flights(view)
         self.orders(view)
         self.image.blit(self.glow, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
 
     def halo(self, p: Point, r: float, color: Color) -> None:
         """Add a soft falloff confined to a visible source."""
-        for size, strength in ((2.0, 0.09), (1.4, 0.15), (0.9, 0.26), (0.5, 0.4)):
-            pygame.draw.circle(self.glow, shade(color, strength), p, max(1, r * size))
+        radius = max(1, round(2 * r))
+        key = (radius, color)
+        if key not in self.lights:
+            light = pygame.Surface((2 * radius + 1, 2 * radius + 1))
+            for size in range(radius, 0, -1):
+                strength = 0.38 * (1 - (size - 1) / radius) ** 2
+                pygame.draw.circle(light, shade(color, strength), (radius, radius), size)
+            self.lights[key] = light
+        self.glow.blit(
+            self.lights[key],
+            (round(p[0]) - radius, round(p[1]) - radius),
+            special_flags=pygame.BLEND_RGB_MAX,
+        )
 
     def outline(self, camera: Camera, points: list[Point], color: Color, width: int = 2) -> None:
         """Project the actual ground footprint through the picking camera."""
@@ -162,37 +175,12 @@ class Effects:
         camera = view.camera
         own = effect.owner == view.player.champion.identity
         color = GOLD if own else TEAMS[effect.team]
-        tip = camera.project(effect.position, 72)
-        large = owner and (owner.name == "siege" or owner.kind in ("tower", "core_tower"))
-        radius = max(
-            (5.5 if large else 3.7) * self.scale, effect.radius * camera.scale(effect.position[1])
-        )
-        step = (
-            effect.position[0] - effect.direction[0] * 80,
-            effect.position[1] - effect.direction[1] * 80,
-        )
-        back = camera.project(step, 72)
-        length = max(1.0, dist(tip, back))
-        dx, dy = (tip[0] - back[0]) / length, (tip[1] - back[1]) / length
-        reach = radius * (5.6 if own else 4.3)
-        tail = (tip[0] - dx * reach, tip[1] - dy * reach)
+        flight = project(view, effect, owner)
         if victim:
-            self.outline(camera, ring(victim.position, victim.size * 1.14, 18), color, 1)
-        if owner and length > 1:
-            origin = camera.project(owner.position, owner.lift + owner.size * 1.5)
-            if dist(origin, tip) < reach:
-                tail = origin
-        self.halo(tip, radius * 1.55, color)
-        for pigment, size in ((shade(color, 0.32), 1.1), (color, 0.82), (IVORY, 0.38)):
-            r = radius * size
-            pygame.draw.polygon(
-                self.image,
-                pigment,
-                [tail, (tip[0] - r * dy, tip[1] + r * dx), (tip[0] + r * dy, tip[1] - r * dx)],
-            )
-            pygame.draw.circle(self.image, pigment, tip, r)
-        if large:
-            pygame.draw.circle(self.image, IVORY, tip, radius * 1.4, 1)
+            self.outline(camera, ring(victim.position, victim.size * 1.14, 24), color, 1)
+        tint = SPELLS[effect.spell].tint if effect.spell else color
+        self.halo(flight.head, flight.radius * 1.45, tint)
+        draw_shot(self.image, flight, effect, owner, color)
 
     def flights(self, view: View) -> None:
         """Draw directionally aligned shots, warnings and persistent zones."""
@@ -206,8 +194,13 @@ class Effects:
                 self.shot(view, effect, owner, victim)
             else:
                 outline = list(effect.outline) or ring(effect.position, effect.radius, 44)
+                tint = SPELLS[effect.spell].tint if effect.spell else color
                 self.outline(c, outline, color)
-                pygame.draw.polygon(self.glow, shade(color, 0.19), [c.project(p) for p in outline])
+                points = [c.project(p) for p in outline]
+                pygame.draw.aalines(self.image, tint, True, points)
+                pygame.draw.polygon(self.glow, shade(tint, 0.14), points)
+                if effect.radius and effect.spell:
+                    self.zone_rim(view, effect, tint)
                 if effect.starts > view.player.tick:
                     self.outline(
                         c,
@@ -219,6 +212,16 @@ class Effects:
                         ),
                         IVORY,
                     )
+
+    def zone_rim(self, view: View, effect: Effect, color: Color) -> None:
+        """Animate only the inner perimeter so units at the center remain legible."""
+        phase = view.player.tick * 0.04
+        path = ring(effect.position, effect.radius * 0.91, 64, phase)
+        for start in range(0, 64, 16):
+            arc = [view.camera.project(p) for p in path[start : start + 10]]
+            pygame.draw.aalines(self.image, color, False, arc)
+            self.halo(arc[-1], 4 * self.scale, color)
+            pygame.draw.aacircle(self.image, IVORY, arc[-1], max(1, 2 * self.scale))
 
     def burst(self, view: View, event: Cue, age: int) -> None:
         """Show confirmed impacts separately from the caster's visible gesture."""
@@ -244,6 +247,8 @@ class Effects:
             ]
             pygame.draw.polygon(self.image, color, sweep)
             pygame.draw.aalines(self.image, IVORY, False, sweep[:4])
+            if event.kind == "champion":
+                self.contact_arc(p, target, color, age, event.body == "thorn")
             self.halo(target, (8 - age) * self.scale, GOLD)
         elif event.action in ("impact", "damage", "heal", "shield_end", "death", "level", "spawn"):
             if age > 6:
@@ -258,15 +263,17 @@ class Effects:
                 "spawn": MINT,
             }[event.action]
             self.halo(p, 12 * self.scale * (1 - age / 8), color)
+            if event.action == "damage":
+                # A contact spark already marks the projectile. HP loss gets just a pulse.
+                return
             for i in range(5):
                 a = tau * i / 5 + self.rotation + event.actor % 7
                 d = self.scale * (4 + age * 2.7)
-                pygame.draw.line(
+                pygame.draw.aaline(
                     self.image,
                     color,
                     (p[0] + cos(a) * d * 0.55, p[1] + sin(a) * d * 0.55),
                     (p[0] + cos(a) * d, p[1] + sin(a) * d),
-                    2,
                 )
         elif event.action in SPELLS:
             style = SPELLS[event.action]
@@ -307,6 +314,24 @@ class Effects:
             radius = (8 + progress * 24) * self.scale
             self.rune(target, radius, style.motif, style.tint, progress)
 
+    def contact_arc(
+        self, origin: Point, target: Point, color: Color, age: int, claws: bool
+    ) -> None:
+        """Sweep a hammer crescent or three short claw trails across actual contact."""
+        length = max(1.0, dist(origin, target))
+        dx, dy = (target[0] - origin[0]) / length, (target[1] - origin[1]) / length
+        for offset in (-5, 0, 5) if claws else (0,):
+            path = []
+            for index in range(13):
+                angle = (index - 6) * 0.18
+                along = (offset + 9 * (cos(angle) - 1) - age * 1.3) * self.scale
+                across = (15 - age * 2) * sin(angle) * self.scale
+                path.append(
+                    (target[0] + dx * along - dy * across, target[1] + dy * along + dx * across)
+                )
+            pygame.draw.lines(self.image, color, False, path, max(1, round(self.scale * (4 - age))))
+            pygame.draw.aalines(self.image, IVORY, False, path)
+
     def rune(self, p: Point, r: float, motif: str, color: Color, t: float) -> None:
         """Trace a family of rotating radial glyphs with a fading outer arc."""
         x, y = p
@@ -330,7 +355,7 @@ class Effects:
             center = (x + r * cos(angle), y + r * 0.78 * sin(angle))
             end = (x + r * 0.62 * cos(angle + 0.28), y + r * 0.49 * sin(angle + 0.28))
             pygame.draw.line(self.image, color, center, end, width)
-            self.halo(center, 5 * (1.0 - t), color)
+            self.halo(center, 5 * self.scale * (1.0 - t), color)
         # A core motif survives even when the surrounding sparks overlap.
         if motif in ("stars", "spark", "focus", "bolt", "blade", "arrow", "volley"):
             points = [
@@ -360,7 +385,7 @@ class Effects:
             pygame.draw.line(self.image, color, (x - r / 2, y), (x + r / 2, y), 4)
             pygame.draw.line(self.image, color, (x, y - r / 2), (x, y + r / 2), 4)
         if motif in ("plates", "shield", "orbit", "eye", "focus", "blink"):
-            pygame.draw.circle(self.image, color, p, r, width)
+            pygame.draw.aacircle(self.image, color, p, r, width)
 
     def orders(self, view: View) -> None:
         """Make cursor intent, rejection and the executed destination distinguishable."""

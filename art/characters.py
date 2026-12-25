@@ -4,6 +4,14 @@ from math import cos, sin, tau
 
 from sculpt import GOLD, ICE, INK, LIGHT, STEEL, TEAM, Sculpt
 
+CHAMPION_ACCENTS = {
+    "gravel": "aadfff",
+    "thorn": "b6fd88",
+    "vesper": "ee9bff",
+    "quill": "ffbf63",
+    "mender": "69ffdf",
+}
+
 CLOTH = {
     "gravel": "496481",
     "thorn": "2d8965",
@@ -19,7 +27,7 @@ CLOTH = {
 
 def adventurer(name: str) -> Sculpt:
     """Build the articulated figure, mantle, armor, helmet and signature weapon."""
-    hero = Sculpt()
+    hero = Sculpt(rounded_sides=16 if name in CHAMPION_ACCENTS else 8)
     cloth = CLOTH[name]
     heavy = name in ("gravel", "super", "siege")
     mage = name in ("vesper", "mender", "caster")
@@ -122,6 +130,8 @@ def adventurer(name: str) -> Sculpt:
         hero.taper((0, 0, 0.96), 0.49, 0.4, 0.48, STEEL, (0, -3.45))
         hero.taper((0, -1.7, 1.46), 0.08, 0.52, 0.52, GOLD, (0, -3.45))
     regalia(hero, name)
+    if name in CHAMPION_ACCENTS:
+        finery(hero, name)
     return hero
 
 
@@ -212,3 +222,96 @@ def regalia(hero: Sculpt, name: str) -> None:
     hero.joint = "mantle"
     for side in (-1, 1):
         hero.taper((side * 0.32, 0.37, 1.52), -1.11, 0.075, 0.039, GOLD, (-side * 0.28, -0.48), 5)
+
+
+def finery(hero: Sculpt, name: str) -> None:
+    """Finish the pieces seen from above and behind while following a champion."""
+    accent = CHAMPION_ACCENTS[name]
+    mantle_and_cuffs(hero, name, accent)
+    signature_details(hero, name, accent)
+
+
+def mantle_and_cuffs(hero: Sculpt, name: str, accent: str) -> None:
+    """Add layered cloak folds, an enamel clasp and team bands around the wrists."""
+    hero.joint = "mantle"
+    for side in (-1, 1):
+        for index in range(3):
+            offset = side * (0.075 + index * 0.125)
+            hero.profile(
+                (offset, 0.43, 1.53),
+                [(-1.26 + index * 0.08, 0.018, 0.018), (-1.04, 0.16, 0.1), (0, 0.087, 0.065)],
+                (CLOTH[name], TEAM, CLOTH[name])[index],
+                10,
+                lean=(-offset, -0.5),
+            )
+    hero.orb((0, 0.71, 1.09), (0.24, 0.1, 0.29), GOLD)
+    hero.orb((0, 0.79, 1.09), (0.16, 0.075, 0.21), accent, 5)
+    for side in (-1, 1):
+        hero.joint = "main" if side > 0 else "off"
+        hero.taper((side * 0.63, -0.23, 1.05), 0.17, 0.2, 0.225, GOLD, (-side * 0.2, 0.57), 12)
+        hero.taper((side * 0.63, -0.23, 1.09), 0.09, 0.221, 0.235, TEAM, (-side * 0.2, 0.57), 12)
+
+
+def signature_details(hero: Sculpt, name: str, accent: str) -> None:
+    """Distinguish each champion by headgear, wings or weapon in the overhead view."""
+    hero.joint = "crest"
+    if name == "vesper":
+        # A tilted double brim, fluted crown and luminous star at the tip.
+        hero.profile(
+            (0, 0, 2.18), [(0, 0.54, 0.5), (0.06, 0.83, 0.76), (0.14, 0.59, 0.54)], "48267c", 24
+        )
+        hero.taper((0, 0, 2.23), 0.04, 0.84, 0.82, GOLD, sides=24, depth=0.93)
+        hero.profile(
+            (0.08, 0.046, 2.47),
+            [(0, 0.49, 0.48), (0.08, 0.436, 0.43), (0.35, 0.24, 0.23), (0.54, 0.075, 0.07)],
+            "7941c5",
+            18,
+            lean=(0.38, 0.22),
+        )
+        hero.taper((0.1, 0.06, 2.53), 0.045, 0.46, 0.44, GOLD, (0.38, 0.22), 18)
+        hero.orb((0.29, 0.17, 3.04), (0.125, 0.125, 0.155), accent)
+    elif name == "mender":
+        for side in (-1, 1):
+            for index in range(4):
+                hero.profile(
+                    (side * 0.47, 0.18, 1.74),
+                    [(0, 0.09, 0.07), (0.35, 0.18, 0.085), (0.86 - index * 0.12, 0.014, 0.02)],
+                    LIGHT if index % 2 else ICE,
+                    8,
+                    lean=(side * (0.5 + index * 0.35), 0.24 + index * 0.35),
+                )
+    elif name == "thorn":
+        for side in (-1, 1):
+            hero.taper((side * 0.24, 0.12, 2.45), 0.49, 0.16, 0.018, accent, (side * 0.6, 0.16), 6)
+            hero.orb((side * 0.42, -0.12, 2.11), (0.118, 0.24, 0.22), "246b57")
+    elif name == "quill":
+        hero.joint = "grip"
+        for side in (-1, 1):
+            hero.taper(
+                (0.7, -0.044, 1.1 + side * 0.84),
+                side * 0.35,
+                0.084,
+                0.01,
+                accent,
+                (0, -side * 0.56),
+                8,
+            )
+            hero.taper(
+                (0.7, -0.32, 1.1 + side * 0.26),
+                side * 0.38,
+                0.097,
+                0.046,
+                "b12c35",
+                (0, side * 0.57),
+                10,
+            )
+        hero.orb((0.7, -0.59, 1.1), (0.13, 0.08, 0.18), TEAM)
+    elif name == "gravel":
+        hero.joint = "grip"
+        for side in (-1, 1):
+            hero.orb((0.74 + side * 0.32, -0.42, 1.69), (0.12, 0.26, 0.2), accent, 6)
+        hero.joint = "head"
+        hero.profile(
+            (0, 0, 2.36), [(0, 0.47, 0.45), (0.12, 0.37, 0.34), (0.23, 0.14, 0.11)], "97aabd", 16
+        )
+        hero.taper((0, -0.48, 1.92), 0.53, 0.057, 0.098, GOLD, (0, 0.1), 8)
