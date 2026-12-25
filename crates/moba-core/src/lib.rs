@@ -32,6 +32,7 @@ mod ties;
 pub mod types;
 pub mod unit;
 pub mod vision;
+mod walking;
 
 pub use balance::Balance;
 pub use bots::BotSeats;

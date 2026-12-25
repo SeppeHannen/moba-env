@@ -76,9 +76,18 @@ def advance(view: View, terrain: Map, lane: str | None = None) -> Inputs:
     enemy = next(
         unit for unit in player.entities if unit.kind == "core" and unit.team != player.team
     )
-    route = (*(path if player.team == "blue" else path[::-1]), enemy.position)
+    # Lane paths include structure centers. Aim past friendly buildings so
+    # reaching the edge of one never leaves the bot chasing an occupied point.
+    friendly_buildings = {
+        unit.position
+        for unit in player.entities
+        if unit.team == player.team and unit.kind in ("core", "barracks", "tower", "core_tower")
+    }
+    route = path if player.team == "blue" else path[::-1]
     x, y = player.champion.position
     for point in route:
+        if point in friendly_buildings:
+            continue
         ahead = point[0] + point[1] - x - y
         if (ahead if player.team == "blue" else -ahead) > 190:
             return aim(view.camera.display.minimap(point, terrain.size), "mouse3")

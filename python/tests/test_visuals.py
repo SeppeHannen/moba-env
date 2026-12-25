@@ -192,12 +192,12 @@ def test_caster_shots_reach_the_final_frame() -> None:
 
     import numpy as np
 
-    from moba_env.arena.baseline import LaneBot
     from moba_env.arena.match import Drill
     from moba_env.arena.render import Renderer
 
     display = Display(1280, 720)
-    game = Match(Settings(display=display, drill=Drill(2, "mid")), {2: LaneBot("mid")})
+    game = Match(Settings(display=display, drill=Drill(2, "mid")))
+    game.step({2: aim(display.minimap((5500, 5500), game.terrain.size), "mouse3")})
     while game.tick < 1250:
         game.step({})
     view, fog = game.scene(2)

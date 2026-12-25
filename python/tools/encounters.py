@@ -317,17 +317,21 @@ def armory(stream: TextIO) -> None:
 
 
 def recovery(stream: TextIO) -> None:
-    """Follow normal play, then pan to the rebuilding top barracks from its team's seat."""
-    game = Match(Settings(seconds=935), {seat: LaneBot() for seat in range(1, 10)})
-    bot = LaneBot()
+    """Push top with two attackers, then stop and watch the barracks rebuild."""
+    game = Match(Settings(seconds=1100))
+    attackers = {seat: LaneBot("top") for seat in (5, 8)}
     recorder = Recorder(stream, game.settings)
     while not game.outcome:
-        inputs: Inputs = ()
-        if game.tick < 18660 and bot.due(0, game.tick):
-            inputs = bot.decide(game.view(0), game.terrain)
-        if game.tick == 18660:
-            inputs = aim(game.settings.display.minimap((800, 2600), game.terrain.size), "mouse1")
-        recorder.record(game.step({0: inputs}))
+        batch: dict[int, Inputs] = {}
+        if game.tick < 17170:
+            for seat, bot in attackers.items():
+                if bot.due(seat, game.tick):
+                    batch[seat] = bot.decide(game.view(seat), game.terrain)
+        if game.tick == 17170:
+            batch = {seat: tap("s") for seat in attackers}
+        if game.tick == 21920:
+            batch[0] = aim(game.settings.display.minimap((800, 2600), game.terrain.size), "mouse1")
+        recorder.record(game.step(batch))
     recorder.finish(game)
 
 

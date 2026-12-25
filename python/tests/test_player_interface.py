@@ -267,10 +267,10 @@ def test_champion_modifier_replays_and_clears_on_focus_loss() -> None:
     bot = LaneBot()
     stream = StringIO()
     recorder = Recorder(stream, game.settings)
-    while game.tick < 1354:
+    while game.tick < 1342:
         events = bot.decide(game.view(2), game.terrain) if bot.due(2, game.tick) else ()
         recorder.record(game.step({2: events}))
-    pixel = (612, 156)
+    pixel = (651, 101)
     view = replace(game.view(2), cursor=pixel)
     minion = pick(view)
     assert minion and minion.kind == "minion"
@@ -278,8 +278,9 @@ def test_champion_modifier_replays_and_clears_on_focus_loss() -> None:
     press = Input("down", "`")
     step = game.step({2: aim(pixel, "mouse3") + (press,) + tap("mouse1") + tap("mouse3")})
     recorder.record(step)
-    assert [a.target for a in step.actions] == [minion.identity, thorn.identity]
-    assert not any(a.rejected for a in step.actions)
+    player_actions = [action for action in step.actions if action.seat == 2]
+    assert [a.target for a in player_actions] == [minion.identity, thorn.identity]
+    assert not any(a.rejected for a in player_actions)
     assert game.view(2).selected == thorn.identity and game.view(2).champions_only
     recorder.record(game.step({2: (Input("up", "`"),)}))
     assert not game.view(2).champions_only
@@ -288,6 +289,6 @@ def test_champion_modifier_replays_and_clears_on_focus_loss() -> None:
     recorder.finish(game)
     stream.seek(0)
     for replay in playback(stream):
-        if replay.tick == 1355:
+        if replay.tick == 1343:
             assert replay.view(2).champions_only and replay.view(2).selected == thorn.identity
     assert replay.view(2) == game.view(2)

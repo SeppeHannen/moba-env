@@ -84,44 +84,47 @@ def test_reference_drill(tmp_path: Path) -> None:
         sum(w.secured for w in report.waves.values())
         == report.engine_cs
         == report.totals.secured
-        == 6
+        == 11
     )
-    assert report.totals.spawned == 53 and report.totals.opportunities == 29
-    assert report.totals.no_attack == 8 and report.totals.unattended == 24
-    assert report.totals.survivors == 2 and report.totals.cs_per_minute == pytest.approx(6 / 7)
+    assert report.totals.spawned == 53 and report.totals.opportunities == 35
+    assert report.totals.no_attack == 15 and report.totals.unattended == 18
+    assert report.totals.survivors == 0 and report.totals.cs_per_minute == pytest.approx(11 / 7)
     assert sum(w.passive_income for w in report.waves.values()) == pytest.approx(1080)
     assert report.totals.passive_income == pytest.approx(1080)
     assert [c.tick for c in report.commands if c.result.rejected] == [1240]
     victims = list(report.minions.values())
-    assert sum(u.killer == "tower" for u in victims) == 10
-    assert any(u.death == 2271 and sum(h.tick == 2271 for h in u.hits) > 1 for u in victims)
-    spell = next(u for u in victims if u.death == 1345)
-    hit = spell.hits[-1]
-    assert (
-        hit.command and hit.command.tick == 1339 and hit.command.result.ability == hit.slot == "Q"
-    )
-    assert hit.release == hit.tick == 1345 and hit.lost == 60 and spell.gold == 26
+    assert sum(u.killer == "tower" for u in victims) == 13
+    assert any(u.death == 3315 and sum(h.tick == 3315 for h in u.hits) > 1 for u in victims)
+    spells = [u for u in victims if u.death == 1345]
+    assert sorted(u.hits[-1].lost for u in spells) == [192, 252]
+    for victim in spells:
+        hit = victim.hits[-1]
+        assert hit.command and hit.command.tick == 1339
+        assert hit.command.result.ability == hit.slot == "Q"
+        assert hit.release == hit.tick == 1345 and victim.gold == 26
+    shared = next(u for u in victims if any(a.impact == 3344 for a in u.attacks))
+    assert sorted(h.lost for h in shared.hits if h.tick == 3344) == pytest.approx([24.48, 75])
     attacks = {a.start: a for u in victims for a in u.attacks}
-    kill = attacks[1445]
-    assert kill.command and kill.command.minion == kill.unit and kill.command.tick == 1347
-    assert (kill.release, kill.impact, kill.outcome) == (1453, 1459, "lethal_contact")
-    assert attacks[3424].outcome == "died_before_release"
-    assert attacks[2260].release == 2267 and attacks[2260].outcome == "died_in_flight"
-    assert attacks[1733].outcome == "canceled"
-    assert report.totals.attacks["nonlethal"] == 39
+    kill = attacks[1467]
+    assert kill.command and kill.command.minion == kill.unit and kill.command.tick == 1363
+    assert (kill.release, kill.impact, kill.outcome) == (1475, 1481, "lethal_contact")
+    assert attacks[2724].outcome == "died_before_release"
+    assert attacks[3475].release == 3482 and attacks[3475].outcome == "died_in_flight"
+    assert attacks[1279].outcome == "canceled"
+    assert report.totals.attacks["nonlethal"] == 41
 
     awards = []
     expected = {
         1345: "Volley",
-        3427: "lost_target",
-        2271: "lost_shot",
-        1740: "cancel",
+        2726: "lost_target",
+        3488: "lost_shot",
+        1284: "cancel",
     }
     with path.open() as stream:
         for game in playback(stream):
             if (
                 game.tick not in expected
-                and game.tick != 1249
+                and game.tick != 3344
                 and not any(u.death == game.tick and u.gold for u in victims)
             ):
                 continue
@@ -130,19 +133,27 @@ def test_reference_drill(tmp_path: Path) -> None:
             awards.extend(c.amount for c in cues if c.action == "last_hit")
             if game.tick in expected:
                 assert expected[game.tick] in {c.action for c in cues}
-            if game.tick in (1249, 1345):
-                amounts = {c.action: c.amount for c in cues if c.actor == spell.observed}
-                if game.tick == 1249:
-                    assert amounts["damage"] == 84 and amounts["dealt"] == 72
+            if game.tick in (3344, 1345):
+                dealt = {c.actor: c.amount for c in cues if c.action == "dealt"}
+                if game.tick == 3344:
+                    damage = next(
+                        c.amount
+                        for c in cues
+                        if c.action == "damage" and c.actor == shared.observed
+                    )
+                    assert damage == pytest.approx(99.48) and dealt[shared.observed] == 75
                 else:
-                    assert amounts["dealt"] == 60
+                    for victim in spells:
+                        assert dealt[victim.observed] == victim.hits[-1].lost
                 assert not any(c.action == "dealt" for c in game.view(2).player.recent)
-    assert sum(awards) == report.totals.gold == 136
+    assert sum(awards) == report.totals.gold == 236
 
 
 def test_player_wave_cadence_and_flight() -> None:
     """Track one visible caster salvo and the first melee trades through real controls."""
-    game = Match(Settings(drill=Drill(2, "mid")), {2: LaneBot("mid")})
+    game = Match(Settings(drill=Drill(2, "mid")))
+    # Observe from behind the wave so Vesper does not draw minion aggro.
+    game.step({2: aim(game.settings.display.minimap((5500, 5500), game.terrain.size), "mouse3")})
     while game.tick < 1248:
         game.step({})
     shots = {

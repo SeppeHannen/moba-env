@@ -409,9 +409,19 @@ impl Game {
     /// Dashes advance, then units that can move follow their paths at their move speed.
     fn movement_phase(&mut self) {
         effects::advance_dashes(self);
+        let mut traffic = self
+            .config
+            .player_controls
+            .then(|| crate::walking::Traffic::new(&self.units));
         let mut ranks = minions::formation::snapshot(&self.units);
         for u in &mut self.units {
             if !u.can_act() || u.is_immobile() || u.dash.is_some() {
+                continue;
+            }
+            if let Some(traffic) = &mut traffic
+                && u.champion().is_some()
+            {
+                traffic.walk(u, &self.map.grid);
                 continue;
             }
             let mut budget = u.stats.move_speed * DT;

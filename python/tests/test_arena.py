@@ -290,3 +290,32 @@ def test_camera_shop_and_wheel() -> None:
     assert moved.camera.zoom > initial.camera.zoom
     match.step({2: (Input("up", "right"),) + tap("space")})
     assert match.view(2).camera.center == initial.camera.center
+
+
+def test_every_lane_bot_leaves_base() -> None:
+    """A friendly structure at a lane waypoint must not trap either team."""
+    from math import dist
+
+    game = Match(Settings(), {seat: LaneBot() for seat in range(10)})
+    while game.tick < 250:
+        game.step({})
+    for seat in range(10):
+        player = game.view(seat).player
+        assert dist(player.champion.position, game.terrain.fountains[player.team]) > 3000
+
+
+def test_one_minimap_click_steers_vesper_around_the_base() -> None:
+    """Measure the original diagonal walk from the fountain through mid."""
+    from math import dist
+
+    game = Match(Settings())
+    destination = (6000.0, 6000.0)
+    pixel = game.settings.display.minimap(destination, game.terrain.size)
+    game.step({2: aim(pixel, "mouse3")})
+    while game.tick < 500:
+        game.step({})
+        position = game.view(2).player.champion.position
+        assert dist(position, (1500, 1500)) >= 185
+        assert dist(position, (2300, 2300)) >= 155
+        assert dist(position, (2900, 2900)) >= 125
+    assert game.view(2).player.champion.position == destination
