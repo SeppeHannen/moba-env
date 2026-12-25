@@ -540,3 +540,51 @@ def test_rank_card_masks_covered_training_targets() -> None:
     assert shown.health_visible and shown.position_visible
     assert hidden.bar == shown.bar
     assert not hidden.health_visible and not hidden.position_visible
+
+
+@pytest.mark.parametrize("display", [Display(), Display(1280, 720), Display(1920, 1080)])
+def test_minion_health_over_champion_details(display: Display) -> None:
+    """Compare the strip with its isolated pixels over a name, a cast and another strip."""
+    from dataclasses import replace
+
+    import pygame
+
+    from moba_env.arena.controls import pick
+    from moba_env.arena.hud import Hud
+    from moba_env.arena.nameplates import health_strip
+    from moba_env.arena.view import CastBar, Entity, View
+
+    game = Match(Settings(display=display))
+    game.step({})
+    camera = Camera(display, (6000, 6000), 1.0)
+    view = replace(game.view(2), camera=camera)
+    champion = replace(view.player.champion, position=camera.center)
+    assert champion.motion
+    casting = replace(champion, motion=replace(champion.motion, casting=CastBar("Arc Bolt", 5, 1)))
+    image = pygame.Surface(display.size)
+    hud = Hud(image, game.terrain)
+
+    def pixels(scene: View, bounds: pygame.Rect) -> bytes:
+        """Read the exact painted rectangle against a uniform field."""
+        image.fill((43, 61, 58))
+        hud.nameplates(scene, list(scene.bar_units), scene.bar_positions())
+        return pygame.image.tobytes(image.subsurface(bounds), "RGB")
+
+    for hero, y, readable in (
+        (champion, 6180, True),
+        (casting, 6080, True),
+        (champion, 6120, False),
+    ):
+        minion = Entity(11, "minion", "melee", "red", (6000, y), 42, 100)
+        player = replace(view.player, champion=hero, entities=(hero, minion))
+        crowd = replace(view, player=player)
+        alone = replace(crowd, player=replace(player, entities=(minion,)))
+        center = crowd.bar_positions()[minion.identity]
+        assert center == alone.bar_positions()[minion.identity]
+        strip = pygame.Rect(health_strip(minion, center, Layout(display).scale))
+        assert strip.height == round(4 * Layout(display).scale)
+        assert (pixels(crowd, strip) == pixels(alone, strip)) == readable
+        marker = next(t for t in labels(crowd).units if t.identity == minion.identity)
+        assert marker.health_visible == readable
+        if readable:
+            assert pick(replace(crowd, cursor=center)) == minion

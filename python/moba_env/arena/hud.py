@@ -114,13 +114,20 @@ class Hud:
         box.width = round(box.width * max(0.0, min(1.0, fraction)))
         pygame.draw.rect(self.image, color, box)
 
-    def label(self, view: View, unit: Entity, position: Point) -> None:
+    def nameplates(self, view: View, units: list[Entity], positions: dict[int, Point]) -> None:
+        """Put every health strip above the names and timers, in picking order."""
+        strips = {
+            unit.identity: pygame.Rect(health_strip(unit, positions[unit.identity], self.scale))
+            for unit in units
+        }
+        for unit in units:
+            self.details(view, unit, strips)
+        for unit in units:
+            self.health(view, unit, strips[unit.identity])
+
+    def health(self, view: View, unit: Entity, rect: pygame.Rect) -> None:
         """Align fill, trailing damage and health divisions to a single inset."""
-        hero = unit.kind == "champion"
-        x, y = position
         own = unit.identity == view.player.champion.identity
-        rect = pygame.Rect(health_strip(unit, position, self.scale))
-        width = rect.width
         trail = sum(
             c.amount * max(0.0, 1 - (view.player.tick - c.tick) / 12)
             for c in view.player.recent
@@ -141,6 +148,17 @@ class Hud:
             fill.topleft,
             (fill.right - 1, fill.top),
         )
+        if unit.kind == "champion":
+            for step in range(250, int(unit.maximum), 250):
+                px = interior.left + round(interior.width * step / unit.maximum)
+                if interior.left < px < interior.right:
+                    pygame.draw.line(self.image, INK, (px, interior.top), (px, interior.bottom - 1))
+
+    def details(self, view: View, unit: Entity, strips: dict[int, pygame.Rect]) -> None:
+        """Place secondary information around the fixed health strip."""
+        rect = strips[unit.identity]
+        x, y = rect.center
+        width = rect.width
         if unit.kind == "minion" and unit.winding_up and unit.motion:
             pygame.draw.line(self.image, INK, rect.bottomleft, rect.bottomright, 2)
             pygame.draw.line(
@@ -160,41 +178,44 @@ class Hud:
             )
         if not unit.vulnerable:
             self.text("X", (x - width / 2 - 5 * self.scale, y), 13, GOLD)
-        if hero:
-            center = (x, y - 11 * self.scale)
-            plate = pygame.Surface((width, 15 * self.scale))
-            plate.fill(INK)
-            plate.set_alpha(100)
-            self.image.blit(plate, plate.get_rect(center=center))
-            for step in range(250, int(unit.maximum), 250):
-                px = interior.left + round(interior.width * step / unit.maximum)
-                if interior.left < px < interior.right:
-                    pygame.draw.line(self.image, INK, (px, interior.top), (px, interior.bottom - 1))
-            title = next(
+        if unit.kind != "champion":
+            return
+        self.champion_title(unit, unit.identity == view.player.champion.identity, strips)
+        if unit.motion and unit.motion.casting:
+            cast = unit.motion.casting
+            self.bar((x, y + 7 * self.scale), width, 6 * self.scale, cast.progress, GOLD)
+        elif unit.winding_up:
+            pygame.draw.line(
+                self.image,
+                GOLD,
+                (x - width / 2, y + 5 * self.scale),
                 (
-                    k.upper()
-                    for k in ("airborne", "stun", "root", "slow", "burn", "revealed")
-                    if k in unit.statuses
+                    x - width / 2 + width * (unit.motion.windup if unit.motion else 1),
+                    y + 5 * self.scale,
                 ),
-                f"{unit.level}  {unit.name.upper()}",
+                2,
             )
-            if unit.motion and unit.motion.casting:
-                title = unit.motion.casting.name
-            self.scene_text(title, center, 15, GOLD if own else IVORY)
-            if unit.motion and unit.motion.casting:
-                cast = unit.motion.casting
-                self.bar((x, y + 7 * self.scale), width, 6 * self.scale, cast.progress, GOLD)
-            elif unit.winding_up:
-                pygame.draw.line(
-                    self.image,
-                    GOLD,
-                    (x - width / 2, y + 5 * self.scale),
-                    (
-                        x - width / 2 + width * (unit.motion.windup if unit.motion else 1),
-                        y + 5 * self.scale,
-                    ),
-                    2,
-                )
+
+    def champion_title(self, unit: Entity, own: bool, strips: dict[int, pygame.Rect]) -> None:
+        """Keep the level in place when a health strip would cut through the name."""
+        rect = strips[unit.identity]
+        center = (rect.centerx, rect.top - max(5, round(7 * self.scale)))
+        color = GOLD if own else IVORY
+        if unit.motion and unit.motion.casting:
+            self.scene_text(unit.motion.casting.name, center, 15, color)
+            return
+        for status in ("airborne", "stun", "root", "slow", "burn", "revealed"):
+            if status in unit.statuses:
+                self.scene_text(status.upper(), center, 15, color)
+                return
+        title = f"{unit.level}  {unit.name.upper()}"
+        bounds = self.glyphs(title, 15, color).get_rect(center=center)
+        if bounds.collidedict(strips, True):
+            title = str(unit.level)
+            bounds = self.glyphs(title, 15, color).get_rect(midleft=bounds.midleft)
+            if bounds.collidedict(strips, True):
+                return
+        self.scene_text(title, bounds.center, 15, color)
 
     def minimap(self, view: View) -> None:
         """Show teammates, known structures, visible opponents and the viewport."""

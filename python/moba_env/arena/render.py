@@ -26,8 +26,7 @@ class Renderer:
         self.image.blit(self.world.draw(view, visibility, units, hover), (0, 0))
         self.effects.draw(view, units)
         positions = view.bar_positions()
-        for unit in units:
-            self.hud.label(view, unit, positions[unit.identity])
+        self.hud.nameplates(view, units, positions)
         if not view.shopping and "tab" not in view.held:
             self.hud.combat_text(view, units, positions)
         self.hud.status(view, hover)

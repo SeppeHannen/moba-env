@@ -40,7 +40,8 @@ def plate(unit: Entity, scale: float) -> Plate:
 def health_strip(unit: Entity, center: Point, scale: float) -> Box:
     """Share the exact painted health rectangle with the pointer."""
     width = round(unit.bar_width * scale)
-    height = max(4, round((9 if unit.kind == "champion" else 7) * scale))
+    reference_height = {"champion": 9, "minion": 4}.get(unit.kind, 7)
+    height = max(4, round(reference_height * scale))
     return round(center[0]) - width // 2, round(center[1]) - height // 2, width, height
 
 
@@ -81,7 +82,7 @@ def overlaps(first: Box, second: Box) -> bool:
 
 
 def readable_bars(view: View, positions: dict[int, Point], overlay: Box | None) -> set[int]:
-    """Mask truncated strips and those obscured by the HUD or a higher nameplate."""
+    """Only the HUD and foreground health strips can cover a health strip."""
     if view.shopping or "tab" in view.held:
         return set()
     display = view.camera.display
@@ -97,5 +98,5 @@ def readable_bars(view: View, positions: dict[int, Point], overlay: Box | None) 
         fits = x >= 0 and y >= 0 and x + width <= display.width and y + height <= display.height
         if fits and not any(overlaps(strip, box) for box in covered):
             readable.add(unit.identity)
-        covered.append(plate(unit, scale).bounds(center))
+        covered.append(strip)
     return readable
