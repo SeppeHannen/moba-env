@@ -11,11 +11,11 @@ import pytest
 
 from moba_env.arena.baseline import LaneBot
 from moba_env.arena.camera import Display
-from moba_env.arena.controls import aim, hover_target
+from moba_env.arena.controls import aim, hover_target, tap
 from moba_env.arena.farming import select
 from moba_env.arena.hud import combat_labels
 from moba_env.arena.match import Drill, Match, Settings
-from moba_env.arena.recording import live, playback
+from moba_env.arena.recording import Recorder, live, playback
 from moba_env.arena.scoring import score
 
 
@@ -87,14 +87,14 @@ def test_reference_drill(tmp_path: Path) -> None:
         == report.totals.secured
         == 11
     )
-    assert report.totals.spawned == 53 and report.totals.opportunities == 35
-    assert report.totals.no_attack == 15 and report.totals.unattended == 18
+    assert report.totals.spawned == 53 and report.totals.opportunities == 33
+    assert report.totals.no_attack == 13 and report.totals.unattended == 20
     assert report.totals.survivors == 0 and report.totals.cs_per_minute == pytest.approx(11 / 7)
     assert sum(w.passive_income for w in report.waves.values()) == pytest.approx(1080)
     assert report.totals.passive_income == pytest.approx(1080)
     assert [c.tick for c in report.commands if c.result.rejected] == [1240]
     victims = list(report.minions.values())
-    assert sum(u.killer == "tower" for u in victims) == 13
+    assert sum(u.killer == "tower" for u in victims) == 16
     assert any(u.death == 3315 and sum(h.tick == 3315 for h in u.hits) > 1 for u in victims)
     spells = [u for u in victims if u.death == 1345]
     assert sorted(u.hits[-1].lost for u in spells) == [192, 252]
@@ -193,3 +193,35 @@ def test_player_wave_cadence_and_flight() -> None:
     assert impacts == dict.fromkeys(shots, 1255)
     assert releases == dict.fromkeys(shots, 1288)
     assert len(strikes) == 6 and all(ticks == [1249, 1271] for ticks in strikes.values())
+
+
+@pytest.mark.parametrize("cast_tick, award", [(2716, 26), (2717, 0)])
+def test_volley_at_grace_deadline(cast_tick: int, award: int) -> None:
+    """Replay two casts one tick apart against the same three-minion volley."""
+    seat = 3
+    game = Match(Settings(drill=Drill(seat, "mid")))
+    bot = LaneBot("mid")
+    stream = StringIO()
+    recorder = Recorder(stream, game.settings)
+    while game.tick < 2711:
+        orders = bot.decide(game.view(seat), game.terrain) if bot.due(seat, game.tick) else ()
+        recorder.record(game.step({seat: orders}))
+    recorder.record(game.step({seat: tap("s")}))
+    while game.tick < cast_tick:
+        game.step({})
+    point = (542, 187)
+    victim = hover_target(replace(game.view(seat), cursor=point))
+    assert victim and victim.kind == "minion" and victim.health < 1
+    recorder.record(game.step({seat: aim(point, "q")}))
+    while game.tick < 2721:
+        game.step({})
+    held = next(u for u in game.view(seat).bar_units if u.identity == victim.identity)
+    assert held.health == 1
+    while game.tick < 2724:
+        game.step({})
+    recorder.finish(game)
+    report = score(StringIO(stream.getvalue()))
+    result = next(u for u in report.minions.values() if u.observed == victim.identity)
+    assert sum(h.tick == 2721 for h in result.hits) == 3
+    assert result.death == 2722 and result.gold == award
+    assert result.killer == ("player" if award else "minion")

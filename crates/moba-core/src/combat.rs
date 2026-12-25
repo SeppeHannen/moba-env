@@ -1,3 +1,5 @@
+mod death_grace;
+
 use crate::effects::{self, LineHits};
 use crate::game::Game;
 use crate::jungle;
@@ -44,6 +46,8 @@ pub enum ProjectileKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum OnHit {
     None,
+    /// Carry eligibility with a minion attack even if its owner dies during flight.
+    MinionDeathGrace,
     /// Gives the target a status for `secs` seconds, counted from the next tick.
     Status {
         kind: StatusKind,
@@ -146,7 +150,8 @@ pub(crate) fn begin_attack(game: &mut Game, attacker: UnitId, target: UnitId) ->
 /// brings to zero HP is lethal (`Game::record_kills_together`), and unit id order
 /// (Blue before Red) gives no side an edge. Heals from zones and from
 /// `OnHit::HealSource` land before any of the damage.
-pub(crate) fn combat_phase(game: &mut Game) {
+/// Return minions eligible for a one-tick reprieve if this batch kills them.
+pub(crate) fn combat_phase(game: &mut Game) -> Vec<UnitId> {
     let landing = take_finished_windups(game);
     let mut hits = std::mem::take(&mut game.pending_hits);
     hits.extend(advance_projectiles(game));
@@ -155,6 +160,7 @@ pub(crate) fn combat_phase(game: &mut Game) {
     for h in &hits {
         heal_source(game, h);
     }
+    let grace_candidates = death_grace::candidates(game, &hits);
     let mut spared = Vec::new();
     for h in &hits {
         land_hit(game, h);
@@ -163,6 +169,7 @@ pub(crate) fn combat_phase(game: &mut Game) {
         }
     }
     game.record_kills_together(&spared);
+    grace_candidates
 }
 
 /// Moves every projectile and returns the hits of those that strike this tick;
@@ -271,6 +278,14 @@ fn take_finished_windups(game: &mut Game) -> Vec<Landing> {
         }
         if u.can_act() {
             let (bonus, on_hit) = attack_effects(u);
+            let on_hit = match on_hit {
+                OnHit::None
+                    if game.config.player_controls && matches!(u.kind, UnitKind::Minion(_)) =>
+                {
+                    OnHit::MinionDeathGrace
+                }
+                effect => effect,
+            };
             landing.push(Landing {
                 attacker: u.id,
                 target,
@@ -430,7 +445,7 @@ fn land_hit(game: &mut Game, hit: &Hit) {
         },
     );
     let statuses = match &hit.on_hit {
-        OnHit::None | OnHit::HealSource { .. } => &[][..],
+        OnHit::None | OnHit::MinionDeathGrace | OnHit::HealSource { .. } => &[][..],
         OnHit::Status { kind, secs } => &[(*kind, *secs)][..],
         OnHit::Statuses(list) => &list[..],
     };

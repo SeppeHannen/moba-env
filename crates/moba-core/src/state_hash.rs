@@ -104,6 +104,7 @@ impl Game {
             jungle,
             next_id,
             champion_ids,
+            minion_death_grace,
             killing_blows,
             casts,
             summoners,
@@ -128,7 +129,7 @@ impl Game {
         let h = &mut StateHasher::new();
         // Separate player rules from the scripted domain.
         if *player_controls {
-            feed!(h; 0x41524e31_u32, true);
+            feed!(h; 0x41524e31_u32, true, minion_death_grace);
         }
         if let Some(exercise) = drill {
             feed!(h; 0x4641524d_u32, exercise.seat, exercise.lane);
@@ -477,6 +478,7 @@ impl Fingerprint for OnHit {
                 champion_or_monster,
             } => feed!(h; 2u32, base, champion_or_monster),
             OnHit::Statuses(statuses) => feed!(h; 3u32, statuses),
+            OnHit::MinionDeathGrace => feed!(h; 4u32),
         }
     }
 }
@@ -980,6 +982,7 @@ mod tests {
                 base: 10.0,
                 champion_or_monster: 30.0,
             },
+            OnHit::MinionDeathGrace,
             OnHit::Statuses(vec![]),
             OnHit::Statuses(vec![(StatusKind::Root, 1.0)]),
             OnHit::Statuses(vec![(StatusKind::Root, 1.0), (StatusKind::Stun, 1.0)]),

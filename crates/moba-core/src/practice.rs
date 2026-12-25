@@ -91,6 +91,7 @@ impl Game {
             Some(UnitKind::Champion(c)) if c.seat == drill.seat => "player",
             Some(UnitKind::Structure(_)) => "tower",
             Some(UnitKind::Minion(_)) => "minion",
+            None if self.minion_death_grace.contains(&target) => "minion",
             _ => "other",
         };
         let gold = if killer == "player" { reward } else { 0. };

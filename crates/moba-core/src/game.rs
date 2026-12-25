@@ -137,6 +137,8 @@ pub struct Game {
     pub(crate) next_id: u32,
     /// Indexed by seat.
     pub(crate) champion_ids: [UnitId; 10],
+    /// Minion-only kills held until the end of the next combat batch (50 ms).
+    pub(crate) minion_death_grace: Vec<UnitId>,
     /// Lethal hits since the last death phase: (victim, source of the killing blow).
     pub(crate) killing_blows: Vec<(UnitId, Option<UnitId>)>,
     /// Casts paid for since the last tick, in the order they were issued.
@@ -184,6 +186,7 @@ impl Game {
             teams: [TeamStats::default(), TeamStats::default()],
             next_id: 0,
             champion_ids: [UnitId(0); 10],
+            minion_death_grace: Vec::new(),
             killing_blows: Vec::new(),
             casts: Vec::new(),
             summoners: Vec::new(),
@@ -319,8 +322,8 @@ impl Game {
         self.status_phase();
         self.ai_phase();
         self.movement_phase();
-        combat::combat_phase(self);
-        self.death_phase();
+        let grace_candidates = combat::combat_phase(self);
+        self.death_phase(grace_candidates);
         controller::recall_phase(self);
         vision::vision_phase(self);
         if let Some(old) = before {
@@ -447,11 +450,17 @@ impl Game {
     /// and lose their camp buffs and Titan blessing (`jungle::ends_at_death`); then
     /// gold, experience, buffs, and respawn timers are settled and champion,
     /// structure, and epic objective deaths are recorded as events.
-    fn death_phase(&mut self) {
+    fn death_phase(&mut self, grace_candidates: Vec<UnitId>) {
+        let mut deferred = Vec::new();
         let blows = std::mem::take(&mut self.killing_blows);
         let mut dead = Vec::new();
         for u in &mut self.units {
-            if !u.alive || u.hp > 0.0 {
+            if !u.alive || (u.hp > 0.0 && !self.minion_death_grace.contains(&u.id)) {
+                continue;
+            }
+            if grace_candidates.contains(&u.id) {
+                u.hp = 1.0;
+                deferred.push(u.id);
                 continue;
             }
             u.alive = false;
@@ -514,6 +523,7 @@ impl Game {
                 self.events.push((self.tick, e));
             }
         }
+        self.minion_death_grace = deferred;
         structures::check_outcome(self);
     }
 
