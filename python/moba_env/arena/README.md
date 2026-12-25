@@ -20,8 +20,8 @@ export LD_LIBRARY_PATH="/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 Record into a new file. Escape closes an open shop. Otherwise it exits and seals a partial match. For a live spectator session use `--watch`. To produce and verify a full bot recording without opening a window, run the following.
 
 ```sh
-.venv/bin/python -m moba_env.arena --simulate --record runs/arena-v14.jsonl
-.venv/bin/python -m moba_env.arena --replay runs/arena-v14.jsonl --seat 2 --capture 1550
+.venv/bin/python -m moba_env.arena --simulate --record runs/arena-v15.jsonl
+.venv/bin/python -m moba_env.arena --replay runs/arena-v15.jsonl --seat 2 --capture 1550
 ```
 
 The second command reconstructs to the end and checks action results and the engine fingerprint. Open the paired PNG and JSON under `runs/inspection/`. F2 saves the same pair while playing or watching. On playback and while watching, use 0 through 9 for perspective and Space to pause. Each seat has its own recorded camera. The [2D spectator inspector](../../../replay/README.md) still reads the original scripted match format. Player recordings contain controls for all ten seats and must stay outside policy inputs.
@@ -158,6 +158,8 @@ For an ability, start with the champion in `crates/moba-core/src/champions/` and
 
 [Terrain fog](fog.py) samples team sight on a fixed map grid every 64 ground units. The camera selects a padded patch of that grid. Ground and scenery share the same softened shading. Each frame depends only on the current tick, so switching seats, skipping frames or seeking in a replay cannot carry sight forward. The engine still filters units and effects using exact team vision before drawing.
 
+The [renderer](world.py) projects the current visible models and scenery into a fresh shadow mask each frame. Overlapping triangles keep the strongest shadow at each sample. The ground receives one softened shadow, so camera motion cannot change how many times a patch gets darkened. Moving limbs and airborne poses still change the silhouette.
+
 ## Observations
 
 Call `sample(match, seat, Mode.PAIRED)` before `match.step({seat: events})`. An empty tuple means silence. Each input is a cursor pixel or a key/button transition. The display has a top-left origin and half-open bounds. Ground positions use game units from bottom left. The camera center and zoom determine both projection and picking. A scope change, key release, pan or empty tick can matter even if no engine command is issued.
@@ -171,6 +173,8 @@ Each player ability carries its current `amount`, `mana`, hasted cooldown `durat
 Each visible projectile or zone carries an optional `spell` name. The binding publishes the actual originating ability only while the owner is visible. A basic attack or unobserved source has no spell label. An unseen target supplies no homing direction. The renderer uses the same view to choose the projectile silhouette, spell tint and team border.
 
 The game publishes motion (heading, aim, boolean `in_brush`, normalized attack wind-up, shield HP and action flags), effects and one second of recent cues. Each cue names its observed actor, action and first visible boundary. Positions use ground coordinates. A counterpart or destination is absent when unavailable. The same team-filtered data drives effects and labels. A click marker acknowledges input, a cross and message indicate rejection, and release, contact and damage cues describe separate outcomes. The visible cast bar carries the spell name, duration and remaining time in ticks. Each champion's six equipment slots contain an identifier and stack count or null. For personal damage and shield absorption, actor is the victim and counterpart is the attacking champion. For a last hit, actor is the champion and counterpart is the victim. The recorded result preserves the pressed pixel and public target after picking.
+
+Version 15 stabilizes projected shadows. Replay version 14 with the locked install at `bd5bbe2`.
 
 Version 14 anchors fog to the map and softens its edges. Replay version 13 with the locked install at `3d5747a`.
 

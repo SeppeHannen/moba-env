@@ -8,7 +8,7 @@ import msgspec
 from .controls import Input
 from .match import PRESENTATION, Match, Settings, Step
 
-VERSION = 14
+VERSION = 15
 
 
 class Header(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -65,7 +65,7 @@ def playback(stream: TextIO, on_step: Callable[[Step], None] | None = None) -> I
     header = msgspec.json.decode(stream.readline(), type=Header)
     if header.version != VERSION:
         raise ValueError(
-            f"Expected player recording version {VERSION}. Use 3d5747a for v13, bce2958 for v12, 5a247c9 for v11, e49b1d2 for v10, 97256e1 for v9, 7718417 for v8, 4bc8b01 for v7, ba185b9 for v6, e5b213a for v5, 2a93d61 for v4, 4acb931 for v3, 4c24e89 for v2 or f0dd683 for v1."
+            f"Expected player recording version {VERSION}. Use bd5bbe2 for v14, 3d5747a for v13, bce2958 for v12, 5a247c9 for v11, e49b1d2 for v10, 97256e1 for v9, 7718417 for v8, 4bc8b01 for v7, ba185b9 for v6, e5b213a for v5, 2a93d61 for v4, 4acb931 for v3, 4c24e89 for v2 or f0dd683 for v1."
         )
     if header.presentation != PRESENTATION:
         raise ValueError(f"Expected presentation {PRESENTATION}")

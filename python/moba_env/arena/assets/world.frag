@@ -12,7 +12,10 @@ in vec3 direction;
 in float height;
 out vec4 result;
 void main(){
-    if(shadow){result=vec4(.045,.065,.12,mix(.58,.24,smoothstep(.02,2.5,height)));return;}
+    if(shadow){
+        result=vec4(mix(.46,.25,smoothstep(.02,2.5,height)));
+        return;
+    }
     // Keep two of each pixel's four depth-tested samples, even on overlapping meshes.
     if(inBrush && ((int(gl_FragCoord.x) + int(gl_FragCoord.y)) & 1) == 0) discard;
     if(outline>0.){result=vec4(edge,1.);return;}

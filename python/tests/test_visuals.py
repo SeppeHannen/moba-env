@@ -677,3 +677,39 @@ def test_fog_transition_is_fixed_to_world_coordinates() -> None:
         assert 0 < edge < sight_at(camera, (64, 64)) < 255
         assert sight_at(camera, (0, 256)) == 0
     assert sight_at(cameras[0], (128, 128)) == sight_at(cameras[1], (128, 128))
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "offset"), [("outer", "tower", 31), ("vesper", "champion", 20)]
+)
+def test_stationary_shadow_during_camera_pan(name: str, kind: str, offset: int) -> None:
+    """Follow a patch beside the frozen mesh as the camera moves across the lane."""
+    from dataclasses import replace
+
+    import numpy as np
+    import pygame
+
+    from moba_env.arena.fog import sample_fog
+    from moba_env.arena.view import Entity
+    from moba_env.arena.world import World
+
+    game = Match(Settings())
+    camera = Camera(game.settings.display, (4700, 4700))
+    world = World(game.terrain, camera.display, 1)
+    world.props.clear()
+    unit = Entity(10, kind, name, "blue", camera.center, 100, 100)
+    view = game.view(2)
+
+    def ground_patch(shift: int, bodies: list[Entity]) -> np.ndarray:
+        """Read the same ground just beyond the base, clear of the model itself."""
+        moved = replace(camera, center=camera.ground((480 + shift, 270)))
+        fog = sample_fog(moved, lambda points: [True] * len(points))
+        scene = world.draw(replace(view, camera=moved), fog, bodies, None)
+        region = pygame.Rect(480 - shift + offset, 270, 10, 12)
+        return pygame.surfarray.array3d(scene.subsurface(region)).astype(int)
+
+    bare = ground_patch(0, [])
+    shaded = np.stack([ground_patch(shift, [unit]) for shift in range(-4, 5)])
+    assert bare.mean() - shaded.mean() > 10
+    assert np.percentile(np.ptp(shaded, axis=0), 95) <= 4
+    assert np.array_equal(bare, ground_patch(0, []))

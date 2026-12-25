@@ -25,7 +25,7 @@ void main(){
     vec3 p=placement.xyz+placement.w*(local+outline*n);
     if(shadow){
         p.xy+=vec2(.36,-.21)*p.z;
-        p.z=2.;
+        p.z=0.;
     }
     fogUV=p.xy*fogTransform.xy+fogTransform.zw;
     gl_Position=projection*vec4(p,1.);

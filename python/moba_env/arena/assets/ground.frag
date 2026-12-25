@@ -1,12 +1,22 @@
 #version 330
 uniform sampler2D atlas;
 uniform sampler2D sight;
+uniform sampler2D shadows;
 uniform sampler2D textureDetail;
 in vec2 fogUV;
 uniform float light;
 uniform float time;
 in vec2 uv;
 out vec4 result;
+// Four bilinear samples soften subpixel changes along the projected silhouette.
+float shadowOpacity(){
+    vec2 texel=1./vec2(textureSize(shadows,0));
+    vec2 center=gl_FragCoord.xy*texel;
+    vec2 offset=texel*.85;
+    return .25*(texture(shadows,center+offset).r+texture(shadows,center-offset).r
+               +texture(shadows,center+vec2(offset.x,-offset.y)).r
+               +texture(shadows,center+vec2(-offset.x,offset.y)).r);
+}
 void main(){
     // Break up the banks and moss in map space. Leave masonry edges sharp.
     vec2 eddies=texture(textureDetail,uv*.19).rg-.5;
@@ -48,5 +58,5 @@ void main(){
     }
     float seen=texture(sight,fogUV).r;
     color=mix(color*vec3(.39,.46,.54)+vec3(.014,.028,.058),color,seen);
-    result=vec4(color,1.);
+    result=vec4(mix(color,vec3(.045,.065,.12),shadowOpacity()),1.);
 }

@@ -53,6 +53,9 @@ def placement(
     return (x, y, z, scale, yaw, r / 255, g / 255, b / 255)
 
 
+Scenery = dict[str, list[tuple[float, ...]]]
+
+
 class World:
     def __init__(self, terrain: Map, display: Display, seed: int) -> None:
         """Load the compiled Blender assets once for this player's render target."""
@@ -62,6 +65,9 @@ class World:
         size = (display.width * 2, display.height * 2)
         self.color = self.device.texture(size, 4)
         self.target = self.device.framebuffer([self.color], self.device.depth_renderbuffer(size))
+        self.shadow_mask = self.device.texture(size, 1)
+        self.shadow_mask.repeat_x = self.shadow_mask.repeat_y = False
+        self.shadow_target = self.device.framebuffer([self.shadow_mask])
         self.resolved = self.device.simple_framebuffer(display.size, components=4)
         self.reduce = self.device.vertex_array(program(self.device, "resolve"), [])
         self.ground = program(self.device, "ground")
@@ -69,6 +75,7 @@ class World:
         uniform(self.ground, "extent").value = terrain.size
         uniform(self.ground, "atlas").value = 0
         uniform(self.ground, "textureDetail").value = 2
+        uniform(self.ground, "shadows").value = 3
         uniform(self.ground, "light").value = 1.0 + 0.065 * sin(seed)
         uniform(self.figure, "sun").value = (-0.55 + 0.24 * cos(seed), 0.33, 0.79)
         for stage in (self.ground, self.figure):
@@ -122,25 +129,24 @@ class World:
         for stage in (self.ground, self.figure):
             uniform(stage, "fogTransform").value = fog.transform()
 
-    def background(self, view: View, fog: Fog) -> None:
-        """Draw the atlas and instanced public foliage with team fog."""
-        self.target.use()
-        self.target.clear(0.039, 0.086, 0.129, 1.0)
-        self.device.enable_only(gl.DEPTH_TEST | gl.BLEND)
-        self.device.blend_func = gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA
+    def draw(
+        self, view: View, fog: Fog, units: list[Entity], hover: Entity | None
+    ) -> pygame.Surface:
+        """Project visible shadows, shade the ground once, then depth-test the models."""
         projection = np.array(view.camera.projection(), dtype="f4").reshape(4, 4).T.tobytes()
         for stage in (self.ground, self.figure):
             uniform(stage, "projection").write(projection)
-        self.atlas.use(0)
-        self.apply_fog(fog)
-        self.grain.use(2)
-        uniform(self.ground, "time").value = (view.player.tick + self.fraction) / 20
-        self.quad.render(mode=gl.TRIANGLE_STRIP, vertices=4)
-        uniform(self.figure, "bones").write(self.rest)
-        uniform(self.figure, "scenery").value = True
-        uniform(self.figure, "inBrush").value = False
-        uniform(self.figure, "outline").value = 0.0
-        batches: dict[str, list[tuple[float, ...]]] = {}
+        scenery = self.visible_scenery(view)
+        bodies = [*units, *self.edge_structures(view), *remnants(view)]
+        self.begin_shadows()
+        self.draw_models(view, scenery, bodies, None)
+        self.draw_ground(view, fog)
+        self.draw_models(view, scenery, bodies, hover)
+        return self.resolve()
+
+    def visible_scenery(self, view: View) -> Scenery:
+        """Collect the same map instances for the shadow and solid passes."""
+        batches: Scenery = {}
         width, height = view.camera.display.size
         for prop in self.props:
             u, v = view.camera.project(prop.position)
@@ -148,29 +154,53 @@ class World:
                 batches.setdefault(prop.model, []).append(
                     placement(*prop.position, 0, prop.scale, prop.yaw, prop.team)
                 )
-        for shadow in (True, False):
-            uniform(self.figure, "shadow").value = shadow
-            for name, batch in batches.items():
-                self.instances.write(np.array(batch, dtype="f4"))
-                self.geometry[name].render(instances=len(batch))
+        return batches
 
-    def draw(
-        self, view: View, fog: Fog, units: list[Entity], hover: Entity | None
-    ) -> pygame.Surface:
-        """Depth-test all visible bodies and read back a top-down RGB buffer."""
-        self.background(view, fog)
-        bodies = [*units, *self.edge_structures(view), *remnants(view)]
+    def begin_shadows(self) -> None:
+        """Keep the strongest occlusion at each ground sample, independent of triangle order."""
+        self.shadow_target.use()
+        self.shadow_target.clear()
+        self.device.enable_only(gl.BLEND)
+        self.device.blend_equation = (gl.MAX, gl.MAX)
+        uniform(self.figure, "shadow").value = True
+
+    def draw_ground(self, view: View, fog: Fog) -> None:
+        """Apply the current frame's shadows to the terrain and restore solid rendering."""
+        self.target.use()
+        self.target.clear(0.039, 0.086, 0.129, 1.0)
+        self.device.enable_only(gl.DEPTH_TEST)
+        self.device.blend_equation = (gl.FUNC_ADD, gl.FUNC_ADD)
+        uniform(self.figure, "shadow").value = False
+        self.atlas.use(0)
+        self.apply_fog(fog)
+        self.grain.use(2)
+        self.shadow_mask.use(3)
+        uniform(self.ground, "time").value = (view.player.tick + self.fraction) / 20
+        self.quad.render(mode=gl.TRIANGLE_STRIP, vertices=4)
+
+    def draw_models(
+        self, view: View, scenery: Scenery, bodies: list[Entity], hover: Entity | None
+    ) -> None:
+        """Draw the map props and posed models into the active render target."""
+        uniform(self.figure, "bones").write(self.rest)
+        uniform(self.figure, "scenery").value = True
+        uniform(self.figure, "inBrush").value = False
+        uniform(self.figure, "outline").value = 0.0
+        for name, batch in scenery.items():
+            self.instances.write(np.array(batch, dtype="f4"))
+            self.geometry[name].render(instances=len(batch))
         uniform(self.figure, "scenery").value = False
-        for shadow in (True, False):
-            uniform(self.figure, "shadow").value = shadow
-            for unit in bodies:
-                self.unit(view, unit, hover == unit and not shadow)
+        for unit in bodies:
+            self.unit(view, unit, hover == unit)
+
+    def resolve(self) -> pygame.Surface:
+        """Downsample the color buffer and read the top-down RGB image."""
         self.resolved.use()
         self.device.enable_only(0)
         self.color.use(0)
         self.reduce.render(mode=gl.TRIANGLE_STRIP, vertices=4)
         data = self.resolved.read(components=3, alignment=1)
-        return pygame.image.frombytes(data, view.camera.display.size, "RGB")
+        return pygame.image.frombytes(data, self.resolved.size, "RGB")
 
     def edge_structures(self, view: View) -> list[Entity]:
         """Include tall public buildings whose feet are just beyond the viewport."""

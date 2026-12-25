@@ -14,7 +14,7 @@ from .fog import Fog, sample_fog
 from .view import Map, Player, View, Wire, observe, read_map
 
 DRILL_SECONDS = 420
-PRESENTATION = "basin-13 / assets-5"
+PRESENTATION = "basin-14 / assets-5"
 
 
 class Drill(Struct, frozen=True, forbid_unknown_fields=True):
