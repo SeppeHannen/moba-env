@@ -37,7 +37,8 @@ def pose(view: View, unit: Entity, fraction: float = 0.0) -> Pose:
     if motion and motion.casting:
         return Pose("cast", motion.casting.progress * 0.5, yaw)
     if motion and motion.windup:
-        return Pose("attack", motion.windup * 0.48, yaw)
+        contact = 0.55 if unit.kind == "minion" else 0.48
+        return Pose("attack", motion.windup * contact, yaw)
     hurt = None
     for cue in reversed(player.recent):
         if cue.actor != unit.identity:

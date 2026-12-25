@@ -173,7 +173,46 @@ def test_unseen_wall_crossing_and_brush() -> None:
     game.step({7: move((5050, 6160))})
     while game.tick < 1100:
         game.step({})
-    assert any(u.seat == 2 for u in game.view(7).player.entities)
+    visible = next(u for u in game.view(7).player.entities if u.seat == 2)
+    assert visible.motion and visible.motion.in_brush
+    game.step({2: move((5400, 6200))})
+    while game.tick < 1150:
+        game.step({})
+    outside = game.view(2).player.champion
+    assert outside.motion and not outside.motion.in_brush
+
+
+def test_brush_shades_only_the_model() -> None:
+    """Compare the same champion in the same scene with only brush shading disabled."""
+    from dataclasses import replace
+
+    import numpy as np
+
+    from moba_env.arena.render import Renderer
+
+    game = Match(Settings())
+    display = game.settings.display
+    game.step({2: aim(display.minimap((5000, 6200), game.terrain.size), "mouse3")})
+    while game.tick < 680:
+        game.step({})
+    view, fog = game.scene(2)
+    hero = view.player.champion
+    assert hero.motion and hero.motion.in_brush
+    clear = replace(hero, motion=replace(hero.motion, in_brush=False))
+    entities = tuple(clear if u.identity == hero.identity else u for u in view.player.entities)
+    control = replace(view, player=replace(view.player, champion=clear, entities=entities))
+    renderer = Renderer(game.terrain, display, game.settings.visual_seed)
+    shaded = renderer.draw(view, fog)
+    opaque = renderer.draw(control, fog)
+    assert renderer.draw(view, fog) == shaded
+    different = (
+        (np.frombuffer(shaded, np.uint8) != np.frombuffer(opaque, np.uint8))
+        .reshape(display.height, display.width, 3)
+        .any(axis=2)
+    )
+    x, y = map(round, view.camera.project(hero.position))
+    assert different.sum() > 200
+    assert different[y - 48 : y + 20, x - 40 : x + 40].sum() == different.sum()
 
 
 def test_ground_texture_upload_order() -> None:
@@ -198,10 +237,22 @@ def test_caster_shots_reach_the_final_frame() -> None:
     display = Display(1280, 720)
     game = Match(Settings(display=display, drill=Drill(2, "mid")))
     game.step({2: aim(display.minimap((5500, 5500), game.terrain.size), "mouse3")})
-    while game.tick < 1250:
+    while game.tick < 1246:
         game.step({})
     view, fog = game.scene(2)
     renderer = Renderer(game.terrain, display, game.settings.visual_seed)
+    # The body faces the target without drawing a connector to its aiming point.
+    winding = [u for u in view.bar_units if u.kind == "minion" and u.winding_up]
+    assert len(winding) == 10 and all(u.motion and u.motion.aim for u in winding)
+    bodies = tuple(
+        replace(u, motion=replace(u.motion, aim=None)) if u.motion else u
+        for u in view.player.entities
+    )
+    no_aim = replace(view, player=replace(view.player, entities=bodies))
+    assert renderer.draw(view, fog) == renderer.draw(no_aim, fog)
+    while game.tick < 1250:
+        game.step({})
+    view, fog = game.scene(2)
     shape = (display.height, display.width, 3)
     complete = np.frombuffer(renderer.draw(view, fog), np.uint8).reshape(shape).astype(np.int16)
     effects = view.player.effects

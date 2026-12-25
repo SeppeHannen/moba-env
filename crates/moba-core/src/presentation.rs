@@ -37,6 +37,8 @@ pub struct Motion {
     pub moving: bool,
     pub started: Option<Tick>,
     windup_end: Option<Tick>,
+    /// Ground terrain only. This never reports whether the other team has sight.
+    pub in_brush: bool,
     pub aim: Option<Vec2>,
     pub windup: f32,
     pub shield: f32,
@@ -350,6 +352,7 @@ pub(crate) fn publish(game: &mut Game, old: &[Before]) {
                 UnitKind::Structure(s) => s.last_target,
                 _ => u.attack.windup_done_at.and(u.attack.target),
             };
+            motion.in_brush = game.map.grid.bush_at(u.pos).is_some();
             motion.aim = target
                 .and_then(|id| game.unit(id))
                 .filter(|v| v.visible_to[index] && v.alive)
@@ -423,5 +426,35 @@ mod tests {
                 && shown.contains(&("blocked", 15.))
                 && shown.contains(&("last_hit", 26.))
         );
+    }
+
+    /// A target entering brush must disappear from the observer and any visible windup.
+    #[test]
+    fn brush_membership_and_aim_follow_team_sight() {
+        let mut game = Game::new(crate::GameConfig::player_match());
+        let observer = Seat(2);
+        let victim = Seat(7);
+        let attacker = game.champion_id(observer);
+        let target = game.champion_id(victim);
+        place(&mut game, observer, Vec2::new(1000., 7700.));
+        place(&mut game, victim, Vec2::new(1000., 7750.));
+        let old = before(&game);
+        let attack = &mut game.unit_mut(attacker).unwrap().attack;
+        attack.target = Some(target);
+        attack.windup_done_at = Some(6);
+        publish(&mut game, &old);
+        let actor = game.visible_id(Team::Blue, attacker).unwrap();
+        let shown = &game.motion(Team::Blue)[&actor];
+        assert!(!shown.in_brush);
+        assert_eq!(shown.aim, Some(game.champion(victim).pos));
+
+        let old = before(&game);
+        place(&mut game, victim, Vec2::new(1300., 7700.));
+        publish(&mut game, &old);
+        assert!(game.visible_id(Team::Blue, target).is_none());
+        let hidden = &game.motion(Team::Blue)[&actor];
+        assert_eq!(hidden.aim, None);
+        let inside = game.visible_id(Team::Red, target).unwrap();
+        assert!(game.motion(Team::Red)[&inside].in_brush);
     }
 }

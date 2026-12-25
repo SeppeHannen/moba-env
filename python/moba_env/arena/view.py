@@ -103,6 +103,7 @@ class CastBar:
 class Motion:
     heading: Point
     moving: bool
+    in_brush: bool
     aim: Point | None
     windup: float
     shield: float
@@ -462,6 +463,7 @@ def movement(row: Wire | None) -> Motion | None:
     return Motion(
         tuple(row["heading"]),
         row["moving"],
+        row["in_brush"],
         tuple(row["aim"]) if row["aim"] is not None else None,
         row["windup"],
         row["shield"],

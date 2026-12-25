@@ -98,10 +98,6 @@ class Effects:
             self.outline(c, ring(u.position, u.size * 1.26, 32), MINT)
         if u.identity == view.selected:
             self.outline(c, ring(u.position, u.size * 1.45, 28), GOLD)
-        if u.motion and u.motion.aim:
-            to = c.project(u.motion.aim, 54)
-            if u.winding_up or u.kind in ("tower", "core_tower"):
-                self.anticipation(view, u, center, to, u.motion.windup)
         if u.motion:
             if u.motion.boosted:
                 self.outline(c, ring(u.position, u.size * 1.35, 12), (209, 124, 255))
@@ -146,38 +142,11 @@ class Effects:
                 self.halo(p, radius * 0.45, color)
                 pygame.draw.circle(self.image, color, p, max(2, self.scale * 2))
 
-    def anticipation(
-        self, view: View, unit: Entity, start: Point, end: Point, progress: float
-    ) -> None:
-        """Aim a traveling chevron at the currently visible target during preparation."""
-        own = unit.identity == view.player.champion.identity
-        color = GOLD if own else TEAMS[unit.team]
-        dark = shade(color, 0.24)
-        length = max(1.0, dist(start, end))
-        dx, dy = (end[0] - start[0]) / length, (end[1] - start[1]) / length
-        width = self.scale * (4 if own else 3)
-        pygame.draw.line(self.image, dark, start, end, max(2, round(self.scale * 2)))
-        pygame.draw.aaline(self.image, color, start, end)
-        distance = length * (0.23 + 0.46 * min(1.0, progress))
-        x, y = start[0] + distance * dx, start[1] + distance * dy
-        arrow = [
-            (x + width * dx, y + width * dy),
-            (x - width * (dx + dy), y + width * (dx - dy)),
-            (x + width * (dy - dx), y - width * (dx + dy)),
-        ]
-        pygame.draw.polygon(self.image, IVORY if own else color, arrow)
-        self.halo(start, (2 + progress * 4) * self.scale, color)
-        pygame.draw.circle(self.image, dark, end, 6 * self.scale, 2)
-        pygame.draw.circle(self.image, color, end, 5 * self.scale, 1)
-
-    def shot(self, view: View, effect: Effect, owner: Entity | None, victim: Entity | None) -> None:
+    def shot(self, view: View, effect: Effect, owner: Entity | None) -> None:
         """Draw a tapered wake in projected flight direction with an illuminated nose."""
-        camera = view.camera
         own = effect.owner == view.player.champion.identity
         color = GOLD if own else TEAMS[effect.team]
         flight = project(view, effect, owner)
-        if victim:
-            self.outline(camera, ring(victim.position, victim.size * 1.14, 24), color, 1)
         tint = SPELLS[effect.spell].tint if effect.spell else color
         self.halo(flight.head, flight.radius * 1.45, tint)
         draw_shot(self.image, flight, effect, owner, color)
@@ -190,8 +159,7 @@ class Effects:
             color = TEAMS[effect.team]
             if effect.kind == "projectile":
                 owner = actors.get(effect.owner) if effect.owner is not None else None
-                victim = actors.get(effect.target) if effect.target is not None else None
-                self.shot(view, effect, owner, victim)
+                self.shot(view, effect, owner)
             else:
                 outline = list(effect.outline) or ring(effect.position, effect.radius, 44)
                 tint = SPELLS[effect.spell].tint if effect.spell else color
@@ -237,8 +205,11 @@ class Effects:
         elif event.action == "release" and age < 4:
             self.halo(p, self.scale * (9 - age), TEAMS[event.team])
         elif event.action == "strike" and event.destination and age < 4:
-            # A broad slash at contact contracts into the struck unit.
             color = TEAMS[event.team]
+            if event.kind == "minion":
+                self.blade_contact(p, target, color, age)
+                return
+            # A broad slash at contact contracts into the struck unit.
             x, y = target
             dx, dy = x - p[0], y - p[1]
             sweep = [
@@ -251,8 +222,13 @@ class Effects:
                 self.contact_arc(p, target, color, age, event.body == "thorn")
             self.halo(target, (8 - age) * self.scale, GOLD)
         elif event.action in ("impact", "damage", "heal", "shield_end", "death", "level", "spawn"):
-            if age > 6:
+            # The weapon or projectile already marks contact on small bodies.
+            if event.kind == "minion" and event.action == "damage":
                 return
+            small_impact = event.kind == "minion" and event.action == "impact"
+            if age > (3 if small_impact else 6):
+                return
+            scale = self.scale * (0.65 if small_impact else 1)
             color = {
                 "impact": GOLD,
                 "damage": CORAL,
@@ -262,13 +238,13 @@ class Effects:
                 "level": GOLD,
                 "spawn": MINT,
             }[event.action]
-            self.halo(p, 12 * self.scale * (1 - age / 8), color)
+            self.halo(p, 12 * scale * (1 - age / 8), color)
             if event.action == "damage":
                 # A contact spark already marks the projectile. HP loss gets just a pulse.
                 return
             for i in range(5):
                 a = tau * i / 5 + self.rotation + event.actor % 7
-                d = self.scale * (4 + age * 2.7)
+                d = scale * (4 + age * 2.7)
                 pygame.draw.aaline(
                     self.image,
                     color,
@@ -313,6 +289,21 @@ class Effects:
                 )
             radius = (8 + progress * 24) * self.scale
             self.rune(target, radius, style.motif, style.tint, progress)
+
+    def blade_contact(self, origin: Point, target: Point, color: Color, age: int) -> None:
+        """Sweep the near shoulder of the struck unit and fade at the point of contact."""
+        length = max(1.0, dist(origin, target))
+        dx, dy = (target[0] - origin[0]) / length, (target[1] - origin[1]) / length
+        extent = self.scale * (1 - age / 5)
+        path = []
+        for step in range(-4, 5):
+            across = (step * 1.6 + 2) * extent
+            depth = (4 + 0.28 * step**2) * extent
+            path.append(
+                (target[0] - dx * depth - dy * across, target[1] - dy * depth + dx * across)
+            )
+        pygame.draw.lines(self.image, color, False, path, max(1, round(3 * extent)))
+        pygame.draw.aalines(self.image, IVORY, False, path)
 
     def contact_arc(
         self, origin: Point, target: Point, color: Color, age: int, claws: bool

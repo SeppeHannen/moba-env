@@ -128,6 +128,7 @@ class World:
         self.quad.render(mode=gl.TRIANGLE_STRIP, vertices=4)
         uniform(self.figure, "bones").write(self.rest)
         uniform(self.figure, "scenery").value = True
+        uniform(self.figure, "inBrush").value = False
         uniform(self.figure, "outline").value = 0.0
         batches: dict[str, list[tuple[float, ...]]] = {}
         width, height = view.camera.display.size
@@ -198,6 +199,9 @@ class World:
             if frame > index:
                 matrix = matrix + (clip[index + 1] - matrix) * (frame - index)
         uniform(self.figure, "bones").write(matrix)
+        uniform(self.figure, "inBrush").value = (
+            unit.kind == "champion" and unit.motion is not None and unit.motion.in_brush
+        )
         if highlight:
             uniform(self.figure, "edge").value = (
                 (0.32, 1.0, 0.91) if unit.team == view.player.team else (1.0, 0.22, 0.28)

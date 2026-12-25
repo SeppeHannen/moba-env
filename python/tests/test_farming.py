@@ -13,6 +13,7 @@ from moba_env.arena.baseline import LaneBot
 from moba_env.arena.camera import Display
 from moba_env.arena.controls import aim, hover_target
 from moba_env.arena.farming import select
+from moba_env.arena.hud import combat_labels
 from moba_env.arena.match import Drill, Match, Settings
 from moba_env.arena.recording import live, playback
 from moba_env.arena.scoring import score
@@ -145,7 +146,12 @@ def test_reference_drill(tmp_path: Path) -> None:
                 else:
                     for victim in spells:
                         assert dealt[victim.observed] == victim.hits[-1].lost
+                current = [label.text for label in combat_labels(game.view(3)) if label.age == 0]
+                assert sorted(text for text in current if text.isdecimal()) == sorted(
+                    str(round(amount)) for amount in dealt.values()
+                )
                 assert not any(c.action == "dealt" for c in game.view(2).player.recent)
+                assert not list(combat_labels(game.view(2)))
     assert sum(awards) == report.totals.gold == 236
 
 
@@ -168,6 +174,8 @@ def test_player_wave_cadence_and_flight() -> None:
         shot = flying[identity]
         assert dist(shot.position, origin) == pytest.approx(62.5, abs=0.001)
         assert shot.spell is None
+    assert any(c.action == "damage" for c in game.view(2).player.recent)
+    assert not list(combat_labels(game.view(2)))
     impacts = {}
     strikes = {}
     releases = {}

@@ -29,6 +29,34 @@ def skeleton() -> bpy.types.Object:
     return rig
 
 
+def minion_attack(pose: bpy.types.bpy_prop_collection, kind: str, phase: float) -> None:
+    """Gather weight, extend toward contact at frame 12, then recover in place."""
+    body = pose["body"]
+    weapon = pose["main"]
+    # Negative local Y faces the target. Keep the head trained on it through the turn.
+    timing = [0, 0.34, 0.44, 0.55, 0.68, 1]
+    extension = float(np.interp(phase, timing, [0, -0.32, -0.19, 0.52, 0.26, 0]))
+    swing = float(np.interp(phase, timing, [0, -0.88, -0.65, 1, 0.62, 0]))
+    body.location.y = -extension
+    body.rotation_euler.x = 0.16 * swing
+    body.rotation_euler.z = -0.32 * swing
+    pose["head"].rotation_euler.z = -body.rotation_euler.z
+    weapon.rotation_euler.x = -0.67 * swing
+    pose["grip"].rotation_euler.x = 1.68 * swing
+    if kind == "caster":
+        body.location.z = 0.24 * max(0, -swing)
+        pose["crest"].rotation_euler.z = 1.54 * swing
+    elif kind == "siege":
+        # A cannon kicks back after firing along its barrel.
+        body.rotation_euler.z = 0
+        body.location.y = np.interp(phase, timing, [0, 0, -0.09, -0.2, 0.44, 0])
+    else:
+        weapon.rotation_euler.z = -0.42 * swing
+        pose["off"].rotation_euler.x = 0.4 * swing
+        if kind == "super":
+            weapon.rotation_euler.y = -0.58 * swing
+
+
 def signature(
     pose: bpy.types.bpy_prop_collection, hero: str, action: str, arc: float, stride: float
 ) -> None:
@@ -54,20 +82,6 @@ def signature(
             pose["mantle"].rotation_euler.x += 0.25
             body.rotation_euler.z = 0.21 * stride
         return
-    if hero == "melee":
-        weapon.rotation_euler.z = 1.36 * stride
-        off.rotation_euler.x = -0.58 * arc
-    if hero == "caster":
-        body.location.z = 0.22 * arc
-        weapon.rotation_euler.x = -1.24 * arc
-        pose["crest"].rotation_euler.z = arc * 1.54
-    if hero == "super":
-        body.rotation_euler.x = 0.49 * arc
-        weapon.rotation_euler.y = -0.83 * stride
-    if hero == "siege":
-        body.rotation_euler.z = 0
-        body.location.y = 0.38 * arc
-        body.rotation_euler.x = -0.19 * stride
     if hero == "gravel":
         weapon.rotation_euler.y = 0.62 * arc
         body.rotation_euler.x = (0.45 if action == "attack" else -0.36) * arc
@@ -86,6 +100,9 @@ def signature(
         weapon.rotation_euler.y = 1.3 * arc
         off.rotation_euler.y = -1.3 * arc
         pose["head"].rotation_euler.x = -0.35 * arc
+
+
+MINIONS = ("melee", "caster", "siege", "super")
 
 
 def animate(rig: bpy.types.Object) -> dict[str, np.ndarray]:
@@ -109,7 +126,7 @@ def animate(rig: bpy.types.Object) -> dict[str, np.ndarray]:
         for hero in ("gravel", "thorn", "vesper", "quill", "mender")
         for name in ("walk", "attack", "cast")
     )
-    sequences.extend(("attack", name) for name in ("melee", "caster", "siege", "super"))
+    sequences.extend(("attack", name) for name in MINIONS)
     for name, hero in sequences:
         clip = f"{hero}_{name}" if hero else name
         rig.animation_data_create()
@@ -174,7 +191,9 @@ def animate(rig: bpy.types.Object) -> dict[str, np.ndarray]:
             elif name == "hurt":
                 pose["head"].rotation_euler.x = 0.38 * arc
                 pose["body"].location.y = 0.24 * arc
-            if hero:
+            if hero in MINIONS:
+                minion_attack(pose, hero, t)
+            elif hero:
                 signature(pose, hero, name, arc, stride)
             for bone in pose:
                 bone.keyframe_insert("location", frame=i + 1)

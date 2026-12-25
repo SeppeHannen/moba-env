@@ -45,25 +45,16 @@ class CombatLabel(NamedTuple):
     color: Color
     size: int
     age: int
-    personal: bool
 
 
 def combat_labels(view: View) -> Iterator[CombatLabel]:
-    """Prioritize personal hits and awards over incidental damage to nearby units."""
-    # Own hits keep the individual post-mitigation amounts. Suppress the
-    # corresponding aggregate HP delta, even when other units hit at once.
-    own = {
-        c.actor
-        for c in view.player.recent
-        if c.action in ("dealt", "blocked") and view.player.tick - c.tick < 15
-    }
-    priority = {"last_hit": 3, "dealt": 2, "blocked": 1, "damage": 0}
+    """Show only the seat's own confirmed hits, shield absorption and awards."""
+    priority = {"last_hit": 3, "dealt": 2, "blocked": 1}
     recent = sorted(
         (c for c in view.player.recent if c.action in priority),
         key=lambda c: (priority[c.action], c.tick),
         reverse=True,
     )
-    ambient = set()
     for cue in recent:
         age = view.player.tick - cue.tick
         point = cue.origin
@@ -74,18 +65,9 @@ def combat_labels(view: View) -> Iterator[CombatLabel]:
             label, color, size = str(round(cue.amount)), (255, 190, 90), 22
         elif cue.action == "blocked" and age < 15:
             label, color, size = f"[{round(cue.amount)}]", (142, 222, 255), 18
-        elif cue.action == "damage" and cue.amount >= 1 and age < 10:
-            if cue.actor in own or cue.actor in ambient:
-                continue
-            ambient.add(cue.actor)
-            label, color, size = (
-                str(round(cue.amount)),
-                (255, 157, 113) if cue.team == view.player.team else IVORY,
-                16,
-            )
         else:
             continue
-        yield CombatLabel(point, label, color, size, age, cue.action != "damage")
+        yield CombatLabel(point, label, color, size, age)
 
 
 class Hud:
@@ -681,7 +663,7 @@ class Hud:
             self.message(message, 0.049 if view.shopping else 0.1)
 
     def combat_text(self, view: View, units: list[Entity], positions: dict[int, Point]) -> None:
-        """Reserve bars and bodies first, dropping low-priority chip damage in crowds."""
+        """Reserve bars and bodies before placing personal numbers."""
         scale = self.scale
         blocked = []
         for unit in units:
@@ -696,7 +678,7 @@ class Hud:
     def place_number(self, view: View, number: CombatLabel, blocked: list[pygame.Rect]) -> None:
         """Fit each number close to impact without covering a label or combatant."""
         scale = self.scale
-        point, label, color, size, age, personal = number
+        point, label, color, size, age = number
         offsets: tuple[Point, ...] = (
             (0, -33),
             (23, -16),
@@ -707,9 +689,14 @@ class Hud:
             (0, -69),
             (42, -57),
             (-42, -57),
+            (45, 0),
+            (-45, 0),
+            (28, 17),
+            (-28, 17),
+            (56, -28),
+            (-56, -28),
+            (0, 31),
         )
-        if personal:
-            offsets += ((45, 0), (-45, 0), (28, 17), (-28, 17), (56, -28), (-56, -28), (0, 31))
         x, y = view.camera.project(point, 90)
         for dx, dy in offsets:
             center = (x + dx * scale, y + (dy - age * 0.85) * scale)
