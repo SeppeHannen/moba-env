@@ -124,7 +124,7 @@ def main() -> None:
     errors: dict[str, list[float]] = {"health": [], "cooldown_seconds": []}
     with args.match.open() as stream:
         for match in playback(stream):
-            if 1300 <= match.tick <= 1600:
+            if 1500 <= match.tick <= 1800:
                 image, current = paired(match, args.match, 2)
                 if previous is not None:
                     score(current, persistence(image, current.frame, previous), counts, errors)

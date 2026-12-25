@@ -137,7 +137,8 @@ def observed_ids(obs: dict[str, Any]) -> set[int]:
 def test_render_reads_every_state_of_a_game(catalog: Catalog) -> None:
     """Every observation of a whole game renders as compact lines that name only units
     the seat's team sees, and every kind of status, event, and state shows up."""
-    engine = Engine(1, bot_seats=range(10))
+    # This seed includes a barracks respawn before core destruction under rules v2.
+    engine = Engine(2, bot_seats=range(10))
     seen = ""
     while engine.outcome is None:
         since = engine.tick

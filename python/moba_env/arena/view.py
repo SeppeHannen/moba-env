@@ -24,6 +24,19 @@ class Ability:
     duration: float
     radius: float
     width: float
+    cast_ticks: int
+
+
+@dataclass(frozen=True)
+class CastBar:
+    name: str
+    duration: int
+    remaining: int
+
+    @property
+    def progress(self) -> float:
+        """Return the visible preparation fraction before release."""
+        return 1 - self.remaining / self.duration
 
 
 @dataclass(frozen=True)
@@ -36,6 +49,7 @@ class Motion:
     boosted: bool
     resetting: bool
     recalling: bool
+    casting: CastBar | None
 
 
 @dataclass(frozen=True)
@@ -63,6 +77,12 @@ class Feedback:
 
 
 @dataclass(frozen=True)
+class Equipment:
+    identifier: str
+    count: int
+
+
+@dataclass(frozen=True)
 class Entity:
     identity: int
     kind: str
@@ -79,6 +99,9 @@ class Entity:
     seat: int | None = None
     motion: Motion | None = None
     level: int = 0
+    equipment: tuple[Equipment | None, ...] = ()
+    mana: float = 0.0
+    timers: tuple[tuple[str, float], ...] = ()
 
     @property
     def fraction(self) -> float:
@@ -122,6 +145,8 @@ class Item:
     name: str
     cost: float
     description: str
+    components: tuple[str, ...]
+    stats: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -129,6 +154,7 @@ class Footprint:
     reach: float
     radius: float
     width: float
+    cast_ticks: int
 
 
 @dataclass(frozen=True)
@@ -142,11 +168,21 @@ class Map:
     bushes: tuple[tuple[Point, ...], ...]
     fountains: dict[str, Point]
     items: tuple[Item, ...]
+    xp_to_next: tuple[float, ...]
+    refund: float
     tower_range: float
     level_orders: dict[str, tuple[str, ...]]
     camps: tuple[Point, ...]
     pits: tuple[Point, ...]
     summoners: dict[str, tuple[str, float]]
+
+
+@dataclass(frozen=True)
+class PersonalScore:
+    kills: int
+    deaths: int
+    assists: int
+    minion_kills: int
 
 
 @dataclass(frozen=True)
@@ -166,7 +202,6 @@ class Player:
     level: int
     skill_points: int
     gold: float
-    items: tuple[str | None, ...]
     wards: int
     flash: float
     spell: str
@@ -179,6 +214,28 @@ class Player:
     titan: float | None
     ruins: tuple[Entity, ...]
     outcome: str | None
+    prices: dict[str, float]
+    can_trade: bool
+    attack_speed: float
+    ability_power: float
+    armor: float
+    resistance: float
+    move_speed: float
+    haste: float
+    personal: PersonalScore
+    experience: float
+
+    @property
+    def items(self) -> tuple[str | None, ...]:
+        """Resolve the six equipment keys in slot order."""
+        return tuple(slot.identifier if slot else None for slot in self.champion.equipment)
+
+
+@dataclass(frozen=True)
+class ShopState:
+    selected: str | None = None
+    filters: frozenset[str] = frozenset()
+    recommended: bool = False
 
 
 @dataclass(frozen=True)
@@ -192,6 +249,15 @@ class View:
     feedback: str
     last: Feedback | None = None
     preview: str | None = None
+    selected: int | None = None
+    shop: ShopState = ShopState()
+
+    @property
+    def inspected(self) -> Entity | None:
+        """Resolve the pinned target only against this seat's current observation."""
+        return next(
+            (u for u in self.player.entities if u.identity == self.selected and u.health > 0), None
+        )
 
     def bar_positions(self) -> dict[int, Point]:
         """Stack crowded health bars once using the same layout for labels and pixels."""
@@ -227,7 +293,7 @@ class View:
             display.contains(point)
             and not self.shopping
             and "tab" not in self.held
-            and not Layout(display).blocked(point)
+            and not Layout(display).blocked(point, self.selected is not None)
         )
 
     def on_screen(self, unit: Entity) -> bool:
@@ -241,7 +307,11 @@ def item_description(item: Wire) -> str:
         return "H   Restore health over time"
     if item["id"] == "sentry_ward":
         return "Y   Place a sentry to reveal hidden wards"
-    mods = item["mods"]
+    return modifier_text(item["mods"])
+
+
+def modifier_text(mods: Wire) -> str:
+    """Describe flat and percentage changes from equipment and timed effects."""
     values = [
         f"{amount:+g} {key.replace('_', ' ')}" for key, amount in mods["flat"].items() if amount
     ]
@@ -251,6 +321,23 @@ def item_description(item: Wire) -> str:
         if key != "flat" and value
     )
     return "  ·  ".join(values)
+
+
+def read_item(row: Wire) -> Item:
+    """Derive filters from positive stat modifiers, independent of display text."""
+    modifiers = row["mods"]
+    stats = {key for key, value in modifiers["flat"].items() if value > 0}
+    stats.update(
+        key.removesuffix("_pct") for key, value in modifiers.items() if key != "flat" and value > 0
+    )
+    return Item(
+        row["id"],
+        row["name"],
+        row["cost"],
+        item_description(row),
+        tuple(row["components"]),
+        frozenset(stats),
+    )
 
 
 def read_map(terrain: Wire, catalog: Wire) -> Map:
@@ -265,7 +352,10 @@ def read_map(terrain: Wire, catalog: Wire) -> Map:
         catalog["rules"]["controller"]["recall_secs"],
         {
             a["name"]: Footprint(
-                a["range"], shapes[a["name"]]["radius"], shapes[a["name"]]["width"]
+                a["range"],
+                shapes[a["name"]]["radius"],
+                shapes[a["name"]]["width"],
+                shapes[a["name"]]["cast_ticks"],
             )
             for kit in catalog["champions"]
             for a in kit["abilities"]
@@ -274,7 +364,9 @@ def read_map(terrain: Wire, catalog: Wire) -> Map:
         tuple(map(tuple, terrain["walls"])),
         tuple(map(tuple, terrain["bushes"])),
         {f["team"]: tuple(f["pos"]) for f in catalog["fountains"]},
-        tuple(Item(i["id"], i["name"], i["cost"], item_description(i)) for i in catalog["items"]),
+        tuple(sorted(map(read_item, catalog["items"]), key=lambda item: item.cost)),
+        tuple(catalog["rules"]["levels"]["xp_to_next"]),
+        catalog["rules"]["shop"]["sell_refund_frac"],
         catalog["rules"]["structures"]["tower_range"],
         {c["name"]: tuple(c["level_order"]) for c in catalog["champions"]},
         tuple(tuple(c["pos"]) for c in catalog["camps"]),
@@ -296,7 +388,21 @@ def movement(row: Wire | None) -> Motion | None:
         row["boosted"],
         row["resetting"],
         row["recalling"],
+        CastBar(**row["casting"]) if row["casting"] else None,
     )
+
+
+def effect_name(kind: Wire) -> str:
+    """Give visible buffs and debuffs a useful name and intensity."""
+    if kind["type"] == "mods":
+        return modifier_text(kind["mods"])
+    if kind["type"] == "shield":
+        return f"Shield {kind['amount']:.0f} ·"
+    if kind["type"] == "slow":
+        return f"Slow {kind['amount']:.0%}"
+    if kind["type"] == "burn":
+        return f"Burn {kind['dps']:g}/s"
+    return str(kind["type"]).replace("_", " ").title()
 
 
 def champion(row: Wire, seat: int, team: str, cues: Wire, motion: Wire | None) -> Entity:
@@ -317,6 +423,11 @@ def champion(row: Wire, seat: int, team: str, cues: Wire, motion: Wire | None) -
         else tuple(s["kind"]["type"] for s in row.get("statuses", ())),
         motion=movement(motion),
         level=row["level"],
+        equipment=tuple(
+            Equipment(slot["item"], slot["count"]) if slot else None for slot in row["items"]
+        ),
+        mana=row["mana"],
+        timers=tuple((effect_name(s["kind"]), s["secs_left"]) for s in row.get("statuses", ())),
         winding_up=seat in cues["winding_up"],
         dashing=seat in cues["dashing"],
         seat=seat,
@@ -356,6 +467,7 @@ def skills(me: Wire, kit: Wire, shapes: dict[str, Footprint]) -> tuple[Ability, 
             a["cooldown"][max(0, rank - 1)] * 100 / (100 + me["stats"]["ability_haste"]),
             shapes[a["name"]].radius,
             shapes[a["name"]].width,
+            shapes[a["name"]].cast_ticks,
         )
         for a, rank, cooldown in zip(
             kit["abilities"], me["ranks"], me["cooldowns_secs"], strict=True
@@ -417,7 +529,6 @@ def observe(engine: Engine, seat: int, kits: dict[str, Wire], terrain: Map) -> P
         me["level"],
         me["skill_points"],
         me["gold"],
-        tuple(item["item"] if item else None for item in me["items"]),
         me["ward_charges"],
         me["flash_cd_secs"],
         kit["summoner"],
@@ -444,4 +555,14 @@ def observe(engine: Engine, seat: int, kits: dict[str, Wire], terrain: Map) -> P
         data["score"]["titan_blessing_secs"],
         tuple(unit(row, None) for row in data["structures"] if row["hp"] <= 0),
         (engine.outcome["winner"] or "draw") if engine.outcome else None,
+        dict(cues["prices"]),
+        cues["can_trade"],
+        stats["attack_speed"],
+        stats["ap"],
+        stats["armor"],
+        stats["mr"],
+        stats["move_speed"],
+        stats["ability_haste"],
+        PersonalScore(**cues["personal"]),
+        me["xp"],
     )

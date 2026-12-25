@@ -430,7 +430,7 @@ MALFORMED_COMMANDS: list[tuple[dict[Any, Any], str]] = [
         {"type": "attack_unit", "target": 1, "cast": "Q"},
         "attack_unit: cast must be a list of abilities",
     ),
-    ({"type": "buy", "item": "sword"}, "buy: item must be one of the 17 item ids, such as"),
+    ({"type": "buy", "item": "sword"}, "buy: item must be one of the 36 item ids, such as"),
     (
         {"type": "clear_camp", "camp": "blue fountain"},
         'clear_camp: camp must be a camp name such as "blue haste camp", got "blue fountain"',
@@ -692,7 +692,7 @@ def test_catalog_lists_everything() -> None:
     assert (catalog["ticks_per_sec"], catalog["map_size"], catalog["map_version"]) == (
         20,
         12000.0,
-        1,
+        2,
     )
     assert isinstance(catalog["balance_version"], int)
     assert catalog["rules_version"] == RULES_VERSION >= 1
@@ -706,8 +706,8 @@ def test_catalog_lists_everything() -> None:
     abilities = [a for c in catalog["champions"] for a in c["abilities"]]
     assert len(abilities) == 20
     assert all(a["text"] for a in abilities)
-    assert len(catalog["items"]) == 17
-    assert len({i["id"] for i in catalog["items"]}) == 17
+    assert len(catalog["items"]) == 36
+    assert len({i["id"] for i in catalog["items"]}) == 36
     assert len(catalog["camps"]) == 12
     landmarks = {lm["name"]: lm["pos"] for lm in catalog["landmarks"]}
     assert all(camp["name"] in landmarks for camp in catalog["camps"])
@@ -792,7 +792,7 @@ def test_catalog_map_and_shop() -> None:
     assert [s["name"] for s in catalog["summoners"]] == ["flash", "smite", "heal"]
     assert all(s["text"] and s["cooldown"] > 0 for s in catalog["summoners"])
     for item in catalog["items"]:
-        assert set(item) == {"id", "name", "cost", "max_stack", "mods"}
+        assert set(item) == {"id", "name", "cost", "max_stack", "mods", "components"}
         assert set(item["mods"]["flat"]) == STATS_KEYS
     potion = next(i for i in catalog["items"] if i["id"] == "health_potion")
     assert potion["name"] == "Health Potion" and potion["max_stack"] > 1

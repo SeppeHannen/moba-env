@@ -59,16 +59,34 @@ class Layout:
     def ally(self, index: int) -> Box:
         """Place teammate portraits on the left edge."""
         s = self.scale
-        return round(7 * s), round((94 + 42 * index) * s), round(32 * s), round(32 * s)
+        return round(7 * s), round((120 + 42 * index) * s), round(32 * s), round(32 * s)
 
-    def blocked(self, point: Point) -> bool:
+    @property
+    def inspection(self) -> Box:
+        """Reserve the upper left for the pinned target."""
+        s = self.scale
+        return 0, 0, round(246 * s), round(108 * s)
+
+    def equipment(self, index: int) -> Box:
+        """Place one inspected inventory slot."""
+        s = self.scale
+        return round((65 + 29 * index) * s), round(49 * s), round(26 * s), round(26 * s)
+
+    @property
+    def score(self) -> Box:
+        """Place the team counters and game clock in the upper right."""
+        s = self.scale
+        return self.display.width - round(338 * s), 0, round(338 * s), round(28 * s)
+
+    def blocked(self, point: Point, inspecting: bool = False) -> bool:
         """Exclude persistent panels and the minimap from scene interaction."""
         x, y = point
         s = self.scale
         return (
             self.display.map_click(point, 1.0) is not None
             or contains(self.tray, point)
-            or (abs(x - self.display.width / 2) < 108 * s and y < 31 * s)
-            or (x < 180 * s and y > self.display.height - 80 * s)
+            or contains(self.score, point)
+            or (inspecting and contains(self.inspection, point))
+            or (x < min(154 * s, self.tray[0]) and y > self.display.height - 80 * s)
             or any(contains(self.ally(i), point) for i in range(4))
         )

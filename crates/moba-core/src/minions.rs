@@ -327,6 +327,33 @@ mod tests {
         u.hp = 0.0;
     }
 
+    /// A wave reaching the enemy spawn must close the remaining gap to an exposed core.
+    #[test]
+    fn unopposed_waves_damage_the_core_from_every_lane() {
+        for team in Team::ALL {
+            for lane in Lane::ALL {
+                let mut game = sandbox();
+                let enemy = team.other();
+                for index in [1, 2] {
+                    kill_structure(&mut game, enemy, StructureKind::CoreTower { index });
+                }
+                kill_structure(&mut game, enemy, StructureKind::Barracks { lane });
+                let core =
+                    crate::structures::structure_id(&game, enemy, StructureKind::Core).unwrap();
+                let hp = game.unit(core).unwrap().hp;
+                let spawn = game.map.lanes[enemy.index()][lane.index()][0];
+                let waypoint = game.map.lanes[team.index()][lane.index()]
+                    .iter()
+                    .position(|p| *p == spawn)
+                    .unwrap();
+                let minion = spawn_lane_minion(&mut game, team, lane, MinionKind::Melee, spawn);
+                set_state(&mut game, minion, |state| state.waypoint = waypoint);
+                game.advance(secs(5.0));
+                assert!(game.unit(core).unwrap().hp < hp, "{team:?} {lane:?}");
+            }
+        }
+    }
+
     #[test]
     fn first_wave_at_45s() {
         let mut g = waves_only();

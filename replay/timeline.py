@@ -28,8 +28,9 @@ def read_timeline(path: Path) -> Timeline:
 
     rows = recording.records(path)
     header = next(rows)
-    if not isinstance(header, recording.Header) or header.map_version != 1:
-        raise ValueError("Expected a replay header for map version 1")
+    # verify_replay already checked the installed rules, balance and map.
+    if not isinstance(header, recording.Header):
+        raise ValueError("Expected a replay header")
     batches: list[recording.Commands] = []
     checkpoints: dict[int, int] = {}
     events: list[recording.Event] = []

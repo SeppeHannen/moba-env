@@ -7,7 +7,8 @@ from msgspec import Struct
 
 from .camera import Camera, Display, Point
 from .layout import Layout, contains
-from .view import Entity, Feedback, Map, Player, View, Wire
+from .shop import Shop
+from .view import Entity, Feedback, Map, Player, ShopState, View, Wire
 
 KEYS = frozenset(
     [
@@ -34,6 +35,7 @@ KEYS = frozenset(
         "ctrl",
         "shift",
         "cancel",
+        "leave",
         "tab",
         "space",
         "up",
@@ -75,30 +77,31 @@ def aim(pixel: Point, key: str) -> Inputs:
     return Input("cursor", pixel=pixel), *tap(key)
 
 
-def shop_slot(display: Display, index: int) -> tuple[int, int, int, int]:
-    """Return a shop tile in display coordinates for drawing and hit testing."""
-    w, h = display.size
-    return (
-        int(w * (0.08 + 0.28 * (index % 3))),
-        int(h * (0.16 + 0.115 * (index // 3))),
-        int(w * 0.27),
-        int(h * 0.103),
-    )
-
-
 def pick(view: View, friendly: bool = False) -> Entity | None:
-    """Resolve overlapping silhouettes by closest projected body and stable id."""
+    """Prefer a direct body hit, then a stacked bar, then the nearest forgiving rim."""
     if not view.scene_pixel(view.cursor):
         return None
     camera = view.camera
+    scale = camera.display.height / 540
+    bars = view.bar_positions()
     hits = []
     for unit in view.player.entities:
-        if (unit.team == view.player.team) != friendly or not view.on_screen(unit):
+        if (unit.team == view.player.team) != friendly or unit.identity not in bars:
             continue
         distance = camera.pick_distance(unit.position, unit.lift + unit.size * 1.65, view.cursor)
-        if distance <= max(4.0, unit.size * camera.scale(unit.position[1])):
-            hits.append((distance, unit.identity, unit))
-    return min(hits)[2] if hits else None
+        radius = max(4.0, unit.size * camera.scale(unit.position[1]))
+        x, y = bars[unit.identity]
+        dx, dy = abs(view.cursor[0] - x), view.cursor[1] - y
+        if distance <= radius:
+            hits.append((0, distance, unit.identity, unit))
+        elif (
+            dx <= unit.bar_width * scale / 2
+            and -(18 if unit.kind == "champion" else 4) * scale <= dy <= 4 * scale
+        ):
+            hits.append((1, dx, unit.identity, unit))
+        elif distance <= radius + (10 if unit.kind == "champion" else 6) * scale:
+            hits.append((2, distance - radius, unit.identity, unit))
+    return min(hits)[3] if hits else None
 
 
 def hover_target(view: View) -> Entity | None:
@@ -166,6 +169,9 @@ class Controls:
     zoom: float = 1.0
     held: set[str] = field(default_factory=set)
     shopping: bool = False
+    shop_state: ShopState = field(default_factory=ShopState)
+    selected: int | None = None
+    edge: Point = (0.0, 0.0)
     last: Feedback | None = None
     preview: str | None = None
 
@@ -195,13 +201,27 @@ class Controls:
             else "",
             self.last,
             self.preview,
+            self.selected,
+            self.shop_state,
+        )
+
+    @property
+    def panning(self) -> bool:
+        """Continue scrolling each tick until the pointer leaves the rim or keys lift."""
+        return (
+            not self.shopping
+            and "space" not in self.held
+            and "tab" not in self.held
+            and (
+                self.edge != (0, 0) or bool(self.held.intersection(("left", "right", "up", "down")))
+            )
         )
 
     def pan(self, player: Player, size: float) -> None:
-        """Move a detached camera while an arrow key stays down."""
+        """Move a detached camera from arrow keys or a stationary edge cursor."""
         x, y = self.center or player.champion.position
-        dx = ("right" in self.held) - ("left" in self.held)
-        dy = ("up" in self.held) - ("down" in self.held)
+        dx = ("right" in self.held) - ("left" in self.held) or self.edge[0]
+        dy = ("up" in self.held) - ("down" in self.held) or self.edge[1]
         speed = 90 / self.zoom
         self.center = (min(size, max(0.0, x + dx * speed)), min(size, max(0.0, y + dy * speed)))
 
@@ -209,6 +229,12 @@ class Controls:
         """Update physical controls and return any action caused by a new press."""
         if event.pixel is not None:
             self.cursor = event.pixel
+            x, y = event.pixel
+            margin = max(2.0, self.display.height / 90)
+            self.edge = (
+                (x >= self.display.width - margin) - (x < margin),
+                (y < margin) - (y >= self.display.height - margin),
+            )
             return None
         key = event.key
         if event.event == "up":
@@ -216,6 +242,10 @@ class Controls:
             if self.preview == key:
                 self.preview = None
                 return self.pointer(key, player, terrain)
+            return None
+        if key in ("cancel", "leave", "space", "p"):
+            self.edge = (0, 0)
+        if key == "leave":
             return None
         if key == "cancel":
             self.held.clear()
@@ -244,6 +274,8 @@ class Controls:
             self.shopping = not self.shopping
         elif self.shopping:
             return self.shop(key, player, terrain)
+        elif key.isdigit():
+            return self.activate(player.items[int(key) - 1])
         elif key in ("b", "s", "h"):
             return {"type": {"b": "recall", "s": "hold", "h": "use_potion"}[key]}
         elif key not in ("ctrl", "left", "right", "up", "down"):
@@ -251,22 +283,27 @@ class Controls:
         return None
 
     def shop(self, key: str, player: Player, terrain: Map) -> Wire | None:
-        """Resolve purchase tiles and inventory sale keys."""
-        if key == "mouse1":
-            for index, item in enumerate(terrain.items):
-                x, y, w, h = shop_slot(self.display, index)
-                if x <= self.cursor[0] < x + w and y <= self.cursor[1] < y + h:
-                    return {"type": "buy", "item": item.identifier}
-        if key.isdigit():
-            identifier = player.items[int(key) - 1]
-            if identifier:
-                return {"type": "sell", "item": identifier}
+        """Handle the modal shop before any battlefield clicks."""
+        shop = Shop(self.display, terrain, player, self.shop_state)
+        if key == "mouse1" and contains(shop.close, self.cursor):
+            self.shopping = False
+            return None
+        self.shop_state, command = shop.click(self.cursor, key)
+        return command
+
+    def activate(self, item: str | None) -> Wire | None:
+        """Use a potion or start aiming a sentry from its inventory slot."""
+        if item == "health_potion":
+            return {"type": "use_potion"}
+        if item == "sentry_ward":
+            self.preview = "y"
         return None
 
     def interface(self, player: Player) -> Wire | None:
         """Use the same commands for clickable rank, skill and inventory controls."""
         layout = Layout(self.display)
         if contains(layout.shop, self.cursor):
+            self.preview = None
             self.shopping = True
         for index, key in enumerate(("q", "w", "e", "r", "d", "f")):
             if index < 4 and contains(layout.upgrade(index), self.cursor) and player.skill_points:
@@ -279,10 +316,7 @@ class Controls:
                 self.preview = key
         for index, item in enumerate(player.items):
             if contains(layout.item(index), self.cursor):
-                if item == "health_potion":
-                    return {"type": "use_potion"}
-                if item == "sentry_ward":
-                    self.preview = "y"
+                return self.activate(item)
         for index, ally in enumerate(
             u
             for u in player.entities
@@ -303,6 +337,10 @@ class Controls:
                 return {"type": "move_to", "point": destination}
         if key == "mouse1" and not view.scene_pixel(self.cursor):
             return self.interface(player)
+        if key == "mouse1" and not self.preview:
+            target = hover_target(view)
+            self.selected = target.identity if target else None
+            return None
         if key == "mouse1" and self.preview:
             key = self.preview
             self.preview = None

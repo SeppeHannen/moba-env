@@ -120,9 +120,9 @@ RESOLUTIONS = {
     ("expedition", 1609): (3, {"death"}),
     ("expedition", 6276): (0, {"death"}),
     ("expedition", 24638): (0, {"death"}),
-    ("match", 29595): (3, {"death"}),
-    ("match", 34395): (8, {"spawn"}),
-    ("match", 1466): (2, {"gold"}),
+    ("match", 18002): (0, {"death"}),
+    ("match", 22802): (5, {"spawn"}),
+    ("match", 1695): (2, {"gold"}),
 }
 
 
@@ -189,7 +189,7 @@ class Gallery:
 
     def purchases(self, match: Match) -> None:
         """Require a matching inventory addition and a successful sale for each item."""
-        if match.tick not in (22501, 22511, 22521, 22531):
+        if match.tick < 27001 or match.tick % 10 != 1:
             return
         for seat in range(10):
             view = match.view(seat)
@@ -304,12 +304,12 @@ MOMENTS = {
     ("skirmish", 596): [(0, "Empowered attack", 25), (5, "Shield absorption", 25)],
     ("skirmish", 631): [(1, "Pursuit", 22)],
     ("match", 1395): [(2, "Simultaneous shots", 24)],
-    ("match", 1447): [(2, "Contested last hit", 32)],
+    ("match", 1682): [(2, "Contested last hit", 32)],
     ("match", 2210): [(7, "Under tower fire", 25)],
-    ("match", 29584): [(3, "Barracks falls", 24)],
-    ("match", 34385): [(8, "Barracks returns", 23)],
-    ("match", 30480): [(8, "Super wave", 20)],
-    ("match", 34605): [(2, "Seven champions", 31)],
+    ("match", 17991): [(0, "Barracks falls", 24)],
+    ("match", 22792): [(5, "Barracks returns", 23)],
+    ("match", 19000): [(7, "Super wave", 20)],
+    ("match", 24140): [(1, "Eight champions", 31)],
     ("jungle", 1567): [(1, "Leash reset", 33)],
     ("vision", 614): [(5, "Sentry reveal", 25)],
     ("vision", 640): [(5, "Clear the ward", 83)],
@@ -323,10 +323,13 @@ MOMENTS = {
     ("duel", 609): [(0, "Charge and landing", 30), (5, "Victim view", 30)],
     ("duel", 634): [(0, "Canceled wind-up", 13)],
     ("support", 33): [(2, "Armory", 1)],
+    ("support", 41): [(2, "Attack damage and speed", 1)],
+    ("support", 51): [(2, "Credit toward Stormbow", 1)],
+    ("skirmish", 603): [(0, "Inspect a shielded enemy", 1)],
     ("match", 1500): [(2, "Mid wave", 40)],
     ("match", 10500): [(4, "Bot lane", 1)],
     ("match", 800): [(0, "Top lane", 1)],
-    ("match", 34740): [(3, "Core siege", 14)],
+    ("match", 26100): [(4, "Core siege", 14)],
     ("jungle", 1521): [(1, "Smite and retreat", 40)],
     ("jungle", 6030): [(1, "Ember contest", 40)],
     ("jungle", 24030): [(2, "Titan fight", 40)],

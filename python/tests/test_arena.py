@@ -199,8 +199,10 @@ def test_window_fits_and_picks_the_same_pixels(
     for outside in ((x - 1, y), (x, y - 1), (x + width, y), (x, y + height)):
         if screen.get_rect().collidepoint(outside):
             assert screen.get_at(outside) == pygame.Color("black")
-        for kind in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
-            assert translate(pygame.event.Event(kind, pos=outside, button=3), viewport) == ()
+        motion = translate(pygame.event.Event(pygame.MOUSEMOTION, pos=outside), viewport)
+        assert motion[0].pixel is not None and display.contains(motion[0].pixel)
+        down = pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=outside, button=3)
+        assert translate(down, viewport) == ()
         release = pygame.event.Event(pygame.MOUSEBUTTONUP, pos=outside, button=3)
         assert translate(release, viewport) == (Input("up", "mouse3"),)
 
@@ -274,12 +276,12 @@ def test_charge_with_player_keys_and_screen_target() -> None:
 
 def test_camera_shop_and_wheel() -> None:
     """Drive the shop, movement keys and zoom without issuing strategic orders."""
-    from moba_env.arena.controls import shop_slot
+    from moba_env.arena.shop import shop_slot
 
     match = Match(Settings())
     initial = match.view(2)
     x, y, w, h = shop_slot(initial.camera.display, 0)
-    match.step({2: tap("p") + aim((x + w / 2, y + h / 2), "mouse1")})
+    match.step({2: tap("p") + aim((x + w / 2, y + h / 2), "mouse3")})
     assert match.view(2).player.items[0] == match.terrain.items[0].identifier
     match.step({2: tap("1") + tap("p") + tap("zoomin") + (Input("down", "right"),)})
     moved = match.view(2)

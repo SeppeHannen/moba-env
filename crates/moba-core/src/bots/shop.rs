@@ -3,14 +3,14 @@
 
 use super::Ctx;
 use crate::champions::{ChampionKind, default_level_order};
-use crate::items::{ItemId, ItemSlot, SLOTS};
-use crate::orders::{Action, Command};
+use crate::items::{ItemId, ItemSlot, Purchase, SLOTS};
+use crate::orders::{Action, Command, Reject};
 use crate::types::Slot;
 
 /// Health Potions bought while the build is young.
 const POTIONS: u8 = 2;
 
-/// Each champion's items, in the order bought; together they fill the inventory. One
+/// Each build includes early components and the equipment that replaces them. One
 /// cheap starter, then the first big item, so it lands in the spec's 9 to 13 minutes.
 pub(super) fn build(kind: ChampionKind) -> &'static [ItemId] {
     use ItemId::*;
@@ -22,6 +22,8 @@ pub(super) fn build(kind: ChampionKind) -> &'static [ItemId] {
             PaddedVest,
             BastionPlate,
             NullMantle,
+            AshPike,
+            Ironroot,
         ],
         ChampionKind::Thorn => &[
             VitalityGem,
@@ -30,6 +32,8 @@ pub(super) fn build(kind: ChampionKind) -> &'static [ItemId] {
             PaddedVest,
             BastionPlate,
             Stormbow,
+            BloodBanner,
+            TempestEdge,
         ],
         ChampionKind::Vesper => &[
             VitalityGem,
@@ -38,6 +42,8 @@ pub(super) fn build(kind: ChampionKind) -> &'static [ItemId] {
             WovenCloak,
             NullMantle,
             FocusOrb,
+            FrostLens,
+            NightBloom,
         ],
         ChampionKind::Quill => &[
             VitalityGem,
@@ -46,6 +52,8 @@ pub(super) fn build(kind: ChampionKind) -> &'static [ItemId] {
             PaddedVest,
             NullMantle,
             Warcleaver,
+            TempestEdge,
+            AshPike,
         ],
         ChampionKind::Mender => &[
             VitalityGem,
@@ -54,6 +62,8 @@ pub(super) fn build(kind: ChampionKind) -> &'static [ItemId] {
             WovenCloak,
             BastionPlate,
             FocusOrb,
+            TideBeacon,
+            NullMantle,
         ],
     }
 }
@@ -67,12 +77,20 @@ pub(super) fn holds(items: &[Option<ItemSlot>; SLOTS], id: ItemId) -> u8 {
         .sum()
 }
 
-/// The first item of the champion's build it does not hold.
+/// A finished upgrade also satisfies earlier component goals in the scripted build.
+pub(super) fn completed(items: &[Option<ItemSlot>; SLOTS], goal: ItemId) -> bool {
+    fn includes(item: ItemId, goal: ItemId) -> bool {
+        item == goal || item.components().iter().any(|&part| includes(part, goal))
+    }
+    items.iter().flatten().any(|slot| includes(slot.id, goal))
+}
+
+/// The first uncompleted goal in this champion's build.
 pub(super) fn next_item(kind: ChampionKind, items: &[Option<ItemSlot>; SLOTS]) -> Option<ItemId> {
     build(kind)
         .iter()
         .copied()
-        .find(|&id| holds(items, id) == 0)
+        .find(|&id| !completed(items, id))
 }
 
 /// Spends every skill point, each on the first ability of the default order whose
@@ -112,14 +130,12 @@ pub(super) fn shop(cx: &Ctx, cmds: &mut Vec<Command>) -> f32 {
     let mut items = me.items;
     let potion = ItemId::HealthPotion;
     for &id in build(me.champion) {
-        if holds(&items, id) > 0 {
+        if completed(&items, id) {
             continue;
         }
-        let cost = cx.b.item(id).cost;
-        if gold < cost {
-            break;
-        }
-        if !items.iter().any(Option::is_none) {
+        let mut purchase = Purchase::quote(cx.b, items, id);
+        let mut planned = purchase.complete(cx.b, gold);
+        if matches!(planned, Err(Reject::InventoryFull)) {
             let Some(slot) = items.iter().position(|s| s.is_some_and(|s| s.id == potion)) else {
                 break;
             };
@@ -129,31 +145,28 @@ pub(super) fn shop(cx: &Ctx, cmds: &mut Vec<Command>) -> f32 {
             }
             gold += f32::from(count) * cx.b.item(potion).cost * cx.b.shop.sell_refund_frac;
             items[slot] = None;
+            purchase = Purchase::quote(cx.b, items, id);
+            planned = purchase.complete(cx.b, gold);
         }
-        let slot = items
-            .iter()
-            .position(Option::is_none)
-            .expect("a slot was freed");
-        items[slot] = Some(ItemSlot { id, count: 1 });
-        gold -= cost;
+        let Ok(next) = planned else {
+            break;
+        };
+        items = next;
+        gold -= purchase.cost;
         cmds.push(Command::Act(Action::Buy(id)));
     }
     let young = build(me.champion)
         .iter()
-        .filter(|&&id| holds(&items, id) > 0)
+        .filter(|&&id| completed(&items, id))
         .count()
         <= 3;
-    let def = cx.b.item(potion);
-    while young && holds(&items, potion) < POTIONS && gold >= def.cost {
-        let stack = items
-            .iter()
-            .position(|s| s.is_some_and(|s| s.id == potion && s.count < def.max_stack));
-        let Some(slot) = stack.or_else(|| items.iter().position(Option::is_none)) else {
+    while young && holds(&items, potion) < POTIONS {
+        let purchase = Purchase::quote(cx.b, items, potion);
+        let Ok(next) = purchase.complete(cx.b, gold) else {
             break;
         };
-        let count = items[slot].map_or(0, |s| s.count) + 1;
-        items[slot] = Some(ItemSlot { id: potion, count });
-        gold -= def.cost;
+        items = next;
+        gold -= purchase.cost;
         cmds.push(Command::Act(Action::Buy(potion)));
     }
     gold

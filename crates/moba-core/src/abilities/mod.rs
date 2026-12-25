@@ -85,6 +85,19 @@ pub enum AbilityEffect {
 }
 
 impl AbilityEffect {
+    /// Time spent stationary before release in the physical player rules, in 20 Hz ticks.
+    pub fn cast_ticks(&self) -> Tick {
+        use AbilityEffect::*;
+        match self {
+            Bramble(_) | Hamstring(_) => 3,
+            ArcBolt(_) | Bind(_) | Volley(_) | GravityWell(_) => 5,
+            Landslide(_) | Sanctuary(_) => 7,
+            Starfall(_) | Longshot(_) => 10,
+            ShatterStrike(_) | StoneSkin(_) | Charge(_) | Lunge(_) | Hunt(_) | Blink | Focus(_)
+            | Tumble(_) | Mend(_) | Bulwark(_) => 0,
+        }
+    }
+
     /// Whether the ability dashes or teleports its caster. A rooted caster cannot
     /// cast these, and a caster moves at most once as the casts of a tick resolve.
     pub fn moves_caster(&self) -> bool {
@@ -141,9 +154,20 @@ impl AbilityEffect {
     }
 }
 
-/// A validated, paid-for cast waiting to resolve at the start of the next tick.
+impl Game {
+    /// The spell currently locking movement, with its exact release tick.
+    pub fn casting(&self, caster: UnitId) -> Option<(Slot, Tick)> {
+        self.casts
+            .iter()
+            .find(|cast| cast.caster == caster && cast.release_at > self.tick)
+            .map(|cast| (cast.slot, cast.release_at))
+    }
+}
+
+/// A validated, paid-for cast waiting for its release boundary.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PendingCast {
+    pub release_at: Tick,
     pub caster: UnitId,
     pub slot: Slot,
     pub rank: u8,
@@ -181,9 +205,9 @@ pub fn rank_count(slot: Slot) -> u8 {
 }
 
 /// Validates a cast for `seat` and pays for it: the mana is spent and the hasted
-/// cooldown starts now. The cast resolves at the start of the next tick (see
+/// cooldown starts now. Resolution waits for the physical cast time (see
 /// `champions::resolve_casts`). Checks in order: `Dead`; `Disabled` (stunned or
-/// dashing, or rooted for an ability that moves the caster); `NotLearned`;
+/// casting, dashing, or rooted for an ability that moves the caster); `NotLearned`;
 /// `OnCooldown`; `NotEnoughMana`; `Disabled` again for an ability that moves the
 /// caster when it already has a move pending (see `move_pending`); then the target:
 /// `InvalidTarget` for the wrong kind of target; for a unit, `NotVisible` when the
@@ -203,6 +227,14 @@ pub(crate) fn cast(
     let def = &balance.champion(c.champ).abilities[slot.index()];
     if !me.can_act() {
         return Err(Reject::Dead);
+    }
+    let duration = if game.config.player_controls {
+        def.effect.cast_ticks()
+    } else {
+        0
+    };
+    if game.casting(me.id).is_some() || (duration > 0 && move_pending(game, me)) {
+        return Err(Reject::Disabled);
     }
     let moves = def.effect.moves_caster();
     if stunned_during(me, game.tick) || me.dash.is_some() || (moves && rooted_during(me, game.tick))
@@ -227,9 +259,13 @@ pub(crate) fn cast(
     let cooldown = secs(hasted_cooldown(def.cooldown[r], me.stats.ability_haste));
     let (caster, now) = (me.id, game.tick);
     let u = game.unit_mut(caster).expect("champions are never removed");
+    if duration > 0 {
+        u.attack.cancel(now);
+    }
     u.mana -= def.mana[r];
     u.champion_mut().expect("champion state").ready_at[slot.index()] = now + cooldown;
     game.casts.push(PendingCast {
+        release_at: now + duration,
         caster,
         slot,
         rank,
@@ -768,6 +804,23 @@ mod tests {
         let p = ahead(&g, 100.0);
         assert_eq!(cast(&mut g, Slot::Q, p), Err(Reject::InvalidTarget));
         assert_eq!(cast(&mut g, Slot::Q, CastTarget::None), Ok(()));
+    }
+
+    #[test]
+    fn stun_interrupts_preparation_without_refunding_the_spell() {
+        let mut game = vesper_ready(GameConfig::sandbox(1));
+        game.config.player_controls = true;
+        let target = ahead(&game, 500.);
+        cast(&mut game, Slot::Q, target).unwrap();
+        let id = game.champion_id(VESPER);
+        assert!(game.casting(id).is_some());
+        game.tick();
+        apply_status(&mut game, id, StatusKind::Stun, 0.5, None);
+        game.tick();
+        assert!(game.casting(id).is_none());
+        game.advance(secs(0.5));
+        assert!(game.projectiles.is_empty());
+        assert_eq!(cast(&mut game, Slot::Q, target), Err(Reject::OnCooldown));
     }
 
     #[test]

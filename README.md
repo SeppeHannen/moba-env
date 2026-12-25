@@ -11,6 +11,7 @@ Milestone 1 built the deterministic headless engine, scripted bots for every rol
 Milestone 2 is done: the Python bindings (`MobaEnv` with reset and step), the language-model harness that plays a match between models behind OpenAI-compatible endpoints, match recording, replay verification, and the `moba-env` command-line tool.
 What is left of the validation the spec asks for is listed under [Validation still to run](#validation-still-to-run).
 The replay viewer and leaderboard are milestone 3.
+The version 5 match and pacing samples below predate the shop and lane changes. See [the balance log](docs/balance-log.md) for updated measurements.
 The full design is in [docs/superpowers/specs/2026-12-05-moba-env-design.md](docs/superpowers/specs/2026-12-05-moba-env-design.md).
 
 ## Why
@@ -514,7 +515,7 @@ Spec section 6 has the full rules; this is the outline.
 - Each lane has an outer, inner, and base tower and a barracks per team; two core towers guard each core, and destroying the enemy core wins.
 - Minion waves spawn every 30 seconds; each team's jungle has two buff camps and four small camps.
 - Two epic monsters sit on the river: Ember gives permanent damage stacks, and Titan gives a 3-minute blessing that makes the team and its minions much stronger.
-- Champions earn gold and experience, reach level 18, learn four abilities with ranks, and buy from 15 flat items plus potions and sentry wards in their fountain.
+- Champions earn gold and experience, reach level 18, learn four abilities with ranks, and buy from 34 equipment items plus potions and sentry wards in their fountain or while dead. Upgrades consume matching parts at full value.
 - Fog of war follows sight radii, walls, bushes, and wards; structures and objective timers are always visible.
 - Every number lives in one versioned `Balance` value (`crates/moba-core/src/balance.rs`), and every match result records the balance version it was played on.
 

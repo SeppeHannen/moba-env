@@ -34,6 +34,8 @@ def pose(view: View, unit: Entity, fraction: float = 0.0) -> Pose:
         return Pose("dash", 0.5, yaw)
     if motion and motion.recalling:
         return Pose("recall", phase, yaw)
+    if motion and motion.casting:
+        return Pose("cast", motion.casting.progress * 0.5, yaw)
     if motion and motion.windup:
         return Pose("attack", motion.windup * 0.48, yaw)
     hurt = None
@@ -50,7 +52,7 @@ def pose(view: View, unit: Entity, fraction: float = 0.0) -> Pose:
         if cue.action in SPELLS and age < 9:
             if cue.destination and cue.destination != cue.origin:
                 yaw = atan2(cue.destination[0] - cue.origin[0], cue.origin[1] - cue.destination[1])
-            return Pose("cast", (age + 2) / 11, yaw)
+            return Pose("cast", 0.5 + age / 18, yaw)
     if hurt:
         return hurt
     return Pose("walk" if motion and motion.moving else "idle", phase, yaw)

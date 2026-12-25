@@ -109,6 +109,7 @@ def _rules(catalog: Catalog) -> list[str]:
             f" second within {num(st['fountain_radius'])} of it; the enemy fountain deals"
             f" {num(st['fountain_dps'])} true damage per second there. You buy and sell only in"
             f" your fountain or while dead; selling refunds {pct(shop['sell_refund_frac'])}."
+            " Buying an upgrade consumes owned components at full credit, including parts of missing components."
             f" You have {shop['item_slots']} item slots, and Boots can't be bought while you"
             f" own Boots. A Health Potion restores {num(shop['potion_heal'])} HP over"
             f" {_secs(shop['potion_secs'])}."
@@ -279,7 +280,9 @@ def _seats(catalog: Catalog) -> str:
 def _item(item: dict[str, Any]) -> str:
     stack = f", stacks to {item['max_stack']}" if item["max_stack"] > 1 else ""
     effect = _CONSUMABLES.get(item["id"]) or mods_text(item["mods"])
-    return f"{item['name']} {num(item['cost'])}{stack}: {effect}"
+    parts = " + ".join(key.replace("_", " ").title() for key in item["components"])
+    recipe = f" (from {parts})" if parts else ""
+    return f"{item['name']} {num(item['cost'])}{stack}{recipe}: {effect}"
 
 
 def _landmark(landmark: dict[str, Any], aliases: dict[str, list[str]]) -> str:

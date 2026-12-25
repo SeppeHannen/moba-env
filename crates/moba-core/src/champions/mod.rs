@@ -84,8 +84,7 @@ impl ChampionDef {
     }
 }
 
-/// Start of a tick: resolves the casts and summoner spells paid for since the last
-/// tick, from casters that can still act, in two steps. First every cast works out
+/// Start of a tick: resolve due casts and summoner spells, from casters that can still act, in two steps. First every cast works out
 /// its effects from the same state, reading the game and changing nothing; then all
 /// the effects apply (see `effects`). No cast sees what another did, so neither
 /// issue order nor unit id order favors a side, and a caster that teleports is still
@@ -112,6 +111,20 @@ pub(crate) fn resolve_casts(game: &mut Game) {
             continue;
         };
         let def = &balance.champion(champ).abilities[cast.slot.index()];
+        // Delayed casts commit their aim and cost on press. Death or disabling control
+        // interrupts the preparation. Movement orders wait for the release boundary.
+        if game.config.player_controls && def.effect.cast_ticks() > 0 {
+            if game
+                .unit(cast.caster)
+                .is_some_and(|u| abilities::stunned_during(u, game.tick))
+            {
+                continue;
+            }
+            if game.tick < cast.release_at {
+                game.casts.push(cast);
+                continue;
+            }
+        }
         game.signal(cast.caster, cast.target, def.name);
         let out = &mut planned;
         match &def.effect {

@@ -12,7 +12,7 @@ from .camera import Display
 from .controls import Controls, Input, Inputs
 from .view import Map, Player, View, observe, read_map
 
-PRESENTATION = "basin-1 / assets-1"
+PRESENTATION = "basin-2 / assets-2"
 
 
 class Settings(Struct, frozen=True, forbid_unknown_fields=True):
@@ -147,6 +147,10 @@ class Match:
         self._engine.advance(1)
         self._engine.drain_command_log()
         self._players.clear()
+        # Clear even on unobserved ticks so inspection cannot follow a target through fog.
+        for seat, controls in self._controls.items():
+            if controls.selected is not None and self.view(seat).inspected is None:
+                controls.selected = None
         return Step(tick, events, results)
 
     def _validate(self, events: dict[int, Inputs]) -> None:
@@ -163,7 +167,7 @@ class Match:
         active = {
             seat: self.view(seat).player
             for seat, controls in self._controls.items()
-            if events.get(seat) or controls.held.intersection(("left", "right", "up", "down"))
+            if events.get(seat) or controls.panning
         }
         results = []
         for seat, player in active.items():
@@ -174,6 +178,6 @@ class Match:
                     reason = self._engine.issue(seat, command)
                     controls.acknowledge(player, command, reason)
                     results.append(Result(seat, index, reason))
-            if controls.held.intersection(("left", "right", "up", "down")):
+            if controls.panning:
                 controls.pan(player, self.terrain.size)
         return tuple(results)

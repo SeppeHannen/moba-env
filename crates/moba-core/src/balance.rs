@@ -25,7 +25,7 @@ pub struct Balance {
     pub summoners: SummonerBalance,
     pub jungle: JungleBalance,
     /// Indexed by `ItemId::index()`.
-    pub items: [ItemDef; 17],
+    pub items: [ItemDef; crate::items::SHOP.len()],
     pub shop: ShopBalance,
     pub vision: VisionBalance,
     pub controller: ControllerBalance,
@@ -537,7 +537,7 @@ fn item(name: &'static str, cost: f32, max_stack: u8, flat: Stats, mods: StatMod
 }
 
 /// The catalog in `ItemId::index()` order.
-fn default_items() -> [ItemDef; 17] {
+fn default_items() -> [ItemDef; crate::items::SHOP.len()] {
     let none = StatMods::default();
     let flat = Stats::default;
     [
@@ -689,13 +689,208 @@ fn default_items() -> [ItemDef; 17] {
         ),
         item("Health Potion", 50.0, 5, flat(), none),
         item("Sentry Ward", 75.0, 2, flat(), none),
+        item(
+            "Forge Hammer",
+            1050.0,
+            1,
+            Stats { ad: 25.0, ..flat() },
+            none,
+        ),
+        item(
+            "Gale Knife",
+            950.0,
+            1,
+            Stats { ad: 12.0, ..flat() },
+            StatMods {
+                attack_speed_pct: 0.2,
+                ..none
+            },
+        ),
+        item("Sun Codex", 1100.0, 1, Stats { ap: 50.0, ..flat() }, none),
+        item(
+            "Moon Chalice",
+            1000.0,
+            1,
+            Stats {
+                ap: 25.0,
+                max_mana: 300.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Stone Guard",
+            950.0,
+            1,
+            Stats {
+                armor: 100.0,
+                max_hp: 800.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Veil Hood",
+            1050.0,
+            1,
+            Stats {
+                mr: 110.0,
+                max_hp: 800.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Rain Bell",
+            950.0,
+            1,
+            Stats {
+                max_hp: 750.0,
+                mana_regen: 2.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Wind String",
+            850.0,
+            1,
+            flat(),
+            StatMods {
+                attack_speed_pct: 0.3,
+                ..none
+            },
+        ),
+        item(
+            "Glass Dial",
+            800.0,
+            1,
+            Stats {
+                ability_haste: 10.0,
+                max_mana: 250.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Rune Mail",
+            900.0,
+            1,
+            Stats {
+                armor: 90.0,
+                mr: 100.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Ash Pike",
+            2850.0,
+            1,
+            Stats {
+                ad: 40.0,
+                max_hp: 1000.0,
+                armor: 100.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Tempest Edge",
+            2950.0,
+            1,
+            Stats { ad: 40.0, ..flat() },
+            StatMods {
+                attack_speed_pct: 0.3,
+                ..none
+            },
+        ),
+        item(
+            "Dawn Splitter",
+            3200.0,
+            1,
+            Stats { ad: 65.0, ..flat() },
+            none,
+        ),
+        item(
+            "Frost Lens",
+            2800.0,
+            1,
+            Stats {
+                ap: 65.0,
+                max_hp: 900.0,
+                mr: 110.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Night Bloom",
+            3100.0,
+            1,
+            Stats {
+                ap: 110.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Spark Needle",
+            2700.0,
+            1,
+            Stats { ap: 55.0, ..flat() },
+            StatMods {
+                attack_speed_pct: 0.4,
+                ..none
+            },
+        ),
+        item(
+            "Ironroot",
+            2700.0,
+            1,
+            Stats {
+                max_hp: 1000.0,
+                armor: 190.0,
+                mr: 125.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Tide Beacon",
+            2350.0,
+            1,
+            Stats {
+                ap: 35.0,
+                mana_regen: 4.0,
+                max_hp: 800.0,
+                max_mana: 350.0,
+                ..flat()
+            },
+            none,
+        ),
+        item(
+            "Blood Banner",
+            2550.0,
+            1,
+            Stats {
+                ad: 20.0,
+                max_hp: 1650.0,
+                mana_regen: 3.0,
+                ..flat()
+            },
+            StatMods {
+                attack_speed_pct: 0.2,
+                ..none
+            },
+        ),
     ]
 }
 
 impl Default for Balance {
     fn default() -> Balance {
         Balance {
-            version: 5,
+            version: 6,
             champions: default_champions(),
             combat: CombatBalance {
                 champion_radius: 35.0,
@@ -1216,7 +1411,7 @@ mod tests {
     #[test]
     fn champion_defs_indexed_by_kind() {
         let b = Balance::default();
-        assert_eq!(b.version, 5);
+        assert_eq!(b.version, 6);
         let gravel = b.champion(ChampionKind::for_role(Role::Top));
         assert_eq!((gravel.base.max_hp, gravel.base.ad), (650.0, 64.0));
         assert!(!gravel.ranged);

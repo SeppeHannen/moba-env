@@ -38,5 +38,5 @@ def terrain(binary: Path) -> Terrain:
         not (result.lanes and result.walls and result.brush)
         or svg.attrib["viewBox"] != "0 0 1200 1200"
     ):
-        raise ValueError("Expected map version 1 with lanes, walls and brush in a 1200px view box")
+        raise ValueError("Expected a map with lanes, walls and brush in a 1200px view box")
     return result

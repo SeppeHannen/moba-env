@@ -740,6 +740,39 @@ mod tests {
         assert_eq!(hp(&g, d), 1000.0 - 64.0);
     }
 
+    /// Moving before contact cancels. Once released, the shot travels while its owner
+    /// moves and the next attack remains gated by the original attack period.
+    #[test]
+    fn player_can_kite_only_after_release() {
+        let mut game = sandbox();
+        game.config.player_controls = true;
+        let seat = Seat(3);
+        let start = open_point(0);
+        place(&mut game, seat, start);
+        let victim = spawn_dummy(&mut game, None, start + Vec2::new(420.0, 0.0), 1000.0);
+        let walk = || Command::Order(StandingOrder::MoveTo(start - Vec2::new(100.0, 0.0)));
+        let windup = windup_ticks(&game, ChampionKind::Quill);
+        attack(&mut game, seat, victim);
+        game.advance(windup - 1);
+        game.issue(seat, walk()).unwrap();
+        game.tick();
+        assert!(game.projectiles.is_empty());
+        attack(&mut game, seat, victim);
+        game.advance(windup);
+        assert_eq!(game.projectiles.len(), 1);
+        let release = game.champion(seat).pos;
+        let ready = game.champion(seat).attack.next_attack_at;
+        game.issue(seat, walk()).unwrap();
+        game.advance(3);
+        assert_ne!(game.champion(seat).pos, release);
+        attack(&mut game, seat, victim);
+        game.advance(ready - game.tick);
+        assert_eq!(hp(&game, victim), 940.);
+        assert!(game.champion(seat).attack.windup_done_at.is_none());
+        game.tick();
+        assert!(game.champion(seat).attack.windup_done_at.is_some());
+    }
+
     #[test]
     fn ranged_attack_uses_projectile() {
         let mut g = sandbox();

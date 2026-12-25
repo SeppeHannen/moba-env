@@ -366,7 +366,7 @@ fingerprint_fields! {
         follows_source,
     }
     Hit { source, target, damage, dtype, on_hit }
-    PendingCast { caster, slot, rank, target }
+    PendingCast { caster, slot, rank, target, release_at }
     PendingSummoner { caster, spell, target }
     Ping { seat, pos, kind, tick }
     Outcome { winner, reason, tick }
@@ -1159,6 +1159,7 @@ mod tests {
         let mut g = sandbox();
         let (me, enemy) = (g.champion_id(Seat(0)), g.champion_id(Seat(5)));
         g.casts.push(PendingCast {
+            release_at: 5,
             caster: me,
             slot: Slot::Q,
             rank: 1,
@@ -1182,6 +1183,7 @@ mod tests {
                 ("another cast", &|g| g.casts.push(g.casts[0].clone())),
                 ("cast caster", &|g| g.casts[0].caster = enemy),
                 ("cast slot", &|g| g.casts[0].slot = Slot::R),
+                ("cast release", &|g| g.casts[0].release_at += 1),
                 ("cast rank", &|g| g.casts[0].rank += 1),
                 ("cast target", &|g| g.casts[0].target = CastTarget::Unit(me)),
                 ("another summoner", &|g| {

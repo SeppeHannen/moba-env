@@ -2,27 +2,40 @@
 
 from math import dist
 
-from .controls import Input, Inputs, aim, shop_slot, tap
-from .view import Entity, Map, View
+from .controls import Input, Inputs, aim, tap
+from .shop import SUGGESTIONS, shop_slot
+from .view import Entity, Item, Map, View
 
 
 def purchase(view: View, terrain: Map) -> Inputs:
     """Buy one affordable upgrade through the visible shop."""
     player = view.player
-    if (
-        None not in player.items
-        or dist(player.champion.position, terrain.fountains[player.team]) > 450
-    ):
+    if not player.can_trade:
         return ()
-    magic = player.role in ("mid", "support")
-    for item in terrain.items:
-        if (
-            item.identifier == ("apprentice_tome" if magic else "iron_blade")
-            and item.cost <= player.gold
-        ):
-            x, y, w, h = shop_slot(view.camera.display, terrain.items.index(item))
-            return *tap("p"), *aim((x + w / 2, y + h / 2), "mouse1"), *tap("p")
-    return ()
+    items = {item.identifier: item for item in terrain.items}
+    owned = set(player.items)
+    goals = SUGGESTIONS[player.role]
+    build = (goals[0], "boots", *goals[1:], "ironroot", "spirit_charm")
+    goal = next((items[key] for key in build if key not in owned), None)
+
+    def affordable_part(item: Item) -> Item | None:
+        """Prefer a complete upgrade, then one missing ingredient, saving for duplicates."""
+        if item.identifier in owned:
+            return None
+        price = player.prices[item.identifier]
+        if price <= player.gold and (None in owned or price < item.cost):
+            return item
+        for key in item.components:
+            part = affordable_part(items[key])
+            if part:
+                return part
+        return None
+
+    choice = affordable_part(goal) if goal else None
+    if not choice:
+        return ()
+    x, y, w, h = shop_slot(view.camera.display, terrain.items.index(choice))
+    return *tap("p"), *aim((x + w / 2, y + h / 2), "mouse3"), *tap("p")
 
 
 def priority(view: View, target: Entity) -> float:

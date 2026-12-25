@@ -37,6 +37,18 @@ class Viewport:
             (y - self.bounds.top) * self.display.height / self.bounds.height,
         )
 
+    def motion(self, position: tuple[int, int]) -> Point | None:
+        """Extend edge scrolling through letterbox margins without accepting clicks there."""
+        if not self.bounds:
+            return None
+        x, y = position
+        return self.pixel(
+            (
+                min(max(x, self.bounds.left), self.bounds.right - 1),
+                min(max(y, self.bounds.top), self.bounds.bottom - 1),
+            )
+        )
+
     def draw(self, screen: pygame.Surface, rgb: bytes) -> None:
         """Decode at match resolution and scale only the window copy."""
         if not self.bounds:
@@ -53,7 +65,7 @@ class Viewport:
 def translate(event: pygame.event.Event, viewport: Viewport) -> Inputs:
     """Translate SDL transitions to the same event types as policy actions."""
     if event.type == pygame.MOUSEMOTION:
-        pixel = viewport.pixel(event.pos)
+        pixel = viewport.motion(event.pos)
         return (Input("cursor", pixel=pixel),) if pixel is not None else ()
     if event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP) and event.button in (1, 3):
         state: Literal["down", "up"] = "down" if event.type == pygame.MOUSEBUTTONDOWN else "up"
@@ -157,6 +169,13 @@ class Client:
             if event.type == pygame.QUIT or (
                 event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
             ):
+                if (
+                    event.type != pygame.QUIT
+                    and self.inputs is not None
+                    and match.view(self.seat).shopping
+                ):
+                    self.inputs.extend(tap("p"))
+                    continue
                 return False
             if event.type == pygame.KEYDOWN and event.key == pygame.K_F2:
                 if self.saving is None:
@@ -167,6 +186,8 @@ class Client:
                 self.spectate(event)
             elif event.type == pygame.WINDOWFOCUSLOST:
                 self.inputs.extend(tap("cancel"))
+            elif event.type == pygame.WINDOWLEAVE:
+                self.inputs.extend(tap("leave"))
             else:
                 self.inputs.extend(translate(event, viewport))
         return True

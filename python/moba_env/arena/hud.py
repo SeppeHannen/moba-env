@@ -6,10 +6,10 @@ from textwrap import wrap
 import pygame
 
 from .camera import Point
-from .controls import shop_slot
 from .icons import Icons
 from .layout import Box, Layout
 from .models import GOLD, IVORY, TEAMS, Color
+from .shop_render import Storefront
 from .view import Entity, Map, View
 
 INK = (12, 24, 39)
@@ -97,13 +97,21 @@ class Hud:
                 ),
                 f"{unit.level}  {unit.name.upper()}",
             )
+            if unit.motion and unit.motion.casting:
+                title = unit.motion.casting.name
             self.text(title, (x, y - 11 * self.scale), 15, GOLD if own else IVORY)
-            if unit.winding_up:
+            if unit.motion and unit.motion.casting:
+                cast = unit.motion.casting
+                self.bar((x, y + 7 * self.scale), width, 6 * self.scale, cast.progress, GOLD)
+            elif unit.winding_up:
                 pygame.draw.line(
                     self.image,
                     GOLD,
                     (x - width / 2, y + 5 * self.scale),
-                    (x + width / 2, y + 5 * self.scale),
+                    (
+                        x - width / 2 + width * (unit.motion.windup if unit.motion else 1),
+                        y + 5 * self.scale,
+                    ),
                     2,
                 )
 
@@ -171,30 +179,6 @@ class Hud:
             self.image, (165, 139, 92), (self.width - side, self.height - side, side, side), 2
         )
 
-    def shop(self, view: View) -> None:
-        """Display click targets for buying and hotkeys for selling."""
-        self.panel((self.width / 2, self.height * 0.475), self.width * 0.9, self.height * 0.85)
-        self.text(
-            f"ARMORY     /     {view.player.gold:.0f} gold     /     1–6 sell     P close",
-            (self.width / 2, self.height * 0.11),
-            23,
-            GOLD,
-        )
-        for index, item in enumerate(self.terrain.items):
-            rect = pygame.Rect(shop_slot(view.camera.display, index))
-            color = (54, 88, 102) if rect.collidepoint(view.cursor) else PANEL
-            pygame.draw.rect(self.image, color, rect, border_radius=5)
-            tile = self.icons.tile(item.identifier, round(self.scale * 31))
-            self.image.blit(tile, tile.get_rect(midleft=(rect.left + 5, rect.centery)))
-            self.text(
-                item.name, (rect.centerx + 12 * self.scale, rect.centery - 9 * self.scale), 17
-            )
-            if rect.collidepoint(view.cursor):
-                self.message(item.description, 0.93)
-            self.text(
-                f"{item.cost:.0f} gold", (rect.centerx, rect.centery + 10 * self.scale), 16, GOLD
-            )
-
     def frame(self, box: Box, color: Color = INK) -> pygame.Rect:
         """Fill a gold-edged interface well."""
         rect = pygame.Rect(box)
@@ -261,16 +245,33 @@ class Hud:
         level = (face.right - 6 * self.scale, face.bottom - 4 * self.scale)
         self.panel(level, 22 * self.scale, 17 * self.scale)
         self.text(str(p.level), level, 18, GOLD)
+        thresholds = self.terrain.xp_to_next
+        progress = p.experience / thresholds[p.level - 1] if p.level <= len(thresholds) else 1.0
+        self.bar(
+            (face.centerx, self.height - 5 * self.scale),
+            face.width,
+            7 * self.scale,
+            progress,
+            (175, 109, 245),
+        )
         for i, a in enumerate(p.abilities):
             self.skill(view, i, a.slot, a.name, a.cooldown, a.duration, a.rank)
         for i, (name, delay, key) in enumerate(
             (("flash", p.flash, "D"), (p.spell, p.spell_cooldown, "F")), 4
         ):
             self.skill(view, i, key, name.title(), delay, self.terrain.summoners[name][1], 1)
-        for index, item in enumerate(p.items):
+        for index, held in enumerate(p.champion.equipment):
             rect = self.frame(layout.item(index), PANEL)
-            if item:
-                self.image.blit(self.icons.tile(item, rect.width - 2), rect.inflate(-2, -2))
+            if held:
+                self.image.blit(
+                    self.icons.tile(held.identifier, rect.width - 2), rect.inflate(-2, -2)
+                )
+                if held.count > 1:
+                    self.text(
+                        str(held.count),
+                        (rect.right - 4 * self.scale, rect.bottom - 4 * self.scale),
+                        15,
+                    )
             else:
                 self.text(str(index + 1), rect.center, 12, (95, 117, 132))
         gold = self.frame(layout.shop, (54, 47, 32))
@@ -283,70 +284,106 @@ class Hud:
             self.bar(pos, 222 * self.scale, 13 * self.scale, amount / limit, color)
             self.text(f"{int(amount)} / {int(limit)}", pos, 13)
 
-    def team(self, view: View, hover: Entity | None) -> None:
-        """Show allied health, current target, team scores and game time."""
+    def team(self, view: View) -> None:
+        """Show team scores, game time, allies and the player's current stats."""
         p = view.player
+        layout = Layout(view.camera.display)
         seconds = p.tick // 20
         s = self.scale
-        self.panel((self.width / 2, 15 * s), 216 * s, 31 * s)
+        score = self.frame(layout.score)
+        for index, team in enumerate(("blue", "red")):
+            self.text(
+                str(p.kills[index]),
+                (score.left + (22 + 56 * index) * s, score.centery),
+                21,
+                TEAMS[team],
+            )
+        self.text("vs", (score.left + 50 * s, score.centery), 15)
+        own = p.personal
         self.text(
-            f"{p.kills[0]}       /       {seconds // 60:02}:{seconds % 60:02}       /       {p.kills[1]}",
-            (self.width / 2, 16 * s),
-            22,
+            f"{own.kills} / {own.deaths} / {own.assists}", (score.left + 144 * s, score.centery), 18
+        )
+        self.text(f"{own.minion_kills} CS", (score.left + 222 * s, score.centery), 16, MINT)
+        self.text(
+            f"{seconds // 60:02}:{seconds % 60:02}", (score.right - 40 * s, score.centery), 21, GOLD
         )
         allies = [
             u for u in p.entities if u.kind == "champion" and u.team == p.team and u.seat != p.seat
         ]
         for i, ally in enumerate(allies):
-            box = pygame.Rect(Layout(view.camera.display).ally(i))
+            box = pygame.Rect(layout.ally(i))
             self.image.blit(self.icons.tile(ally.name, box.width), box)
             pygame.draw.rect(self.image, TEAMS[p.team], box, 1)
             self.bar((box.centerx, box.bottom + 2 * s), box.width, 6 * s, ally.fraction, MINT)
-        self.panel((90 * s, self.height - 40 * s), 180 * s, 80 * s)
-        selected = hover or next(
-            (u for u in p.entities if view.last and u.identity == view.last.target), None
-        )
-        if selected:
+        width = min(154 * s, layout.tray[0])
+        self.frame((0, round(self.height - 80 * s), round(width), round(80 * s)))
+        stats = [
+            f"AD  {p.attack_damage:.0f}",
+            f"AP  {p.ability_power:.0f}",
+            f"AR  {p.armor:.0f}",
+            f"MR  {p.resistance:.0f}",
+            f"AS  {p.attack_speed:.2f}",
+            f"AH  {p.haste:.0f}",
+            f"MS  {p.move_speed:.0f}",
+            f"T  ×{p.wards}",
+        ]
+        for i, label in enumerate(stats):
             self.text(
-                selected.name.replace("_", " ").upper(), (90 * s, self.height - 57 * s), 19, GOLD
-            )
-            self.bar(
-                (90 * s, self.height - 37 * s),
-                154 * s,
-                11 * s,
-                selected.fraction,
-                TEAMS[selected.team],
-            )
-            self.text(
-                f"{int(selected.health)} / {int(selected.maximum)}",
-                (90 * s, self.height - 19 * s),
+                label,
+                ((0.25 + (i % 2) * 0.5) * width, self.height - (69 - (i // 2) * 19) * s),
                 16,
+                GOLD if i % 2 == 0 else MINT,
             )
-        else:
-            self.text(
-                f"{p.champion.name.upper()}    ·    {p.role.upper()}",
-                (90 * s, self.height - 60 * s),
-                18,
-                GOLD,
-            )
-            self.text(
-                f"Attack   {p.attack_damage:.0f}    Range   {p.attack_range:.0f}",
-                (90 * s, self.height - 39 * s),
-                16,
-            )
-            self.text(
-                f"T   Ward ×{p.wards}       B   Recall", (90 * s, self.height - 17 * s), 15, MINT
-            )
+        if view.inspected:
+            self.inspect(layout, view.inspected)
+
+    def inspect(self, layout: Layout, target: Entity) -> None:
+        """Pin a visible target's current equipment, health, resource and effects."""
+        s = self.scale
+        self.frame(layout.inspection)
+        color = TEAMS[target.team]
+        if target.kind == "champion":
+            side = round(49 * s)
+            self.image.blit(self.icons.tile(target.name, side), (6 * s, 7 * s))
+            self.text(f"Lv {target.level}", (30 * s, 67 * s), 17, GOLD)
+        self.text(target.name.replace("_", " ").upper(), (117 * s, 13 * s), 17, GOLD)
+        if target.equipment:
+            self.text(f"{int(target.mana)} MP", (202 * s, 13 * s), 15, (105, 197, 255))
+        self.bar((151 * s, 32 * s), 174 * s, 17 * s, target.fraction, color)
+        self.text(f"{int(target.health)} / {int(target.maximum)}", (151 * s, 32 * s), 16)
+        for i, slot in enumerate(target.equipment):
+            rect = self.frame(layout.equipment(i), PANEL)
+            if slot:
+                self.image.blit(
+                    self.icons.tile(slot.identifier, rect.width - 2), rect.inflate(-2, -2)
+                )
+                if slot.count > 1:
+                    self.text(str(slot.count), rect.bottomright, 15, GOLD)
+        effects = self.effect_summary(target)
+        for index, line in enumerate(wrap(effects, 39)[:2]):
+            self.text(line, (123 * s, (85 + 14 * index) * s), 14, MINT)
+
+    @staticmethod
+    def effect_summary(target: Entity) -> str:
+        """Describe timed conditions and public protection for panels and tooltips."""
+        effects = [f"{name} {seconds:.1f}s" for name, seconds in target.timers]
+        if not effects:
+            effects = [name.replace("_", " ") for name in target.statuses]
+        if not target.vulnerable:
+            effects.append("Protected")
+        if target.motion and target.motion.shield and not target.timers:
+            effects.append(f"Shield {int(target.motion.shield)}")
+        return "   /   ".join(effects) or "No active effects"
 
     def scoreboard(self, view: View) -> None:
         """Show visible champions only and keep unrevealed enemy slots empty."""
         p = view.player
         s = self.scale
         x, y = self.width / 2, self.height / 2
-        self.panel((x, y), 548 * s, 292 * s)
+        self.panel((x, y), 654 * s, 292 * s)
         self.text("BASIN    /    MATCH", (x, y - 121 * s), 21, GOLD)
         for side, team in enumerate(("blue", "red")):
-            cx = x + (side - 0.5) * 259 * s
+            cx = x + (side - 0.5) * 321 * s
             self.text(
                 f"{team.upper()}    {p.kills[side]} kills    {p.embers[side]} embers",
                 (cx, y - 90 * s),
@@ -356,14 +393,21 @@ class Hud:
             for i, seat in enumerate(self.terrain.seats[team]):
                 unit = next((u for u in p.entities if u.seat == seat), None)
                 row = (cx, y + (i * 36 - 53) * s)
-                self.panel(row, 244 * s, 32 * s, PANEL)
-                self.text(
-                    f"{unit.name.title()}    Lv {unit.level}    {unit.health:.0f} HP"
-                    if unit
-                    else "Out of sight",
-                    row,
-                    17,
+                rect = self.panel(row, 314 * s, 32 * s, PANEL)
+                if unit is None:
+                    self.text("Out of sight", row, 16)
+                    continue
+                self.image.blit(
+                    self.icons.tile(unit.name, round(27 * s)), (rect.left + 3 * s, rect.top + 2 * s)
                 )
+                self.text(
+                    f"{unit.name.title()}   Lv {unit.level}", (cx - 73 * s, row[1] - 5 * s), 15
+                )
+                self.bar((cx - 73 * s, row[1] + 6 * s), 94 * s, 7 * s, unit.fraction, TEAMS[team])
+                for index, slot in enumerate(unit.equipment):
+                    cell = self.panel((cx + (28 * index) * s, row[1]), 26 * s, 26 * s)
+                    if slot:
+                        self.image.blit(self.icons.tile(slot.identifier, cell.width), cell)
         if p.titan:
             self.text(f"Titan blessing    {p.titan:.0f}s", (x, y + 119 * s), 17, GOLD)
 
@@ -374,7 +418,8 @@ class Hud:
         description = ""
         for index, a in enumerate(p.abilities):
             if pygame.Rect(layout.skill(index)).collidepoint(view.cursor):
-                description = f"{a.slot}   {a.name}   {a.mana:g} MP   {a.targeting.replace('_', ' ')}  {a.reach:g}   {a.description}"
+                timing = f"{a.cast_ticks / 20:g}s cast" if a.cast_ticks else "Instant"
+                description = f"{timing}   {a.slot}   {a.name}   {a.mana:g} MP   {a.targeting.replace('_', ' ')}  {a.reach:g}   {a.description}"
         for index, name in enumerate(("flash", p.spell), 4):
             if pygame.Rect(layout.skill(index)).collidepoint(view.cursor):
                 description = self.terrain.summoners[name][0]
@@ -382,10 +427,20 @@ class Hud:
             if key and pygame.Rect(layout.item(index)).collidepoint(view.cursor):
                 item = next(i for i in self.terrain.items if i.identifier == key)
                 description = f"{item.name}   {item.description}"
+        if view.inspected and pygame.Rect(layout.inspection).collidepoint(view.cursor):
+            description = self.effect_summary(view.inspected)
+            for index, slot in enumerate(view.inspected.equipment):
+                if slot and pygame.Rect(layout.equipment(index)).collidepoint(view.cursor):
+                    item = next(i for i in self.terrain.items if i.identifier == slot.identifier)
+                    description = f"{item.name}   {item.description}"
         if description:
             lines = wrap(description, 57)
             s = self.scale
             y = self.height - (104 + len(lines) * 16) * s
+            if p.champion.motion and p.champion.motion.casting:
+                y -= 28 * s
+            if p.recall is not None:
+                y -= 50 * s
             self.panel(
                 (self.width / 2, y + len(lines) * 8 * s), 412 * s, (len(lines) * 16 + 14) * s
             )
@@ -404,6 +459,11 @@ class Hud:
             )
         elif p.respawn is not None:
             message = f"Respawn   {p.respawn:.1f}"
+        elif p.champion.motion and p.champion.motion.casting and not view.shopping:
+            casting = p.champion.motion.casting
+            pos = (self.width / 2, self.height - 111 * self.scale)
+            self.bar(pos, 218 * self.scale, 19 * self.scale, casting.progress, (22, 117, 131))
+            self.text(f"{casting.name}    {casting.remaining / 20:.2f}s", pos, 16)
         elif p.recall is not None:
             message = f"Recall   {p.recall:.1f}"
             self.bar(
@@ -429,7 +489,7 @@ class Hud:
                 "place_ward": "Ward placed",
             }[view.last.action]
         if message:
-            self.message(message, 0.06 if view.shopping else 0.1)
+            self.message(message, 0.049 if view.shopping else 0.1)
 
     def status(self, view: View, hover: Entity | None) -> None:
         """Compose the normal HUD, modal layer and context-sensitive pointer."""
@@ -446,10 +506,10 @@ class Hud:
                     GOLD,
                 )
         self.minimap(view)
-        self.team(view, hover)
+        self.team(view)
         self.tray(view)
         if view.shopping:
-            self.shop(view)
+            Storefront(self, view).draw()
         elif "tab" in view.held:
             self.scoreboard(view)
         else:

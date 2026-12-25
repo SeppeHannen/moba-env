@@ -1,5 +1,5 @@
 use super::driver::{BotSeats, due};
-use super::shop::build;
+use super::shop::{build, completed};
 use super::*;
 use crate::game::{Game, GameConfig};
 use crate::items::ItemSlot;
@@ -31,6 +31,7 @@ struct Sample {
 /// The first `RECORD_SECS` of a default bot match (all of it, if it ends sooner),
 /// sampled every second.
 struct Recording {
+    outcome: Option<crate::Outcome>,
     /// `samples[s][seat]`: the seat at `s` seconds.
     samples: Vec<[Sample; 10]>,
     /// Per team: the second by which its jungler first cleared the first spawn of a
@@ -138,6 +139,7 @@ fn record(secs_to_play: u32) -> Recording {
         }
     }
     Recording {
+        outcome: game.outcome,
         samples,
         jungler_first_clear_secs,
         titan_called,
@@ -235,12 +237,45 @@ fn support_stays_near_bot_laner() {
 }
 
 #[test]
+fn scripted_builds_fit_six_slots_after_combining_ingredients() {
+    let balance = Balance::default();
+    for seat in Seat::ALL {
+        let kind = ChampionKind::for_role(seat.role());
+        let mut items = [None; crate::items::SLOTS];
+        for &goal in build(kind) {
+            items = crate::items::Purchase::quote(&balance, items, goal)
+                .complete(&balance, f32::INFINITY)
+                .unwrap();
+        }
+        assert!(items.iter().all(Option::is_some));
+        assert_eq!(next_item(kind, &items), None);
+    }
+}
+
+#[test]
+fn bots_skip_ingredients_consumed_by_upgrades() {
+    let mut items = [None; crate::items::SLOTS];
+    items[0] = Some(ItemSlot {
+        id: ItemId::SpiritCharm,
+        count: 1,
+    });
+    assert_eq!(next_item(ChampionKind::Mender, &items), Some(ItemId::Boots));
+    items[0] = Some(ItemSlot {
+        id: ItemId::BastionPlate,
+        count: 1,
+    });
+    assert!(completed(&items, ItemId::VitalityGem));
+    assert!(completed(&items, ItemId::PaddedVest));
+    assert!(!completed(&items, ItemId::WovenCloak));
+}
+
+#[test]
 fn bots_spend_gold_on_their_starter_by_10min_and_first_big_item_by_15min() {
     let r = recording();
     let b = Balance::default();
     for seat in Seat::ALL {
         let me = r.samples[600][seat.0 as usize];
-        let owned = |id: ItemId| me.items.iter().flatten().any(|s| s.id == id);
+        let owned = |id: ItemId| completed(&me.items, id);
         let build = build(ChampionKind::for_role(seat.role()));
         assert!(owned(build[0]), "{seat:?}: {:?}", me.items);
         // Not sitting on gold: never far beyond the price of the next item.
@@ -273,22 +308,20 @@ fn bots_level_abilities() {
     }
 }
 
-/// Counts every command of the recording, the first 30 minutes of the match: twice
-/// the 15-minute game the milestone 1 plan named, so that each seat's rate rests on
-/// more commands and covers the mid game.
-///
-/// Laners keep one `Push` order for minutes at a time, so a top laner issues few
-/// commands: 123 (Blue) and 131 (Red) in the recording when last measured, and 65
-/// to 193 in whole matches on seeds 0 to 40. The floor only makes sure the rate is
-/// measured over a real stream of commands.
+/// Count every command through 30 minutes or the destruction of a core.
+/// Long standing orders can produce few commands, so keep a per-seat sample floor.
 #[test]
 fn bot_reject_rate_under_5pct() {
     let r = recording();
-    assert_eq!(
-        r.samples.len(),
-        RECORD_SECS as usize + 1,
-        "a 30-minute recording"
-    );
+    let seconds = match r.outcome {
+        Some(end) => {
+            assert_eq!(end.reason, crate::EndReason::CoreDestroyed);
+            end.tick / TICKS_PER_SEC
+        }
+        None => RECORD_SECS,
+    };
+    assert!(seconds >= FIFTEEN_MIN as u32);
+    assert_eq!(r.samples.len(), seconds as usize + 1);
     for seat in Seat::ALL {
         let issued = r.issued[seat.0 as usize];
         let rejected: Vec<_> = r.rejects.iter().filter(|r| r.1 == seat).collect();

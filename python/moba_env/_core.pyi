@@ -162,7 +162,7 @@ class Engine:
         `abilities` with `slot`, `name`, `targeting`, `range`, `cooldown` and `mana` by
         rank, and `text`, and the `summoner` spell beside Flash); `summoners` (`name`,
         `text`, `cooldown`) for flash, smite, and heal; `items` (`id`, `name`, `cost`,
-        `max_stack`, `mods`); and `rules`, the numbers the rules quote.
+        `max_stack`, `mods`, `components` as direct ingredient ids with repeats); and `rules`, the numbers the rules quote.
 
         `rules` groups them as the engine's balance does, under its field names, with
         times in seconds, fractions as fractions, and ranges edge to edge, except

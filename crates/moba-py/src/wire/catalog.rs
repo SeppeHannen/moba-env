@@ -250,6 +250,7 @@ struct SummonerEntry {
 
 #[derive(Serialize)]
 struct ItemEntry {
+    components: Vec<&'static str>,
     id: &'static str,
     name: &'static str,
     cost: f64,
@@ -311,6 +312,7 @@ pub(crate) fn catalog(game: &Game) -> Catalog {
                 let def = balance.item(id);
                 ItemEntry {
                     id: id.name(),
+                    components: id.components().iter().map(|item| item.name()).collect(),
                     name: def.name,
                     cost: def.cost.wire(map),
                     max_stack: def.max_stack,

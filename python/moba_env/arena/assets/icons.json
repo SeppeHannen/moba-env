@@ -159,24 +159,100 @@
     288,
     384
   ],
-  "gravel": [
+  "forge_hammer": [
     384,
     384
   ],
-  "thorn": [
+  "gale_knife": [
     480,
     384
   ],
-  "vesper": [
+  "sun_codex": [
     576,
     384
   ],
-  "quill": [
+  "moon_chalice": [
     672,
     384
   ],
-  "mender": [
+  "stone_guard": [
     768,
     384
+  ],
+  "veil_hood": [
+    0,
+    480
+  ],
+  "rain_bell": [
+    96,
+    480
+  ],
+  "wind_string": [
+    192,
+    480
+  ],
+  "glass_dial": [
+    288,
+    480
+  ],
+  "rune_mail": [
+    384,
+    480
+  ],
+  "ash_pike": [
+    480,
+    480
+  ],
+  "tempest_edge": [
+    576,
+    480
+  ],
+  "dawn_splitter": [
+    672,
+    480
+  ],
+  "frost_lens": [
+    768,
+    480
+  ],
+  "night_bloom": [
+    0,
+    576
+  ],
+  "spark_needle": [
+    96,
+    576
+  ],
+  "ironroot": [
+    192,
+    576
+  ],
+  "tide_beacon": [
+    288,
+    576
+  ],
+  "blood_banner": [
+    384,
+    576
+  ],
+  "gravel": [
+    480,
+    576
+  ],
+  "thorn": [
+    576,
+    576
+  ],
+  "vesper": [
+    672,
+    576
+  ],
+  "quill": [
+    768,
+    576
+  ],
+  "mender": [
+    0,
+    672
   ]
 }

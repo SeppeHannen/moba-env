@@ -1,6 +1,7 @@
 //! Geometry and transient cues that supplement a player observation.
 use super::observation::StatusKindW;
 use super::{Named, Wire};
+use moba_core::items;
 use moba_core::{Game, Lane, Seat, Team, Vec2, effects::Area, unit::StatusKind, vision};
 use moba_core::{abilities::AbilityEffect, combat::ProjectileKind, presentation::Body};
 use serde::Serialize;
@@ -43,6 +44,7 @@ pub(crate) fn terrain(game: &Game) -> Terrain {
                 _ => (0., 0.),
             };
             Shape {
+                cast_ticks: a.effect.cast_ticks(),
                 name: a.name,
                 radius,
                 width,
@@ -73,6 +75,7 @@ pub(crate) fn terrain(game: &Game) -> Terrain {
 
 #[derive(Serialize)]
 struct Shape {
+    cast_ticks: u32,
     name: &'static str,
     radius: f32,
     width: f32,
@@ -93,7 +96,15 @@ struct Cue {
 }
 
 #[derive(Serialize)]
+struct CastBar {
+    name: &'static str,
+    duration: u32,
+    remaining: u32,
+}
+
+#[derive(Serialize)]
 struct Motion {
+    casting: Option<CastBar>,
     actor: u32,
     heading: [f32; 2],
     moving: bool,
@@ -107,7 +118,18 @@ struct Motion {
 }
 
 #[derive(Serialize)]
+struct PersonalScore {
+    kills: u16,
+    deaths: u16,
+    assists: u16,
+    minion_kills: u16,
+}
+
+#[derive(Serialize)]
 pub(crate) struct Cues {
+    personal: PersonalScore,
+    prices: Vec<(&'static str, f32)>,
+    can_trade: bool,
     motion: Vec<Motion>,
     recent: Vec<Cue>,
     effects: Vec<Effect>,
@@ -255,7 +277,17 @@ pub(crate) fn cues(game: &Game, seat: Seat) -> Cues {
         .filter_map(|u| {
             let actor = game.visible_id(team, u.id)?;
             let m = game.motion(team).get(&actor)?;
+            let casting = game.casting(u.id).map(|(slot, release)| {
+                let champion = u.champion().expect("only champions cast");
+                let def = &game.balance().champion(champion.champ).abilities[slot.index()];
+                CastBar {
+                    name: def.name,
+                    duration: def.effect.cast_ticks(),
+                    remaining: release - game.tick,
+                }
+            });
             Some(Motion {
+                casting,
                 actor: actor.0,
                 heading: point(m.heading),
                 moving: m.moving,
@@ -270,7 +302,19 @@ pub(crate) fn cues(game: &Game, seat: Seat) -> Cues {
         })
         .collect();
     motion.sort_by_key(|m| m.actor);
+    let own = &game.champion_state(seat).log;
     Cues {
+        personal: PersonalScore {
+            kills: own.kills,
+            deaths: own.deaths,
+            assists: own.assists,
+            minion_kills: own.minion_kills,
+        },
+        prices: items::SHOP
+            .iter()
+            .map(|&id| (id.name(), items::price(game, seat, id)))
+            .collect(),
+        can_trade: items::can_trade(game, seat),
         recent,
         motion,
         effects,

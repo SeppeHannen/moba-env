@@ -49,6 +49,9 @@ def test_preview_cancel_and_cast() -> None:
         assert not game.view(2).player.recent
     game.step({2: press})
     assert game.step({2: (Input("up", "q"), Input("up", "shift"))}).actions[0].rejected is None
+    assert not any(c.action == "Arc Bolt" for c in game.view(2).player.recent)
+    for _ in range(game.view(2).player.abilities[0].cast_ticks):
+        game.step({})
     assert any(c.action == "Arc Bolt" for c in game.view(2).player.recent)
     assert game.step({2: tap("q")}).actions[0].rejected == game.view(2).feedback
     game.step({2: (Input("down", "tab"),)})
@@ -87,7 +90,8 @@ def test_isolated_pixel_work_and_fog() -> None:
         }
     )
     left.step({})
-    assert right.view(7).player.recent
+    motion = right.view(7).player.champion.motion
+    assert motion and motion.casting and motion.casting.name == "Arc Bolt"
     frozen = prepare(right, 2, Mode.PAIRED)
     reference = sample(left, 2, Mode.PAIRED)
     assert right.pixels(7) != left.pixels(7)

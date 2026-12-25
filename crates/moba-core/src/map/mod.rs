@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 /// The version of the standard map, for replay headers: bumped whenever its geometry
 /// (walls, bushes, lanes), landmarks, or camps change, so a replay names the map it
 /// was played on.
-pub const MAP_VERSION: u32 = 1;
+pub const MAP_VERSION: u32 = 2;
 
 pub const MAP_SIZE: f32 = 12000.0;
 pub const CELL: f32 = 50.0;
@@ -156,7 +156,7 @@ mod tests {
     use crate::state_hash::Fingerprint;
 
     /// `MAP_VERSION` and the hash of the standard map's content at that version.
-    const MAP_PIN: (u32, u64) = (1, 0x327f_f9b5_5a99_067c);
+    const MAP_PIN: (u32, u64) = (2, 0xd41c_15bd_f780_c374);
 
     /// A change to the standard map changes its content hash, which fails here until
     /// `MAP_VERSION` is bumped and `MAP_PIN` updated with it, so a replay's map version

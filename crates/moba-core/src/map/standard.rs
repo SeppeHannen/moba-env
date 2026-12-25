@@ -37,6 +37,9 @@ const LANE_HALVES: [&[Pt]; 3] = [
     &[(2000, 1100), (2600, 800), (10200, 800)],
 ];
 
+/// Core position shared by the final lane waypoint and the structure itself.
+const BLUE_CORE: Pt = (1500, 1500);
+
 /// Blue's structures; Red gets each one at the mirrored spot.
 #[rustfmt::skip]
 const BLUE_STRUCTURES: [(StructureKind, Pt); 15] = {
@@ -58,7 +61,7 @@ const BLUE_STRUCTURES: [(StructureKind, Pt); 15] = {
         (Barracks { lane: Bot }, (2600, 800)),
         (CoreTower { index: 1 }, (2000, 1650)),
         (CoreTower { index: 2 }, (1650, 2000)),
-        (Core, (1500, 1500)),
+        (Core, BLUE_CORE),
     ]
 };
 
@@ -276,7 +279,12 @@ pub(super) fn build() -> MapData {
     let blue_lane = |half: &[Pt]| -> Vec<Vec2> {
         let half = poly(half);
         let back = half.iter().rev().map(|&p| mirror(p));
-        half.iter().copied().chain(back).collect()
+        // Enemy wave spawns can be beyond acquisition range of the exposed core.
+        half.iter()
+            .copied()
+            .chain(back)
+            .chain([place(Team::Red, BLUE_CORE)])
+            .collect()
     };
     let blue_lanes = LANE_HALVES.map(blue_lane);
     let red_lanes = blue_lanes.clone().map(|l| mirror_poly(&l));
@@ -678,10 +686,11 @@ mod tests {
                 for i in 0..=steps {
                     let p = pair[0] + (pair[1] - pair[0]) * (i as f32 / steps as f32);
                     let name = &m.nearest_landmark(p).unwrap().name;
-                    // Each lane starts and ends beside a core tower, and mid lane
+                    // Each lane starts beside a core tower and ends at the enemy core, and mid lane
                     // crosses the river at the map center.
                     let named = name.split(' ').any(|n| n == word)
                         || name.contains("core tower")
+                        || name.ends_with(" core")
                         || (lane == Lane::Mid && name == "map center");
                     assert!(named, "{word} lane at {p:?} is nearest to {name}");
                 }

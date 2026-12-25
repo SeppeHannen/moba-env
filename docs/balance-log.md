@@ -136,3 +136,29 @@ Held out, on seeds 401 to 480, every target is met too, with the first outer tow
 Four of the five blocks of 80 seeds in 1 to 400 meet every target; in seeds 321 to 400 the gold leader loses 37.5%.
 Seeds 1 to 80 and 81 to 120 meet every target, with Blue winning 41.2% and 40.0%.
 The balance version is now 5.
+
+## Round 7 — Core access and equipment paths (balance version 6)
+
+The enemy spawn point could leave a wave outside acquisition range of an exposed core.
+Every lane now ends at the core, while spawn positions and the two defending tower requirements stay the same.
+A regression test sends unopposed waves from all three lanes for both teams and checks actual core damage.
+
+The shop now credits owned components when buying an upgrade.
+The first 400 games missed one target, with the team leading at 15 minutes losing 36.5% of games.
+The scripted buyers kept repurchasing starter parts consumed by completed upgrades.
+They now skip those parts and pay the same remaining prices as players.
+The targets stayed fixed.
+
+| Scripted bots, decisions every 10 ticks | Seeds 1–400 | Held out 401–480 |
+| --- | ---: | ---: |
+| Targets met | 18/18 | 18/18 |
+| Median length | 26.2 min | 25.8 min |
+| Games ending by core destruction | 99.2% | 100% |
+| Blue wins | 51.8% | 48.8% |
+| First item worth at least 2,500 gold | 11.9 min | 11.9 min |
+| First outer tower destroyed | 15.0 min | 14.6 min |
+| Median champion kill time | 6.2 s | 6.1 s |
+| Gold leader at 15 minutes loses | 34.0% | 32.5% |
+
+These games use the scripted controller. The player arena separately exercises cast times,
+screen controls and the LaneBot purchasing strategy. Its matches are excluded from this table.

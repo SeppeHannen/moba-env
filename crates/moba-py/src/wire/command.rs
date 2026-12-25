@@ -268,7 +268,7 @@ impl<'py> Fields<'py> {
     fn as_named<T: Named>(&self, key: &str, value: &Bound<'py, PyAny>) -> PyResult<T> {
         let name = value.cast::<PyString>().ok().map(|s| s.to_string_lossy());
         name.and_then(|n| T::from_name(&n)).ok_or_else(|| {
-            // A long list (the 17 items) is too much for a message: one example.
+            // A long list (the shop catalog) is too much for a message: one example.
             let expected = match T::NAMES {
                 [first, ..] if T::NAMES.len() > 6 => {
                     let count = T::NAMES.len();

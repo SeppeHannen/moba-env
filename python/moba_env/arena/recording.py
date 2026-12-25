@@ -24,7 +24,7 @@ class Recorder:
     def __init__(self, stream: TextIO, settings: Settings) -> None:
         """Write the player rules version and camera settings."""
         self._stream = stream
-        self._write(Header(1, settings, PRESENTATION))
+        self._write(Header(2, settings, PRESENTATION))
 
     def _write(self, row: Header | Step | End) -> None:
         """Append one typed JSON record."""
@@ -61,8 +61,8 @@ def live(
 def playback(stream: TextIO) -> Iterator[Match]:
     """Yield the live reconstruction at every boundary, then verify its final hash."""
     header = msgspec.json.decode(stream.readline(), type=Header)
-    if header.version != 1:
-        raise ValueError("Expected player recording version 1")
+    if header.version != 2:
+        raise ValueError("Expected player recording version 2. Open version 1 in moba-env f0dd683.")
     match = Match(header.settings)
     yield match
     decoder = msgspec.json.Decoder(Step | End)

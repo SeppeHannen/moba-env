@@ -305,8 +305,11 @@ impl ScriptedBot {
             return false;
         }
         let me = &cx.obs.me;
-        let rich = next_item(me.champion, &me.items)
-            .is_some_and(|id| gold >= cx.b.item(id).cost.max(RICH_GOLD + self.rich_extra));
+        let rich = next_item(me.champion, &me.items).is_some_and(|id| {
+            gold >= crate::items::Purchase::quote(cx.b, me.items, id)
+                .cost
+                .max(RICH_GOLD + self.rich_extra)
+        });
         rich || cx.mana_frac() < LOW_MANA
     }
 

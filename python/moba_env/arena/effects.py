@@ -83,6 +83,8 @@ class Effects:
         tick = view.player.tick
         if u.identity == view.player.champion.identity:
             self.outline(c, ring(u.position, u.size * 1.26, 32), MINT)
+        if u.identity == view.selected:
+            self.outline(c, ring(u.position, u.size * 1.45, 28), GOLD)
         if u.motion and u.motion.aim:
             to = c.project(u.motion.aim, 54)
             if u.winding_up or u.kind in ("tower", "core_tower"):

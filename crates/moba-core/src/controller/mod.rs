@@ -49,7 +49,7 @@ pub(crate) fn run_champion(game: &mut Game, id: UnitId, targets: &[Option<UnitId
     let Some(c) = u.champion() else {
         return;
     };
-    if c.recall_done_at.is_some() {
+    if c.recall_done_at.is_some() || game.casting(id).is_some() {
         stop(game, i);
         return;
     }
@@ -104,7 +104,7 @@ pub(crate) fn start_recall(game: &mut Game, seat: Seat) -> Result<(), Reject> {
     if c.recall_done_at.is_some() {
         return Ok(());
     }
-    if abilities::stunned_during(u, now) || u.dash.is_some() {
+    if abilities::stunned_during(u, now) || u.dash.is_some() || game.casting(u.id).is_some() {
         return Err(Reject::Disabled);
     }
     let channel = secs(b.controller.recall_secs * jungle::recall_time_factor(&b.jungle, u));

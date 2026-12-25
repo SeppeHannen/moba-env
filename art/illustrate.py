@@ -31,6 +31,25 @@ ITEMS = {
     "spirit_charm": ("64e4ae", "lotus"),
     "health_potion": ("f0325e", "bottle"),
     "sentry_ward": ("ec608e", "eye"),
+    "forge_hammer": ("ff9c43", "hammer"),
+    "gale_knife": ("65edf7", "fang"),
+    "sun_codex": ("ffbd4f", "book"),
+    "moon_chalice": ("8793ff", "bottle"),
+    "stone_guard": ("ce985a", "shield"),
+    "veil_hood": ("43dec8", "cloak"),
+    "rain_bell": ("40b8fc", "lotus"),
+    "wind_string": ("96e25d", "bow"),
+    "glass_dial": ("fcc578", "orbit"),
+    "rune_mail": ("9689fa", "plates"),
+    "ash_pike": ("ff7549", "arrow"),
+    "tempest_edge": ("4fffc3", "blade"),
+    "dawn_splitter": ("ffd465", "rift"),
+    "frost_lens": ("7fe8ff", "eye"),
+    "night_bloom": ("e56fff", "lotus"),
+    "spark_needle": ("fb72ad", "bolt"),
+    "ironroot": ("7ddba4", "plates"),
+    "tide_beacon": ("44dbfc", "wand"),
+    "blood_banner": ("ff567a", "rush"),
 }
 # The large interior facets keep a recognizable outline after downsampling.
 SHAPES = {
@@ -226,7 +245,7 @@ def main() -> None:
     with np.load(ASSETS / "figures.npz") as meshes:
         for key in ("gravel", "thorn", "vesper", "quill", "mender"):
             tiles[key] = portrait(meshes[key], (59, 196, 254))
-    atlas = Image.new("RGB", (9 * 96, 5 * 96))
+    atlas = Image.new("RGB", (9 * 96, ((len(tiles) + 8) // 9) * 96))
     positions = {}
     for i, (name, tile) in enumerate(tiles.items()):
         pos = (i % 9 * 96, i // 9 * 96)

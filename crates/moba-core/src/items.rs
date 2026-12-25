@@ -30,10 +30,29 @@ pub enum ItemId {
     SpiritCharm,
     HealthPotion,
     SentryWard,
+    ForgeHammer,
+    GaleKnife,
+    SunCodex,
+    MoonChalice,
+    StoneGuard,
+    VeilHood,
+    RainBell,
+    WindString,
+    GlassDial,
+    RuneMail,
+    AshPike,
+    TempestEdge,
+    DawnSplitter,
+    FrostLens,
+    NightBloom,
+    SparkNeedle,
+    Ironroot,
+    TideBeacon,
+    BloodBanner,
 }
 
 /// Every item the shop sells, in `ItemId::index()` order.
-pub const SHOP: [ItemId; 17] = [
+pub const SHOP: [ItemId; 36] = [
     ItemId::IronBlade,
     ItemId::ApprenticeTome,
     ItemId::QuickDagger,
@@ -51,9 +70,62 @@ pub const SHOP: [ItemId; 17] = [
     ItemId::SpiritCharm,
     ItemId::HealthPotion,
     ItemId::SentryWard,
+    ItemId::ForgeHammer,
+    ItemId::GaleKnife,
+    ItemId::SunCodex,
+    ItemId::MoonChalice,
+    ItemId::StoneGuard,
+    ItemId::VeilHood,
+    ItemId::RainBell,
+    ItemId::WindString,
+    ItemId::GlassDial,
+    ItemId::RuneMail,
+    ItemId::AshPike,
+    ItemId::TempestEdge,
+    ItemId::DawnSplitter,
+    ItemId::FrostLens,
+    ItemId::NightBloom,
+    ItemId::SparkNeedle,
+    ItemId::Ironroot,
+    ItemId::TideBeacon,
+    ItemId::BloodBanner,
 ];
 
 impl ItemId {
+    /// Direct ingredients, including repeated copies. Every edge goes to a cheaper item.
+    pub fn components(self) -> &'static [ItemId] {
+        use ItemId::*;
+        match self {
+            Warcleaver => &[ForgeHammer, IronBlade],
+            Stormbow => &[GaleKnife, WindString],
+            ArchmageStaff => &[SunCodex, ApprenticeTome],
+            FocusOrb => &[MoonChalice, GlassDial],
+            BastionPlate => &[StoneGuard, PaddedVest],
+            NullMantle => &[VeilHood, WovenCloak],
+            SpiritCharm => &[RainBell, VitalityGem],
+            ForgeHammer => &[IronBlade, IronBlade],
+            GaleKnife => &[IronBlade, QuickDagger],
+            SunCodex => &[ApprenticeTome, ApprenticeTome],
+            MoonChalice => &[ApprenticeTome, ManaCrystal],
+            StoneGuard => &[PaddedVest, VitalityGem],
+            VeilHood => &[WovenCloak, VitalityGem],
+            RainBell => &[VitalityGem],
+            WindString => &[QuickDagger, QuickDagger],
+            GlassDial => &[ManaCrystal],
+            RuneMail => &[PaddedVest, WovenCloak],
+            AshPike => &[ForgeHammer, StoneGuard],
+            TempestEdge => &[ForgeHammer, GaleKnife],
+            DawnSplitter => &[ForgeHammer, ForgeHammer],
+            FrostLens => &[SunCodex, VeilHood],
+            NightBloom => &[SunCodex, SunCodex],
+            SparkNeedle => &[SunCodex, WindString],
+            Ironroot => &[RuneMail, StoneGuard],
+            TideBeacon => &[RainBell, MoonChalice],
+            BloodBanner => &[GaleKnife, RainBell],
+            _ => &[],
+        }
+    }
+
     pub fn index(self) -> usize {
         self as usize
     }
@@ -96,41 +168,92 @@ pub(crate) fn persistent_mods(b: &Balance, u: &Unit) -> StatMods {
 }
 
 /// Whether `seat`'s champion may trade now: dead, or inside its own fountain.
-fn can_trade(game: &Game, seat: Seat) -> bool {
+pub fn can_trade(game: &Game, seat: Seat) -> bool {
     let me = game.champion(seat);
     !me.alive
         || me.pos.distance(game.map.fountains[seat.team().index()]) <= game.map.fountain_radius
 }
 
-/// Buys one `item`. Checks in order: `NotInShop`; `InvalidTarget` (a second pair of
-/// Boots); `NotEnoughGold`; `InventoryFull` (no stack room and no empty slot). A stack
-/// with room is filled before an empty slot is used.
+/// Remaining cost and inventory after reserving the ingredients for one purchase.
+pub(crate) struct Purchase {
+    pub cost: f32,
+    item: ItemId,
+    slots: [Option<ItemSlot>; SLOTS],
+}
+
+impl Purchase {
+    /// Prefer complete components before crediting their ingredients, once per copy.
+    fn reserve(&mut self, balance: &Balance, item: ItemId) {
+        for &component in item.components() {
+            if let Some(slot) = self
+                .slots
+                .iter_mut()
+                .find(|s| s.is_some_and(|s| s.id == component))
+            {
+                // All recipe components are non-stackable equipment.
+                *slot = None;
+                self.cost -= balance.item(component).cost;
+            } else {
+                self.reserve(balance, component);
+            }
+        }
+    }
+
+    /// Work on a copy so rejection never charges gold or consumes equipment.
+    pub(crate) fn quote(balance: &Balance, slots: [Option<ItemSlot>; SLOTS], item: ItemId) -> Self {
+        let mut purchase = Self {
+            item,
+            cost: balance.item(item).cost,
+            slots,
+        };
+        purchase.reserve(balance, item);
+        purchase
+    }
+
+    /// Check funds and space against the proposed inventory, without mutating the match.
+    pub(crate) fn complete(
+        &self,
+        balance: &Balance,
+        gold: f32,
+    ) -> Result<[Option<ItemSlot>; SLOTS], Reject> {
+        let item = self.item;
+        let mut slots = self.slots;
+        if item == ItemId::Boots && slots.iter().flatten().any(|s| s.id == item) {
+            return Err(Reject::InvalidTarget);
+        }
+        if gold < self.cost {
+            return Err(Reject::NotEnoughGold);
+        }
+        let limit = balance.item(item).max_stack;
+        let room = slots
+            .iter()
+            .position(|s| s.is_some_and(|s| s.id == item && s.count < limit));
+        let index = room
+            .or_else(|| slots.iter().position(Option::is_none))
+            .ok_or(Reject::InventoryFull)?;
+        slots[index]
+            .get_or_insert(ItemSlot { id: item, count: 0 })
+            .count += 1;
+        Ok(slots)
+    }
+}
+
+/// Price shown to this player, even when away from the fountain.
+pub fn price(game: &Game, seat: Seat, item: ItemId) -> f32 {
+    Purchase::quote(game.balance(), game.champion_state(seat).items, item).cost
+}
+
+/// Combine ingredients and buy one item atomically, filling existing stacks first.
 pub(crate) fn buy(game: &mut Game, seat: Seat, item: ItemId) -> Result<(), Reject> {
     if !can_trade(game, seat) {
         return Err(Reject::NotInShop);
     }
-    let def = game.balance().item(item).clone();
-    let c = game.champion_state(seat);
-    if item == ItemId::Boots && c.items.iter().flatten().any(|s| s.id == item) {
-        return Err(Reject::InvalidTarget);
-    }
-    if c.gold < def.cost {
-        return Err(Reject::NotEnoughGold);
-    }
-    let room = c
-        .items
-        .iter()
-        .position(|s| s.is_some_and(|s| s.id == item && s.count < def.max_stack));
-    let empty = c.items.iter().position(Option::is_none);
-    let Some(index) = room.or(empty) else {
-        return Err(Reject::InventoryFull);
-    };
+    let champion = game.champion_state(seat);
+    let purchase = Purchase::quote(game.balance(), champion.items, item);
+    let slots = purchase.complete(game.balance(), champion.gold)?;
     change_inventory(game, seat, |c| {
-        c.gold -= def.cost;
-        match &mut c.items[index] {
-            Some(slot) => slot.count += 1,
-            slot => *slot = Some(ItemSlot { id: item, count: 1 }),
-        }
+        c.gold -= purchase.cost;
+        c.items = slots;
     });
     Ok(())
 }
@@ -275,6 +398,57 @@ mod tests {
         assert_eq!(b.item(ItemId::HealthPotion).max_stack, 5);
         assert_eq!(b.item(ItemId::SentryWard).max_stack, 2);
         assert_eq!(b.item(ItemId::SentryWard).cost, 75.0);
+    }
+
+    #[test]
+    fn recipe_edges_are_acyclic_and_equipment_credit_never_exceeds_price() {
+        let balance = Balance::default();
+        for item in SHOP {
+            let mut total = 0.0;
+            for &component in item.components() {
+                let def = balance.item(component);
+                assert_eq!(def.max_stack, 1);
+                total += def.cost;
+            }
+            assert!(total < balance.item(item).cost);
+        }
+    }
+
+    #[test]
+    fn full_inventory_combines_nested_components_once_or_changes_nothing() {
+        use ItemId::*;
+        let mut game = at_shop();
+        set_gold(&mut game, 10000.0);
+        for id in [
+            ForgeHammer,
+            IronBlade,
+            Boots,
+            HealthPotion,
+            ManaCrystal,
+            WovenCloak,
+        ] {
+            buy(&mut game, id).unwrap();
+        }
+        let cost = price(&game, S0, DawnSplitter);
+        assert_eq!(cost, 3200.0 - 1050.0 - 400.0);
+        let before = state(&game).items;
+        set_gold(&mut game, cost - 1.0);
+        assert_eq!(buy(&mut game, DawnSplitter), Err(Reject::NotEnoughGold));
+        assert_eq!(state(&game).items, before);
+        assert_eq!(state(&game).gold, cost - 1.0);
+        set_gold(&mut game, cost);
+        buy(&mut game, DawnSplitter).unwrap();
+        let after = state(&game).items;
+        assert_eq!(state(&game).gold, 0.0);
+        assert_eq!(after[0].unwrap().id, DawnSplitter);
+        assert_eq!(after[1], None);
+        assert_eq!(after[2..], before[2..]);
+        assert_eq!(item_mods(game.balance(), game.champion(S0)).flat.ad, 65.0);
+        sell(&mut game, DawnSplitter).unwrap();
+        assert_close(
+            state(&game).gold,
+            3200.0 * game.balance().shop.sell_refund_frac,
+        );
     }
 
     #[test]

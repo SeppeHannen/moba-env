@@ -6,9 +6,11 @@ from typing import TextIO
 
 from moba_env.arena.baseline import LaneBot
 from moba_env.arena.camera import Point
-from moba_env.arena.controls import Input, Inputs, aim, shop_slot, tap
+from moba_env.arena.controls import Input, Inputs, aim, tap
+from moba_env.arena.layout import Box
 from moba_env.arena.match import Match, Settings
 from moba_env.arena.recording import Recorder, live
+from moba_env.arena.shop import Shop, shop_slot
 
 
 def learn(key: str) -> Inputs:
@@ -46,6 +48,12 @@ def drill(name: str, stream: TextIO, seconds: int) -> Iterator[tuple[Match, dict
     recorder.finish(match)
 
 
+def click(box: Box, button: str = "mouse1") -> Inputs:
+    """Aim at the displayed center of a shop control."""
+    x, y, width, height = box
+    return aim((x + width / 2, y + height / 2), button)
+
+
 def support(stream: TextIO) -> None:
     """Aim each team's support at a real ally and exercise summoners and wards."""
     for match, batch in drill("support", stream, 4):
@@ -63,6 +71,21 @@ def support(stream: TextIO) -> None:
             batch[2] = aim((520, 240), "t") + aim((451, 268), "y")
         if match.tick == 32:
             batch[2] = tap("p")
+        if match.tick in (35, 40, 45, 50):
+            view = match.view(2)
+            shop = Shop(match.settings.display, match.terrain, view.player, view.shop)
+            if match.tick == 35:
+                batch[2] = click(shop.filters["ad"])
+            elif match.tick == 40:
+                batch[2] = click(shop.filters["attack_speed"])
+            elif match.tick == 45:
+                batch[2] = click(
+                    next(t.box for t in shop.catalog if t.item.identifier == "stormbow")
+                )
+            else:
+                batch[2] = click(
+                    next(t.box for t in shop.tree if t.item.identifier == "iron_blade"), "mouse3"
+                )
 
 
 def duel(stream: TextIO) -> None:
@@ -120,8 +143,7 @@ def jungle(stream: TextIO) -> None:
 def buy(match: Match, name: str) -> Inputs:
     """Click a catalog item at the fountain."""
     index = next(i for i, item in enumerate(match.terrain.items) if item.identifier == name)
-    x, y, w, h = shop_slot(match.settings.display, index)
-    return tap("p") + aim((x + w / 2, y + h / 2), "mouse1") + tap("p")
+    return tap("p") + click(shop_slot(match.settings.display, index), "mouse3") + tap("p")
 
 
 def expedition(stream: TextIO) -> None:
@@ -237,12 +259,13 @@ def skirmish(stream: TextIO) -> None:
         tick = match.tick
         if tick == 0:
             batch[0] = learn("q") + travel(match, (5750.0, 5750.0))
-            batch[5] = learn("w") + travel(match, (5900.0, 5900.0))
+            batch[5] = learn("w") + buy(match, "iron_blade") + travel(match, (5900.0, 5900.0))
             batch[1] = learn("q") + travel(match, (5530.0, 5620.0))
         if tick == 600:
             view = match.view(0)
             victim = next(u for u in view.player.entities if u.seat == 5)
-            batch[0] = tap("q") + aim(view.camera.project(victim.position), "mouse3")
+            target = view.camera.project(victim.position)
+            batch[0] = aim(target, "mouse1") + tap("q") + aim(target, "mouse3")
             batch[5] = tap("w")
         if tick == 635:
             batch[5] = travel(match, (6750.0, 6750.0))
@@ -281,10 +304,10 @@ def lineup(stream: TextIO) -> None:
 
 def armory(stream: TextIO) -> None:
     """Buy and sell every item at the fountain using saved passive gold."""
-    for match, batch in drill("armory", stream, 1200):
-        if 22500 <= match.tick < 22540:
-            offset = match.tick - 22500
-            for index, item in enumerate(match.terrain.items):
+    for match, batch in drill("armory", stream, 1400):
+        if 27000 <= match.tick:
+            offset = match.tick - 27000
+            for index, item in enumerate(reversed(match.terrain.items)):
                 seat = index % 10
                 start = index // 10 * 20
                 if offset == start:

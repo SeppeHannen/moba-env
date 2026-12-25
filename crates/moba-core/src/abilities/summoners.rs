@@ -101,7 +101,7 @@ pub(crate) fn cast_summoner(
     if game.tick < ready_at {
         return Err(Reject::OnCooldown);
     }
-    if moves && move_pending(game, me) {
+    if moves && (move_pending(game, me) || game.casting(me.id).is_some()) {
         return Err(Reject::Disabled);
     }
     let target = match (spell, target) {

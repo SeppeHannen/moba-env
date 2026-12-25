@@ -47,7 +47,7 @@ pub use types::*;
 /// that plays them differently says so instead of failing to reproduce it. Bump it
 /// together with `GOLDEN_SEED1_HASH` in `tests/full_game.rs`, whose test holds the two
 /// together; the balance and the map have versions of their own besides.
-pub const RULES_VERSION: u32 = 1;
+pub const RULES_VERSION: u32 = 2;
 
 /// The README's Rust examples, run as doctests so they cannot fall out of date.
 #[cfg(doctest)]

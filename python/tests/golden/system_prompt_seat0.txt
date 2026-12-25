@@ -5,7 +5,7 @@ Rules:
 Map: 12000 by 12000, x to the right and y up. Blue's base is bottom-left, red's top-right. Top lane runs up the left edge and along the top edge, mid lane along the diagonal between the bases, bot lane along the bottom edge and up the right edge. The river crosses from top-left to bottom-right through the map center, the titan pit on its top-left stretch and the ember pit on its bottom-right one. Each team's jungle lies between its lanes and the river, split by mid lane.
 Structures: in each lane each team has an outer, an inner, and a base tower, then a barracks; behind them stand its core towers and its core. A structure takes damage only while vulnerable: a tower once the one before it in its lane is down, a barracks once its lane's base tower is down, the core towers while any barracks of their team is down, the core once its core towers are all down. Destroy the enemy core to win. A destroyed barracks comes back 4:00 later; while it is down, the other team's waves in its lane each bring a super minion. At the time cap, 40:00, more structures destroyed wins, then more gold earned.
 Towers shoot enemies within 775: first an enemy champion in range that hit a champion of the tower's team in range in the last 2 s, else the tower's current target, else the nearest enemy minion, else the nearest enemy champion. Each further shot in a row at a champion deals 40% more, up to +120%.
-Your fountain restores 10% of max HP and mana per second within 600 of it; the enemy fountain deals 1000 true damage per second there. You buy and sell only in your fountain or while dead; selling refunds 70%. You have 6 item slots, and Boots can't be bought while you own Boots. A Health Potion restores 120 HP over 15 s.
+Your fountain restores 10% of max HP and mana per second within 600 of it; the enemy fountain deals 1000 true damage per second there. You buy and sell only in your fountain or while dead; selling refunds 70%. Buying an upgrade consumes owned components at full credit, including parts of missing components. You have 6 item slots, and Boots can't be bought while you own Boots. A Health Potion restores 120 HP over 15 s.
 Minions: every 30 s from 0:45 a wave leaves each base in every lane: 3 melee and 2 casters, and a siege minion every 3rd wave (every 2nd from 20:00). They walk their lane and attack enemies near them, first an enemy champion that hit a champion of their team nearby in the last 2 s.
 Gold: 500 at the start, 3 per second from 1:00, the last hit on an enemy minion (caster 16, melee 26, siege 75, super 80), 500 for a champion kill and 150 split among its assists, and 150 for a tower and 50 for a barracks to every member of the team. Experience comes from enemy minions dying within 1400 of you (65% each when champions share it) and from kills.
 Levels: each level up to 18 gives a skill point. A rank needs a level: Q, W, and E ranks 1/2/3/4/5 need levels 1/3/5/7/9, R ranks 1/2/3 need levels 6/11/16.
@@ -57,15 +57,34 @@ Woven Cloak 400: +100 mr
 Vitality Gem 400: +750 max hp
 Mana Crystal 350: +250 max mana
 Boots 300: +45 move speed
-Warcleaver 3000: +50 ad, +15 ability haste
-Stormbow 2800: +25 ad, +35% attack speed
-Archmage Staff 3000: +90 ap, +15 ability haste
-Focus Orb 2600: +400 max mana, +60 ap, +20 ability haste
-Bastion Plate 2800: +2000 max hp, +225 armor
-Null Mantle 2800: +1750 max hp, +250 mr
-Spirit Charm 2000: +1250 max hp, +3 mana regen, +20 ability haste
+Warcleaver 3000 (from Forge Hammer + Iron Blade): +50 ad, +15 ability haste
+Stormbow 2800 (from Gale Knife + Wind String): +25 ad, +35% attack speed
+Archmage Staff 3000 (from Sun Codex + Apprentice Tome): +90 ap, +15 ability haste
+Focus Orb 2600 (from Moon Chalice + Glass Dial): +400 max mana, +60 ap, +20 ability haste
+Bastion Plate 2800 (from Stone Guard + Padded Vest): +2000 max hp, +225 armor
+Null Mantle 2800 (from Veil Hood + Woven Cloak): +1750 max hp, +250 mr
+Spirit Charm 2000 (from Rain Bell + Vitality Gem): +1250 max hp, +3 mana regen, +20 ability haste
 Health Potion 50, stacks to 5: drunk with use_potion
 Sentry Ward 75, stacks to 2: placed with place_ward kind sentry
+Forge Hammer 1050 (from Iron Blade + Iron Blade): +25 ad
+Gale Knife 950 (from Iron Blade + Quick Dagger): +12 ad, +20% attack speed
+Sun Codex 1100 (from Apprentice Tome + Apprentice Tome): +50 ap
+Moon Chalice 1000 (from Apprentice Tome + Mana Crystal): +300 max mana, +25 ap
+Stone Guard 950 (from Padded Vest + Vitality Gem): +800 max hp, +100 armor
+Veil Hood 1050 (from Woven Cloak + Vitality Gem): +800 max hp, +110 mr
+Rain Bell 950 (from Vitality Gem): +750 max hp, +2 mana regen
+Wind String 850 (from Quick Dagger + Quick Dagger): +30% attack speed
+Glass Dial 800 (from Mana Crystal): +250 max mana, +10 ability haste
+Rune Mail 900 (from Padded Vest + Woven Cloak): +90 armor, +100 mr
+Ash Pike 2850 (from Forge Hammer + Stone Guard): +1000 max hp, +40 ad, +100 armor
+Tempest Edge 2950 (from Forge Hammer + Gale Knife): +40 ad, +30% attack speed
+Dawn Splitter 3200 (from Forge Hammer + Forge Hammer): +65 ad
+Frost Lens 2800 (from Sun Codex + Veil Hood): +900 max hp, +65 ap, +110 mr
+Night Bloom 3100 (from Sun Codex + Sun Codex): +110 ap
+Spark Needle 2700 (from Sun Codex + Wind String): +55 ap, +40% attack speed
+Ironroot 2700 (from Rune Mail + Stone Guard): +1000 max hp, +190 armor, +125 mr
+Tide Beacon 2350 (from Rain Bell + Moon Chalice): +800 max hp, +350 max mana, +4 mana regen, +35 ap
+Blood Banner 2550 (from Gale Knife + Rain Bell): +1650 max hp, +3 mana regen, +20 ad, +20% attack speed
 Landmarks (a name works wherever a point does; camp names end in camp):
 blue fountain (600, 600)
 red fountain (11400, 11400)
