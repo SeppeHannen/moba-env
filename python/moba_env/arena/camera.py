@@ -29,14 +29,19 @@ class Display(Struct, frozen=True, forbid_unknown_fields=True):
         x, y = point
         return 0 <= x < self.width and 0 <= y < self.height
 
+    @property
+    def minimap_side(self) -> float:
+        """Share the exact inset size across placement, drawing and picking."""
+        return self.height * 0.265
+
     def minimap(self, point: Point, size: float) -> Point:
         """Map a ground point onto the square inset."""
-        side = self.height * 0.265
+        side = self.minimap_side
         return self.width - side * (1 - point[0] / size), self.height - side * point[1] / size
 
     def map_click(self, point: Point, size: float) -> Point | None:
         """Return a minimap click's destination when inside the inset."""
-        side = self.height * 0.265
+        side = self.minimap_side
         x, y = (self.width - point[0]) / side, (self.height - point[1]) / side
         return ((1 - x) * size, y * size) if x <= 1 and y <= 1 else None
 

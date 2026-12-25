@@ -7,6 +7,7 @@ from msgspec import Struct
 
 from .camera import Camera, Display, Point
 from .layout import Layout, contains
+from .nameplates import health_strip
 from .shop import Shop
 from .view import Entity, Feedback, Map, Player, ShopState, View, Wire
 
@@ -99,7 +100,7 @@ def body_hit(view: View, unit: Entity) -> tuple[float, float, float]:
 def pick(
     view: View, friendly: bool = False, *, kinds: tuple[str, ...] = (), exclude_self: bool = False
 ) -> Entity | None:
-    """Prefer a direct body hit, then a stacked bar, then the nearest forgiving rim."""
+    """Honor a painted health strip before testing body, name and forgiving rim."""
     if not view.scene_pixel(view.cursor):
         return None
     if view.champions_only and (not kinds or "champion" in kinds):
@@ -117,6 +118,8 @@ def pick(
         distance, radius, padding = body_hit(view, unit)
         x, y = bars[unit.identity]
         dx, dy = abs(view.cursor[0] - x), view.cursor[1] - y
+        if contains(health_strip(unit, (x, y), scale), view.cursor):
+            return unit
         if distance <= radius:
             hits.append((0, distance, unit.identity, unit))
         elif (

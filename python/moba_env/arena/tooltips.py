@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from textwrap import wrap
 from typing import NamedTuple
 
-from .view import Ability, SpellAmount
+from .layout import Box, Layout, contains
+from .view import Ability, SpellAmount, SummonerSpell, View
 
 AMOUNTS = {
     "magic": "Magic damage",
@@ -23,22 +24,30 @@ STAT_NAMES = {
 BONUSES = {
     "armor": "Armor",
     "minion_heal": "Minion heal",
-    "champion_or_monster_heal": "Hero/monster",
+    "champion_or_monster_heal": "Champ/monster heal",
 }
 
 
-class RankChange(NamedTuple):
+class RankRow(NamedTuple):
     label: str
-    current: str
-    upgraded: str
+    cells: tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class SpellTooltip:
-    heading: str
-    amount: SpellAmount | None
+    slot: str
+    name: str
+    status: str
+    timing: str
     lines: tuple[str, ...]
-    changes: tuple[RankChange, ...] = ()
+    amount: SpellAmount | None
+    rank: int
+    rows: tuple[RankRow, ...]
+
+
+def number(value: float) -> str:
+    """Keep fractional stats readable without changing the underlying values."""
+    return f"{value:.2f}".rstrip("0").rstrip(".")
 
 
 def spell_formula(amount: SpellAmount) -> tuple[str, ...]:
@@ -46,60 +55,109 @@ def spell_formula(amount: SpellAmount) -> tuple[str, ...]:
     stat = STAT_NAMES[amount.stat]
     label = AMOUNTS[amount.kind]
     lines = [
-        f"{label}    {amount.base:g} + {amount.ratio:g} × {amount.stat_value:g} {stat} = {amount.total:g}"
+        f"{label}    {amount.base:g} + {amount.ratio:g} × {number(amount.stat_value)} {stat} = {number(amount.total)}"
     ]
     if amount.pulses > 1:
-        lines.append(f"{amount.pulses} pulses   ·   {amount.per_pulse:g} per pulse")
+        lines.append(f"{amount.pulses} pulses   ·   {number(amount.per_pulse)} per pulse")
     if amount.missing_health_ratio:
         lines.append(f"Plus {amount.missing_health_ratio:g} × target's missing HP on contact")
     return tuple(lines)
 
 
-def rank_changes(ability: Ability) -> tuple[RankChange, ...]:
-    """Compare only values changed by one point, holding equipment and level fixed."""
-    after = ability.next_rank
-    if after is None:
-        return ()
-    changes = [RankChange(f"Lv {ability.required_level}", "Now", f"Rank {ability.rank + 1}")]
-    before = ability.amount
-    if before and after.amount:
-        if before.total != after.amount.total:
-            label = AMOUNTS[before.kind] if before.kind in ("healing", "shield") else "Damage"
-            changes.append(RankChange(label, f"{before.total:g}", f"{after.amount.total:g}"))
-        if before.missing_health_ratio != after.amount.missing_health_ratio:
-            changes.append(
-                RankChange(
-                    "Missing HP",
-                    f"{before.missing_health_ratio:.0%}",
-                    f"{after.amount.missing_health_ratio:.0%}",
-                )
+def rank_rows(ability: Ability) -> tuple[RankRow, ...]:
+    """Keep a single column per rank even before learning and after maxing the spell."""
+    ranks = ability.progression
+    rows = [
+        RankRow("Rank", tuple(str(r.rank) for r in ranks)),
+        RankRow("Required level", tuple(map(str, ability.guide.rank_levels))),
+    ]
+    if ability.amount:
+        amounts = tuple(r.amount for r in ranks if r.amount is not None)
+        rows.append(RankRow(AMOUNTS[ability.amount.kind], tuple(number(a.total) for a in amounts)))
+        if ability.amount.missing_health_ratio:
+            rows.append(
+                RankRow("Missing HP", tuple(f"{a.missing_health_ratio:.0%}" for a in amounts))
             )
-    for name, value in ability.bonuses.items():
-        if value != after.bonuses[name]:
-            changes.append(RankChange(BONUSES[name], f"{value:g}", f"{after.bonuses[name]:g}"))
-    if ability.duration != after.duration:
-        changes.append(RankChange("Cooldown", f"{ability.duration:g}s", f"{after.duration:g}s"))
-    if ability.mana != after.mana:
-        changes.append(RankChange("Mana", f"{ability.mana:g}", f"{after.mana:g}"))
-    return tuple(changes)
+    for key in ability.bonuses:
+        rows.append(RankRow(BONUSES[key], tuple(number(r.bonuses[key]) for r in ranks)))
+    rows.append(RankRow("Cooldown", tuple(f"{r.duration:g}s" for r in ranks)))
+    rows.append(RankRow("Mana", tuple(number(r.mana) for r in ranks)))
+    return tuple(rows)
 
 
 def ability_tooltip(ability: Ability, extended: bool) -> SpellTooltip:
-    """Distinguish learning, upgrading and max rank. Shift expands the catalog."""
-    timing = f"{ability.cast_ticks / 20:g}s cast" if ability.cast_ticks else "Instant"
-    rank = f"Rank {ability.rank}" if ability.rank else "Rank 1 preview"
-    if ability.required_level is None:
-        rank += " (max)"
-    elif not ability.rank:
-        rank += f" at Lv {ability.required_level}"
-    heading = f"{ability.slot}  {ability.name}  ·  {rank}  ·  {ability.mana:g} MP  ·  {ability.duration:g}s CD"
-    details = [timing]
+    """Put the current calculation above the same complete table at every rank."""
+    timing = [f"{ability.cast_ticks / 20:g}s cast" if ability.cast_ticks else "Instant"]
     if ability.reach:
-        details.append(f"Range {ability.reach:g}")
-    if not ability.next_rank:
-        details.extend(f"{BONUSES[name]} {value:g}" for name, value in ability.bonuses.items())
-    if not extended:
-        details.append("Shift for details")
+        timing.append(f"Range {ability.reach:g}")
+    status = f"Rank {ability.rank} / {len(ability.progression)}"
+    if not ability.rank:
+        status = "Rank 1 preview"
+    elif ability.required_level is None:
+        status = "Max rank"
     description = ability.description if extended else ability.guide.summary
-    lines = ("  ·  ".join(details), *wrap(description, 58))
-    return SpellTooltip(heading, ability.amount, lines, rank_changes(ability))
+    return SpellTooltip(
+        ability.slot,
+        ability.name,
+        status,
+        "   ·   ".join(timing),
+        tuple(wrap(description, 63)),
+        ability.amount,
+        ability.rank,
+        rank_rows(ability),
+    )
+
+
+def summoner_tooltip(spell: SummonerSpell, level: int, description: str) -> SpellTooltip:
+    """Show the summoner's level-scaled effect without a champion rank table."""
+    return SpellTooltip(
+        spell.slot,
+        spell.name.title(),
+        f"Level {level}",
+        "Summoner spell",
+        tuple(wrap(description, 63)),
+        spell.amount,
+        0,
+        (),
+    )
+
+
+def hovered_ability(view: View) -> SpellTooltip | None:
+    """Resolve the same ability or upgrade hover for HUD painting and label masks."""
+    if view.shopping or "tab" in view.held:
+        return None
+    layout = Layout(view.camera.display)
+    for index, ability in enumerate(view.player.abilities):
+        hover = contains(layout.skill(index), view.cursor)
+        upgrade = view.player.can_upgrade(ability) and contains(layout.upgrade(index), view.cursor)
+        if hover or upgrade:
+            return ability_tooltip(ability, "shift" in view.held)
+    return None
+
+
+def tooltip_bottom(view: View) -> float:
+    """Reserve room above the skill tray for cast and recall bars."""
+    offset = 102
+    player = view.player
+    if player.champion.motion and player.champion.motion.casting:
+        offset += 28
+    if player.recall is not None:
+        offset += 50
+    height = view.camera.display.height
+    return height - offset * height / 540
+
+
+def spell_bounds(view: View, card: SpellTooltip) -> Box:
+    """Fit the complete tooltip above the tray without needing a graphics context."""
+    display = view.camera.display
+    formula = spell_formula(card.amount) if card.amount else ()
+    height = 67 + len(card.lines) * 17 + len(formula) * 23 + len(card.rows) * 18
+    bottom = tooltip_bottom(view)
+    scale = min(max(display.height / 540, 0.46), bottom / height)
+    width = round(460 * scale)
+    return (
+        (display.width - width) // 2,
+        round(bottom - height * scale),
+        width,
+        round(height * scale),
+    )

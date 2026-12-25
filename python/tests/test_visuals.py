@@ -245,6 +245,13 @@ def test_spell_amounts_follow_equipment_and_frozen_frames() -> None:
     bolt, well, blink, starfall = pair.vector.player.abilities
     assert bolt.rank == 1 and bolt.amount and bolt.amount.stat_value == 25
     assert bolt.amount.total == 194.5 and bolt.amount.kind == "magic"
+    assert [r.amount.total for r in bolt.progression if r.amount] == [
+        194.5,
+        279.5,
+        359.5,
+        384.5,
+        409.5,
+    ]
     assert spell_formula(bolt.amount) == ("Magic damage    190 + 0.18 × 25 AP = 194.5",)
     assert well.amount and well.amount.total == 168.75
     assert blink.amount is None
@@ -304,7 +311,7 @@ def test_upgrade_grid_and_mana_badges() -> None:
     import pygame
 
     from moba_env.arena.hud import INK, MANA, Hud
-    from moba_env.arena.tooltips import ability_tooltip, rank_changes
+    from moba_env.arena.tooltips import ability_tooltip, rank_rows
 
     game = Match(Settings())
     layout = Layout(game.settings.display)
@@ -331,16 +338,92 @@ def test_upgrade_grid_and_mana_badges() -> None:
     assert image.get_at((480, 370))[:3] != (0, 0, 0)
     game.step({2: tap("mouse1")})
     bolt = game.view(2).player.abilities[0]
-    assert rank_changes(bolt) == (
-        ("Lv 3", "Now", "Rank 2"),
-        ("Damage", "190", "275"),
-        ("Cooldown", "6s", "5.5s"),
-        ("Mana", "50", "55"),
-    )
+    assert dict(rank_rows(bolt)) == {
+        "Rank": ("1", "2", "3", "4", "5"),
+        "Required level": ("1", "3", "5", "7", "9"),
+        "Magic damage": ("190", "275", "355", "380", "405"),
+        "Cooldown": ("6s", "5.5s", "5s", "4.5s", "4s"),
+        "Mana": ("50", "55", "60", "65", "70"),
+    }
     assert len(ability_tooltip(bolt, False).lines) < len(ability_tooltip(bolt, True).lines)
-    x, y, w, h = layout.upgrade(1)
-    game.step({seat: aim((x + w / 2, y + h / 2), "mouse1") for seat in (0, 1, 3, 4)})
-    assert ("Armor", "10", "12.5") in rank_changes(game.view(0).player.abilities[1])
-    assert ("Minion heal", "8", "11") in rank_changes(game.view(1).player.abilities[1])
-    assert len(rank_changes(game.view(3).player.abilities[1])) == 2
-    assert ("Healing", "18", "24") in rank_changes(game.view(4).player.abilities[1])
+    for seat in range(5):
+        for skill in game.view(seat).player.abilities:
+            rows = rank_rows(skill)
+            assert all(len(row.cells) == len(skill.guide.rank_levels) for row in rows)
+            assert [r.rank for r in skill.progression] == list(
+                range(1, len(skill.guide.rank_levels) + 1)
+            )
+    gravel, thorn, _, quill, mender = [game.view(i).player.abilities for i in range(5)]
+    assert dict(rank_rows(gravel[1]))["Armor"] == ("10", "12.5", "15", "17.5", "20")
+    assert dict(rank_rows(thorn[1]))["Minion heal"] == ("8", "11", "14", "17", "20")
+    assert dict(rank_rows(thorn[3]))["Missing HP"] == ("20%", "25%", "30%")
+    assert dict(rank_rows(quill[1]))["Mana"] == ("40",) * 5
+    assert dict(rank_rows(mender[1]))["Healing"] == ("18", "24", "30", "36", "42")
+
+
+@pytest.mark.parametrize("display", [Display(320, 180), Display(), Display(1280, 720)])
+def test_crowded_health_bars_keep_their_owners(display: Display) -> None:
+    """Recreate a brawl and check the health labels, rendered footprint and mouse target."""
+    from dataclasses import replace
+    from itertools import combinations
+
+    import pygame
+
+    from moba_env.arena.controls import pick
+    from moba_env.arena.nameplates import body_bounds, plate
+    from moba_env.arena.view import Entity
+
+    view = Match(Settings(display=display)).view(2)
+    scale = display.height / 540
+    units = []
+    for i, (x, y) in enumerate(
+        (
+            (786, 250),
+            (826, 218),
+            (811, 219),
+            (775, 204),
+            (839, 255),
+            (803, 250),
+            (845, 230),
+            (779, 229),
+        )
+    ):
+        point = view.camera.ground((x * display.width / 1280, y * display.height / 720))
+        if i < 2:
+            unit = replace(
+                view.player.champion, position=point, team="red", identity=i + 1, lift=45 * i
+            )
+        else:
+            unit = Entity(i + 1, "minion", "melee", "red", point, i * 10, 100)
+        units.append(unit)
+    crowd = replace(view, player=replace(view.player, entities=tuple(units)))
+    bars = crowd.bar_positions()
+    bodies = [pygame.Rect(body_bounds(crowd.camera, u)) for u in units]
+    rectangles = [pygame.Rect(plate(u, scale).bounds(bars[u.identity])) for u in units]
+    assert all(not a.colliderect(b) for a, b in combinations(rectangles, 2))
+    assert all(rect.collidelist(bodies) == -1 for rect in rectangles)
+    assert all(rect.collidelist(list(crowd.panels)) == -1 for rect in rectangles)
+    targets = {target.identity: target for target in labels(crowd).units}
+    for unit in units:
+        center = bars[unit.identity]
+        assert pick(replace(crowd, cursor=center)) == unit
+        assert targets[unit.identity].bar == center
+        assert targets[unit.identity].health == unit.fraction
+    reversed_view = replace(view, player=replace(view.player, entities=tuple(reversed(units))))
+    assert reversed_view.bar_positions() == bars
+
+
+def test_rank_card_masks_covered_training_targets() -> None:
+    """A covered unit remains in team vision without receiving a visible label."""
+    from dataclasses import replace
+
+    view = Match(Settings()).view(2)
+    x, y, w, h = Layout(view.camera.display).skill(0)
+    position = view.camera.ground((480, 370))
+    unit = replace(view.player.champion, position=position)
+    scene = replace(view, player=replace(view.player, entities=(unit,)))
+    (shown,) = labels(scene).units
+    (hidden,) = labels(replace(scene, cursor=(x + w / 2, y + h / 2))).units
+    assert shown.health_visible and shown.position_visible
+    assert hidden.bar == shown.bar
+    assert not hidden.health_visible and not hidden.position_visible

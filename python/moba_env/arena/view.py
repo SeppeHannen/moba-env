@@ -1,12 +1,14 @@
 """Typed player data. Only this boundary reads engine observation dictionaries."""
 
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any, Literal, NamedTuple
 
 from moba_env._core import Engine
 
 from .camera import Camera, Point
-from .layout import Layout
+from .layout import Box, Layout, contains
+from .nameplates import arrange
 
 Wire = dict[str, Any]
 
@@ -41,6 +43,7 @@ class SummonerSpell(NamedTuple):
 class RankValues:
     """Cost, cooldown in seconds, and raw effects at one rank and fixed caster stats."""
 
+    rank: int
     mana: float
     duration: float
     amount: SpellAmount | None
@@ -70,7 +73,12 @@ class Ability:
     amount: SpellAmount | None
     bonuses: dict[str, float]
     guide: AbilityGuide
-    next_rank: RankValues | None
+    progression: tuple[RankValues, ...]
+
+    @property
+    def next_rank(self) -> RankValues | None:
+        """Return the upgrade for a learned ability below its maximum rank."""
+        return self.progression[self.rank] if 0 < self.rank < len(self.progression) else None
 
     @property
     def required_level(self) -> int | None:
@@ -332,46 +340,19 @@ class View:
             (u for u in self.player.entities if u.identity == self.selected and u.health > 0), None
         )
 
+    @cached_property
+    def panels(self) -> tuple[Box, ...]:
+        """Reserve the current HUD rectangles for labels and pointer checks."""
+        return Layout(self.camera.display).panels(self.selected is not None)
+
+    @cached_property
+    def _bars(self) -> dict[int, Point]:
+        """Compute the layout once per immutable camera and player snapshot."""
+        return arrange(self)
+
     def bar_positions(self) -> dict[int, Point]:
-        """Stack crowded health bars once using the same layout for labels and pixels."""
-        screen = self.camera.display
-        scale = screen.height / 540
-        units = [
-            u
-            for u in self.player.entities
-            if u.health > 0 and screen.contains(self.camera.project(u.position))
-        ]
-        positions: dict[int, Point] = {}
-        occupied: list[tuple[float, float, float, float]] = []
-        # Keep a champion's nameplate together. Displace later bars only far enough
-        # to clear the whole occupied rectangle, including the windup stripe.
-        for unit in sorted(units, key=lambda u: (u.kind != "champion", -u.position[1], u.identity)):
-            x, y = self.bar_anchor(unit)
-            radius = unit.bar_width * scale / 2
-            above = (21 if unit.kind == "champion" else 5) * scale
-            below = (10 if unit.kind == "champion" else 6) * scale
-            x = max(radius + 1, min(screen.width - radius - 1, x))
-            y = max(above, y)
-            intervals = sorted(
-                (top - below, bottom + above)
-                for left, top, right, bottom in occupied
-                if x - radius < right and x + radius > left
-            )
-            high = low = y
-            for top, bottom in reversed(intervals):
-                if top < high < bottom:
-                    high = top
-            for top, bottom in intervals:
-                if top < low < bottom:
-                    low = bottom
-            y = (
-                high
-                if high >= above and (low - y > y - high or low + below > screen.height)
-                else low
-            )
-            occupied.append((x - radius, y - above, x + radius, y + below))
-            positions[unit.identity] = (x, y)
-        return positions
+        """Return independent positions for the HUD, pointer and reconstruction labels."""
+        return self._bars.copy()
 
     def bar_anchor(self, unit: Entity) -> Point:
         """Return the shared screen anchor for the health bar and training label."""
@@ -385,7 +366,7 @@ class View:
             display.contains(point)
             and not self.shopping
             and "tab" not in self.held
-            and not Layout(display).blocked(point, self.selected is not None)
+            and not any(contains(box, point) for box in self.panels)
         )
 
     def on_screen(self, unit: Entity) -> bool:
@@ -557,41 +538,42 @@ def read_amount(row: Wire | None) -> SpellAmount | None:
 
 
 def skills(me: Wire, kit: Wire, terrain: Map, previews: Wire) -> tuple[Ability, ...]:
-    """Pair slots with live costs, timers and the next legal rank at identical stats."""
+    """Pair slots with live costs, timers and every rank at identical caster stats."""
     abilities = []
     for entry, rank, cooldown in zip(
         kit["abilities"], me["ranks"], me["cooldowns_secs"], strict=True
     ):
         name, slot = entry["name"], entry["slot"]
         shape = terrain.shapes[name]
-        current = previews[slot]["current"]
-        upcoming = previews[slot]["next_rank"]
-        next_rank = None
-        if upcoming is not None:
-            next_rank = RankValues(
-                upcoming["mana"],
-                upcoming["duration"],
-                read_amount(upcoming["amount"]),
-                upcoming["bonuses"],
+        progression = tuple(
+            RankValues(
+                row["rank"],
+                row["mana"],
+                row["duration"],
+                read_amount(row["amount"]),
+                row["bonuses"],
             )
+            for row in previews[slot]
+        )
+        current = progression[max(rank, 1) - 1]
         abilities.append(
             Ability(
-                slot,
-                name,
-                entry["targeting"],
-                entry["range"],
-                rank,
-                cooldown,
-                current["mana"],
-                entry["text"],
-                current["duration"],
-                shape.radius,
-                shape.width,
-                shape.cast_ticks,
-                read_amount(current["amount"]),
-                current["bonuses"],
-                terrain.guides[name],
-                next_rank,
+                slot=slot,
+                name=name,
+                targeting=entry["targeting"],
+                reach=entry["range"],
+                rank=rank,
+                cooldown=cooldown,
+                mana=current.mana,
+                description=entry["text"],
+                duration=current.duration,
+                radius=shape.radius,
+                width=shape.width,
+                cast_ticks=shape.cast_ticks,
+                amount=current.amount,
+                bonuses=current.bonuses,
+                guide=terrain.guides[name],
+                progression=progression,
             )
         )
     return tuple(abilities)

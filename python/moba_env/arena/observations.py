@@ -7,7 +7,9 @@ from pathlib import Path
 
 import msgspec
 
+from .layout import contains
 from .match import PRESENTATION, Match, Settings
+from .tooltips import hovered_ability, spell_bounds
 from .view import View
 
 
@@ -92,11 +94,17 @@ def labels(view: View) -> Labels:
     """Provide separate supervised targets with masks for unobservable values."""
     targets = []
     bars = view.bar_positions()
+    card = hovered_ability(view)
+    overlay = spell_bounds(view, card) if card else None
     for unit in view.player.entities:
         x, y = view.camera.project(unit.position)
-        visible = view.on_screen(unit)
+        visible = view.on_screen(unit) and (overlay is None or not contains(overlay, (x, y)))
         bar = bars.get(unit.identity)
-        health_visible = bar is not None and view.scene_pixel(bar)
+        health_visible = (
+            bar is not None
+            and view.scene_pixel(bar)
+            and (overlay is None or not contains(overlay, bar))
+        )
         targets.append(Target(unit.identity, x, y, unit.fraction, visible, health_visible, bar))
     cooldowns = tuple(
         Cooldown(a.slot, a.cooldown, not view.shopping and "tab" not in view.held and a.rank > 0)

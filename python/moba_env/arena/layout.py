@@ -78,15 +78,21 @@ class Layout:
         s = self.scale
         return self.display.width - round(338 * s), 0, round(338 * s), round(28 * s)
 
-    def blocked(self, point: Point, inspecting: bool = False) -> bool:
-        """Exclude persistent panels and the minimap from scene interaction."""
-        x, y = point
-        s = self.scale
+    def panels(self, inspecting: bool = False) -> tuple[Box, ...]:
+        """Reserve the same persistent panels for scene picking and health bars."""
+        width, height = self.display.size
+        side = int(self.display.minimap_side)
+        stats = (
+            0,
+            height - round(80 * self.scale),
+            min(round(154 * self.scale), self.tray[0]),
+            round(80 * self.scale),
+        )
         return (
-            self.display.map_click(point, 1.0) is not None
-            or contains(self.tray, point)
-            or contains(self.score, point)
-            or (inspecting and contains(self.inspection, point))
-            or (x < min(154 * s, self.tray[0]) and y > self.display.height - 80 * s)
-            or any(contains(self.ally(i), point) for i in range(4))
+            self.tray,
+            self.score,
+            stats,
+            (width - side, height - side, side, side),
+            *(self.ally(i) for i in range(4)),
+            *((self.inspection,) if inspecting else ()),
         )

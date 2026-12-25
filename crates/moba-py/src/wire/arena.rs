@@ -140,16 +140,11 @@ super::mirror!(SpellAmount => SpellAmountW {
 
 #[derive(Serialize)]
 struct RankValues {
+    rank: u8,
     mana: f64,
     duration: f64,
     amount: Option<SpellAmountW>,
     bonuses: BTreeMap<&'static str, f64>,
-}
-
-#[derive(Serialize)]
-struct AbilityPreview {
-    current: RankValues,
-    next_rank: Option<RankValues>,
 }
 
 /// Include secondary effects that change on upgrade, such as armor and on-hit healing.
@@ -170,6 +165,7 @@ fn rank_values(game: &Game, ability: &AbilityDef, rank: u8, stats: &Stats) -> Ra
         _ => {}
     }
     RankValues {
+        rank,
         mana: num(ability.mana[index]),
         duration: game_secs(ability.cooldown_ticks(index, stats.ability_haste)),
         amount: ability.effect.preview(rank, stats).wire(&game.map),
@@ -178,18 +174,17 @@ fn rank_values(game: &Game, ability: &AbilityDef, rank: u8, stats: &Stats) -> Ra
 }
 
 /// Compare ranks at identical caster stats without consulting any target.
-fn ability_previews(game: &Game, seat: Seat) -> BTreeMap<&'static str, AbilityPreview> {
+fn ability_previews(game: &Game, seat: Seat) -> BTreeMap<&'static str, Vec<RankValues>> {
     let own = game.champion_state(seat);
     let stats = &game.champion(seat).stats;
     let kit = game.balance().champion(own.champ);
     let mut previews = BTreeMap::new();
     for slot in [Slot::Q, Slot::W, Slot::E, Slot::R] {
-        let rank = own.ranks[slot.index()];
         let ability = &kit.abilities[slot.index()];
-        let current = rank_values(game, ability, rank.max(1), stats);
-        let next_rank = (rank > 0 && rank < rank_count(slot))
-            .then(|| rank_values(game, ability, rank + 1, stats));
-        previews.insert(slot.name(), AbilityPreview { current, next_rank });
+        let progression = (1..=rank_count(slot))
+            .map(|rank| rank_values(game, ability, rank, stats))
+            .collect();
+        previews.insert(slot.name(), progression);
     }
     previews
 }
@@ -209,7 +204,7 @@ fn summoner_amount(game: &Game, seat: Seat) -> SpellAmountW {
 
 #[derive(Serialize)]
 pub(crate) struct Cues {
-    abilities: BTreeMap<&'static str, AbilityPreview>,
+    abilities: BTreeMap<&'static str, Vec<RankValues>>,
     spell_amount: SpellAmountW,
     personal: PersonalScore,
     prices: Vec<(&'static str, f32)>,

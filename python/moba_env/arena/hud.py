@@ -11,8 +11,16 @@ from .camera import Point
 from .icons import Icons
 from .layout import Box, Layout
 from .models import GOLD, IVORY, TEAMS, Color
+from .nameplates import health_strip, plate
 from .shop_render import Storefront
-from .tooltips import SpellTooltip, ability_tooltip, spell_formula
+from .tooltips import (
+    SpellTooltip,
+    hovered_ability,
+    spell_bounds,
+    spell_formula,
+    summoner_tooltip,
+    tooltip_bottom,
+)
 from .view import Entity, Map, View
 
 INK = (12, 24, 39)
@@ -124,29 +132,38 @@ class Hud:
         box.width = round(box.width * max(0.0, min(1.0, fraction)))
         pygame.draw.rect(self.image, color, box)
 
-    def label(self, view: View, unit: Entity, position: Point) -> None:
-        """Draw a health bar anchored above the mesh."""
+    def connector(self, view: View, unit: Entity, position: Point, highlighted: bool) -> None:
+        """Link displaced plates to the head before drawing any names or bars."""
+        anchor = view.bar_anchor(unit)
+        x, y = position
+        if abs(x - anchor[0]) < 4 * self.scale and abs(y - anchor[1]) <= 14 * self.scale:
+            return
+        color = GOLD if highlighted else TEAMS[unit.team]
+        if highlighted:
+            pygame.draw.line(self.image, INK, position, anchor, max(2, round(3 * self.scale)))
+        pygame.draw.aaline(self.image, INK, position, anchor)
+        pygame.draw.aaline(self.image, color, (x + 1, y), (anchor[0] + 1, anchor[1]))
+        pygame.draw.circle(self.image, color, anchor, max(1, round(1.7 * self.scale)))
+
+    def label(self, view: View, unit: Entity, position: Point, highlighted: bool) -> None:
+        """Align fill, trailing damage and health divisions to a single inset."""
         hero = unit.kind == "champion"
         x, y = position
-        anchor = view.bar_anchor(unit)
-        if abs(y - anchor[1]) > 5 or abs(x - anchor[0]) > 5:
-            pygame.draw.aaline(self.image, INK, (x, y), anchor)
-            pygame.draw.circle(self.image, TEAMS[unit.team], anchor, max(1, 2 * self.scale))
-
         own = unit.identity == view.player.champion.identity
-        width = unit.bar_width * self.scale
-        h = max(4, 9 * self.scale) if hero else max(4, 7 * self.scale)
+        rect = pygame.Rect(health_strip(unit, position, self.scale))
+        width = rect.width
         trail = sum(
             c.amount * max(0.0, 1 - (view.player.tick - c.tick) / 12)
             for c in view.player.recent
             if c.actor == unit.identity and c.action == "damage"
         )
         prior = min(1.0, unit.fraction + trail / unit.maximum)
-        self.bar((x, y), width, h, prior, (211, 147, 78))
-        rect = pygame.Rect(0, 0, width, h)
-        rect.center = (x, y)
-        fill = rect.inflate(-2, -2)
-        fill.width = max(1, round(fill.width * unit.fraction))
+        pygame.draw.rect(self.image, GOLD if highlighted else INK, rect)
+        interior = rect.inflate(-2, -2)
+        fill = interior.copy()
+        fill.width = round(interior.width * prior)
+        pygame.draw.rect(self.image, (211, 147, 78), fill)
+        fill.width = max(1, min(interior.width, round(interior.width * unit.fraction)))
         color = MINT if own else TEAMS[unit.team]
         pygame.draw.rect(self.image, color, fill)
         pygame.draw.line(
@@ -181,8 +198,9 @@ class Hud:
             plate.set_alpha(100)
             self.image.blit(plate, plate.get_rect(center=center))
             for step in range(250, int(unit.maximum), 250):
-                px = rect.left + width * step / unit.maximum
-                pygame.draw.line(self.image, INK, (px, rect.top), (px, rect.bottom), 1)
+                px = interior.left + round(interior.width * step / unit.maximum)
+                if interior.left < px < interior.right:
+                    pygame.draw.line(self.image, INK, (px, interior.top), (px, interior.bottom - 1))
             title = next(
                 (
                     k.upper()
@@ -214,7 +232,7 @@ class Hud:
         display = view.camera.display
         size = self.terrain.size
         project = display.minimap
-        side = self.height * 0.265
+        side = display.minimap_side
         self.panel((self.width - side / 2, self.height - side / 2), side, side, (22, 57, 55))
         pygame.draw.line(
             self.image,
@@ -521,66 +539,78 @@ class Hud:
         if p.titan:
             self.text(f"Titan blessing    {p.titan:.0f}s", (x, y + 119 * s), 17, GOLD)
 
-    def tooltip_bottom(self, view: View) -> float:
-        """Reserve room above the skill tray for cast and recall bars."""
-        offset = 102
-        player = view.player
-        if player.champion.motion and player.champion.motion.casting:
-            offset += 28
-        if player.recall is not None:
-            offset += 50
-        return self.height - offset * self.scale
-
     def spell_tooltip(self, view: View, card: SpellTooltip) -> None:
-        """Draw the current equation first, then the effects of spending one point."""
-        scale = max(self.scale, 0.48)
+        """Lay out a short spell header, action, live equation and rank table."""
         formula = spell_formula(card.amount) if card.amount else ()
-        height = (
-            42 + len(card.lines) * 16 + len(formula) * 22 + (54 if card.changes else 0)
-        ) * scale
-        x = self.width / 2
-        y = max(0.0, self.tooltip_bottom(view) - height)
-        box = self.panel((x, y + height / 2), 426 * scale, height)
-        pygame.draw.rect(self.image, GOLD, box, max(1, round(self.scale)), border_radius=4)
-        self.text(card.heading, (x, y + 16 * scale), 18, GOLD)
-        y += 30 * scale
+        box = pygame.Rect(spell_bounds(view, card))
+        left, y = float(box.left), float(box.top)
+        scale = box.width / 460
+        pygame.draw.rect(self.image, INK, box, border_radius=4)
+        pygame.draw.rect(self.image, (168, 139, 86), box, max(1, round(scale)), border_radius=4)
+        self.spell_heading(card, left, y, scale)
+        y += 50 * scale
+        for line in card.lines:
+            glyphs = self.glyphs(line, 17, IVORY)
+            self.image.blit(glyphs, glyphs.get_rect(midleft=(left + 13 * scale, y + 8 * scale)))
+            y += 17 * scale
+        y += 4 * scale
         if card.amount:
             color = AMOUNT_COLORS[card.amount.kind]
-            self.panel(
-                (x, y + len(formula) * 11 * scale), 410 * scale, len(formula) * 22 * scale, PANEL
-            )
             for line in formula:
-                self.text(line, (x, y + 11 * scale), 20, color)
-                y += 22 * scale
-        for line in card.lines:
-            self.text(line, (x, y + 13 * scale), 16)
-            y += 16 * scale
-        if card.changes:
-            width = 410 * scale / len(card.changes)
-            self.panel((x, y + 36 * scale), 410 * scale, 50 * scale, PANEL)
-            for index, change in enumerate(card.changes):
-                column = x - 205 * scale + (index + 0.5) * width
-                self.text(change.label, (column, y + 20 * scale), 14, MANA)
-                self.text(change.current, (column, y + 36 * scale), 16)
-                self.text(change.upgraded, (column, y + 52 * scale), 17, GOLD)
+                glyphs = self.glyphs(line, 20, color)
+                self.image.blit(
+                    glyphs, glyphs.get_rect(midleft=(left + 13 * scale, y + 11 * scale))
+                )
+                y += 23 * scale
+        if card.rows:
+            self.rank_table(card, left + 10 * scale, y + 4 * scale, scale)
+
+    def spell_heading(self, card: SpellTooltip, left: float, top: float, scale: float) -> None:
+        """Group spell identity and timing separately from the active rank."""
+        icon = self.icons.tile(card.name, round(34 * scale))
+        self.image.blit(icon, (left + 12 * scale, top + 9 * scale))
+        title = self.glyphs(f"{card.slot}   {card.name}", 23, GOLD)
+        timing = self.glyphs(card.timing, 16, (179, 201, 214))
+        status = self.glyphs(card.status, 18, IVORY)
+        self.image.blit(title, title.get_rect(midleft=(left + 56 * scale, top + 17 * scale)))
+        self.image.blit(timing, timing.get_rect(midleft=(left + 56 * scale, top + 35 * scale)))
+        self.image.blit(status, status.get_rect(midright=(left + 446 * scale, top + 17 * scale)))
+        if card.rows:
+            hint = self.glyphs("Shift for details", 15, (168, 191, 209))
+            self.image.blit(hint, hint.get_rect(midright=(left + 446 * scale, top + 35 * scale)))
+
+    def rank_table(self, card: SpellTooltip, left: float, top: float, scale: float) -> None:
+        """Align one metric per row. Only a learned rank gets the gold column."""
+        stride = 18 * scale
+        width = 440 * scale
+        label_width = 140 * scale
+        column = (width - label_width) / len(card.rows[0].cells)
+        for index, row in enumerate(card.rows):
+            y = top + index * stride
+            background = PANEL if index == 0 else (18, 35, 50) if index % 2 else INK
+            pygame.draw.rect(self.image, background, (left, y, width, ceil(stride)))
+            center = y + stride / 2
+            label = self.glyphs(row.label, 16, MANA if index == 0 else (193, 212, 224))
+            self.image.blit(label, label.get_rect(midleft=(left + 6 * scale, center)))
+            for rank, value in enumerate(row.cells, 1):
+                x = left + label_width + (rank - 1) * column
+                active = rank == card.rank
+                if active:
+                    pygame.draw.rect(self.image, (66, 54, 35), (x, y, column, ceil(stride)))
+                self.text(value, (x + column / 2, center), 17, GOLD if active else IVORY)
 
     def tooltip(self, view: View) -> None:
         """Show one tooltip for the hovered skill, item or inspected unit."""
         layout = Layout(view.camera.display)
         p = view.player
-        for index, ability in enumerate(p.abilities):
-            hover = pygame.Rect(layout.skill(index)).collidepoint(view.cursor)
-            upgrade = p.can_upgrade(ability) and pygame.Rect(layout.upgrade(index)).collidepoint(
-                view.cursor
-            )
-            if hover or upgrade:
-                self.spell_tooltip(view, ability_tooltip(ability, "shift" in view.held))
-                return
+        ability_card = hovered_ability(view)
+        if ability_card:
+            self.spell_tooltip(view, ability_card)
+            return
         for index, spell in enumerate(p.summoners, 4):
             if pygame.Rect(layout.skill(index)).collidepoint(view.cursor):
-                heading = f"{spell.slot}   {spell.name.title()}    ·    Level {p.level}"
-                details = tuple(wrap(self.terrain.summoners[spell.name][0], 56))
-                self.spell_tooltip(view, SpellTooltip(heading, spell.amount, details))
+                card = summoner_tooltip(spell, p.level, self.terrain.summoners[spell.name][0])
+                self.spell_tooltip(view, card)
                 return
         description = ""
         for index, key in enumerate(p.items):
@@ -596,7 +626,7 @@ class Hud:
         if description:
             lines = wrap(description, 57)
             s = self.scale
-            y = self.tooltip_bottom(view) - (2 + len(lines) * 16) * s
+            y = tooltip_bottom(view) - (2 + len(lines) * 16) * s
             self.panel(
                 (self.width / 2, y + len(lines) * 8 * s), 412 * s, (len(lines) * 16 + 14) * s
             )
@@ -668,10 +698,7 @@ class Hud:
         scale = self.scale
         blocked = []
         for unit in units:
-            x, y = positions[unit.identity]
-            width = unit.bar_width * scale
-            above = (21 if unit.kind == "champion" else 6) * scale
-            blocked.append(pygame.Rect(x - width / 2, y - above, width, above + 8 * scale))
+            blocked.append(pygame.Rect(plate(unit, scale).bounds(positions[unit.identity])))
             x, y = view.camera.project(unit.position, unit.lift + unit.size)
             r = unit.size * view.camera.scale(unit.position[1])
             blocked.append(pygame.Rect(x - r, y - r, r * 2, r * 2))
