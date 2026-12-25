@@ -2,7 +2,7 @@
 
 from math import cos, sin
 from pathlib import Path
-from struct import pack
+from struct import Struct
 from threading import local
 from typing import cast
 
@@ -11,13 +11,14 @@ import numpy as np
 import pygame
 
 from .animation import pose, remnants
-from .camera import Display
+from .camera import Camera, Display
 from .fog import Fog
-from .landscape import Basin
+from .landscape import Basin, Prop
 from .models import TEAMS
 from .view import Entity, Map, View
 
 ASSETS = Path(__file__).with_name("assets")
+INSTANCE = Struct("8f")
 
 _contexts = local()
 
@@ -53,7 +54,35 @@ def placement(
     return (x, y, z, scale, yaw, r / 255, g / 255, b / 255)
 
 
-Scenery = dict[str, list[tuple[float, ...]]]
+class Scenery:
+    """Static map placements in authored order, shared by both passes."""
+
+    def __init__(self, props: list[Prop]) -> None:
+        """Pack the transforms once and keep double precision anchors for culling."""
+        self.models: list[str] = [prop.model for prop in props]
+        self.anchors: np.typing.NDArray[np.float64] = np.array(
+            [(*prop.position, 0.0, 1.0) for prop in props]
+        ).reshape(-1, 4)
+        self.instances: np.typing.NDArray[np.float32] = np.array(
+            [placement(*p.position, 0, p.scale, p.yaw, p.team) for p in props], dtype="f4"
+        )
+
+    def visible(self, camera: Camera) -> dict[str, bytes]:
+        """Project all anchors together and retain the original first-visible model order."""
+        width, height = camera.display.size
+        projection = np.asarray(camera.projection()).reshape(4, 4)
+        x, y, _, depth = projection @ self.anchors.T
+        # Expand the clip volume for models with roots just beyond the screen.
+        half_width, half_height = width / 2, height / 2
+        visible = (
+            (np.abs(x) < (1 + 100 / half_width) * depth)
+            & (y > -(1 + 80 / half_height) * depth)
+            & (y < (1 + 180 / half_height) * depth)
+        )
+        batches: dict[str, list[int]] = {}
+        for index in np.flatnonzero(visible).tolist():
+            batches.setdefault(self.models[index], []).append(index)
+        return {name: self.instances[indices].tobytes() for name, indices in batches.items()}
 
 
 class World:
@@ -82,7 +111,7 @@ class World:
             uniform(stage, "sight").value = 1
         self.quad = self.device.vertex_array(self.ground, [])
         basin = Basin(terrain, seed)
-        self.props = basin.props
+        self.scenery = Scenery(basin.props)
         self.atlas = self.device.texture(
             basin.surface.get_size(), 3, memoryview(basin.surface.get_view("1"))
         )
@@ -92,7 +121,7 @@ class World:
         noise = np.random.default_rng(seed).integers(0, 256, (512, 512, 2), dtype=np.uint8)
         self.grain = self.device.texture((512, 512), 2, noise.tobytes())
         self.grain.build_mipmaps()
-        self.instances = self.device.buffer(reserve=32 * max(1, len(self.props)), dynamic=True)
+        self.instances = self.device.buffer(reserve=INSTANCE.size, dynamic=True)
         self.geometry: dict[str, gl.VertexArray] = {}
         with np.load(ASSETS / "figures.npz") as meshes:
             for name in meshes.files:
@@ -136,25 +165,14 @@ class World:
         projection = np.array(view.camera.projection(), dtype="f4").reshape(4, 4).T.tobytes()
         for stage in (self.ground, self.figure):
             uniform(stage, "projection").write(projection)
-        scenery = self.visible_scenery(view)
+        scenery = self.scenery.visible(view.camera)
         bodies = [*units, *self.edge_structures(view), *remnants(view)]
+        self.apply_fog(fog)
         self.begin_shadows()
         self.draw_models(view, scenery, bodies, None)
-        self.draw_ground(view, fog)
+        self.draw_ground(view)
         self.draw_models(view, scenery, bodies, hover)
         return self.resolve()
-
-    def visible_scenery(self, view: View) -> Scenery:
-        """Collect the same map instances for the shadow and solid passes."""
-        batches: Scenery = {}
-        width, height = view.camera.display.size
-        for prop in self.props:
-            u, v = view.camera.project(prop.position)
-            if -100 < u < width + 100 and -80 < v < height + 180:
-                batches.setdefault(prop.model, []).append(
-                    placement(*prop.position, 0, prop.scale, prop.yaw, prop.team)
-                )
-        return batches
 
     def begin_shadows(self) -> None:
         """Keep the strongest occlusion at each ground sample, independent of triangle order."""
@@ -164,7 +182,7 @@ class World:
         self.device.blend_equation = (gl.MAX, gl.MAX)
         uniform(self.figure, "shadow").value = True
 
-    def draw_ground(self, view: View, fog: Fog) -> None:
+    def draw_ground(self, view: View) -> None:
         """Apply the current frame's shadows to the terrain and restore solid rendering."""
         self.target.use()
         self.target.clear(0.039, 0.086, 0.129, 1.0)
@@ -172,14 +190,18 @@ class World:
         self.device.blend_equation = (gl.FUNC_ADD, gl.FUNC_ADD)
         uniform(self.figure, "shadow").value = False
         self.atlas.use(0)
-        self.apply_fog(fog)
         self.grain.use(2)
         self.shadow_mask.use(3)
         uniform(self.ground, "time").value = (view.player.tick + self.fraction) / 20
         self.quad.render(mode=gl.TRIANGLE_STRIP, vertices=4)
 
+    def upload_instances(self, data: bytes) -> None:
+        """Let the driver retire the previous storage once queued draws have finished."""
+        self.instances.orphan(len(data))
+        self.instances.write(data)
+
     def draw_models(
-        self, view: View, scenery: Scenery, bodies: list[Entity], hover: Entity | None
+        self, view: View, scenery: dict[str, bytes], bodies: list[Entity], hover: Entity | None
     ) -> None:
         """Draw the map props and posed models into the active render target."""
         uniform(self.figure, "bones").write(self.rest)
@@ -187,20 +209,20 @@ class World:
         uniform(self.figure, "inBrush").value = False
         uniform(self.figure, "outline").value = 0.0
         for name, batch in scenery.items():
-            self.instances.write(np.array(batch, dtype="f4"))
-            self.geometry[name].render(instances=len(batch))
+            self.upload_instances(batch)
+            self.geometry[name].render(instances=len(batch) // INSTANCE.size)
         uniform(self.figure, "scenery").value = False
         for unit in bodies:
             self.unit(view, unit, hover == unit)
 
     def resolve(self) -> pygame.Surface:
-        """Downsample the color buffer and read the top-down RGB image."""
+        """Wrap the native four-channel readback without converting or copying pixels."""
         self.resolved.use()
         self.device.enable_only(0)
         self.color.use(0)
         self.reduce.render(mode=gl.TRIANGLE_STRIP, vertices=4)
-        data = self.resolved.read(components=3, alignment=1)
-        return pygame.image.frombytes(data, self.resolved.size, "RGB")
+        data = self.resolved.read(components=4)
+        return pygame.image.frombuffer(data, self.resolved.size, "RGBX")
 
     def edge_structures(self, view: View) -> list[Entity]:
         """Include tall public buildings whose feet are just beyond the viewport."""
@@ -223,7 +245,7 @@ class World:
         """Draw a mesh and a silhouette rim around a hovered target."""
         action = pose(view, unit, self.fraction)
         transform = placement(*unit.position, unit.lift, unit.size, action.yaw, unit.team)
-        self.instances.write(pack("8f", *transform))
+        self.upload_instances(INSTANCE.pack(*transform))
         mesh = self.geometry[unit.name]
         matrix = self.rest
         if action.clip != "rest":

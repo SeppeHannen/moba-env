@@ -17,6 +17,8 @@ export GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
 export LD_LIBRARY_PATH="/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 ```
 
+Start the game or the training process from that shell. On this setup the device check should report D3D12 and the GPU name. Check this before comparing frame times. Use the same display size, seed and driver for pixel comparisons.
+
 Record into a new file. Escape closes an open shop. Otherwise it exits and seals a partial match. For a live spectator session use `--watch`. To produce and verify a full bot recording without opening a window, run the following.
 
 ```sh
@@ -159,6 +161,8 @@ For an ability, start with the champion in `crates/moba-core/src/champions/` and
 [Terrain fog](fog.py) samples team sight on a fixed map grid every 64 ground units. The camera selects a padded patch of that grid. Ground and scenery share the same softened shading. Each frame depends only on the current tick, so switching seats, skipping frames or seeking in a replay cannot carry sight forward. The engine still filters units and effects using exact team vision before drawing.
 
 The [renderer](world.py) projects the current visible models and scenery into a fresh shadow mask each frame. Overlapping triangles keep the strongest shadow at each sample. The ground receives one softened shadow, so camera motion cannot change how many times a patch gets darkened. Moving limbs and airborne poses still change the silhouette.
+
+Static scenery is packed once per map and culled in camera space. Both drawing passes use the same visible batches in their original order. Fog uploads precede drawing, and each instance upload replaces the buffer storage so the GPU can finish earlier draws independently. The renderer wraps the four-channel readback as an RGBX surface until the HUD is complete. Observations still own their packed RGB bytes. No previous frames or seat-specific visibility are reused.
 
 ## Observations
 

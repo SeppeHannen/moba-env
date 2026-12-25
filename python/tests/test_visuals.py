@@ -626,12 +626,12 @@ def test_ground_fog_stays_on_the_map_during_a_pan() -> None:
     import pygame
 
     from moba_env.arena.fog import sample_fog
-    from moba_env.arena.world import World
+    from moba_env.arena.world import Scenery, World
 
     game = Match(Settings())
     display = game.settings.display
     world = World(game.terrain, display, 1)
-    world.props.clear()
+    world.scenery = Scenery([])
     view = game.view(2)
 
     def terrain_row(camera: Camera, boundary: int = 6000) -> np.ndarray:
@@ -691,12 +691,12 @@ def test_stationary_shadow_during_camera_pan(name: str, kind: str, offset: int) 
 
     from moba_env.arena.fog import sample_fog
     from moba_env.arena.view import Entity
-    from moba_env.arena.world import World
+    from moba_env.arena.world import Scenery, World
 
     game = Match(Settings())
     camera = Camera(game.settings.display, (4700, 4700))
     world = World(game.terrain, camera.display, 1)
-    world.props.clear()
+    world.scenery = Scenery([])
     unit = Entity(10, kind, name, "blue", camera.center, 100, 100)
     view = game.view(2)
 
@@ -713,3 +713,39 @@ def test_stationary_shadow_during_camera_pan(name: str, kind: str, offset: int) 
     assert bare.mean() - shaded.mean() > 10
     assert np.percentile(np.ptp(shaded, axis=0), 95) <= 4
     assert np.array_equal(bare, ground_patch(0, []))
+
+
+@pytest.mark.parametrize("zoom", [0.7, 1.0, 1.65])
+@pytest.mark.parametrize("display", [Display(320, 180), Display(), Display(1440, 640)])
+def test_scenery_matches_individual_camera_projections(display: Display, zoom: float) -> None:
+    """Preserve padded edges, first-visible order and instance data when batching scenery."""
+    from struct import pack
+
+    from moba_env.arena.landscape import Prop
+    from moba_env.arena.world import Scenery, placement
+
+    camera = Camera(display, (4700, 4700), zoom)
+    width, height = display.size
+    points = [
+        (-101, 90),
+        (width + 99, 50),
+        (100, -79),
+        (100, height + 179),
+        (width + 101, 50),
+        (100, -81),
+        (100, height + 181),
+        (-99, 90),
+    ]
+    props = [
+        Prop("tree" if i % 2 else "rock", camera.ground(pixel), 40 + i, 0.1 * i)
+        for i, pixel in enumerate(points)
+    ]
+    expected: dict[str, bytes] = {}
+    for prop in props:
+        x, y = camera.project(prop.position)
+        if -100 < x < width + 100 and -80 < y < height + 180:
+            transform = placement(*prop.position, 0, prop.scale, prop.yaw, prop.team)
+            expected.setdefault(prop.model, b"")
+            expected[prop.model] += pack("8f", *transform)
+    result = Scenery(props).visible(camera)
+    assert list(result.items()) == list(expected.items())
