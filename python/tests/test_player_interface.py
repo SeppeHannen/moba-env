@@ -207,3 +207,87 @@ def test_lane_bot_spends_on_distinct_complete_upgrades() -> None:
             tile = display.hovered(cursor)
             assert tile and tile.identifier not in player.items
             gear = (*gear[:index], Equipment(tile.identifier, 1), *gear[index + 1 :])
+
+
+@pytest.mark.parametrize("display", [Display(), Display(1280, 720), Display(1920, 1080)])
+@pytest.mark.parametrize("zoom", [0.7, 1.0, 1.65])
+def test_champion_head_and_shoulders_at_different_depths(display: Display, zoom: float) -> None:
+    """Pick the projected upper body near either edge while leaving surrounding ground walkable."""
+    view = Match(Settings(display=display)).view(3)
+    camera = replace(view.camera, center=(6000.0, 6000.0), zoom=zoom)
+    for x, y in ((0.09, 0.67), (0.21, 0.67), (0.5, 0.5), (0.9, 0.42)):
+        position = camera.ground((display.width * x, display.height * y))
+        for lift in (0.0, 200.0):
+            enemy = replace(
+                view.player.champion, team="red", identity=1, position=position, lift=lift
+            )
+            scene = replace(view, camera=camera, player=replace(view.player, entities=(enemy,)))
+            for side in (-1, 1):
+                shoulder = (position[0] + side * enemy.size * 1.35, position[1])
+                pixel = camera.project(shoulder, lift + enemy.size * 2.35)
+                expected = enemy if scene.scene_pixel(pixel) else None
+                assert hover_target(replace(scene, cursor=pixel)) == expected
+            empty = camera.project((position[0] + enemy.size * 2.5, position[1]))
+            assert pick(replace(scene, cursor=empty)) is None
+
+
+def test_champion_modifier_and_cast_filter_in_a_wave() -> None:
+    """A direct minion click wins normally and becomes a champion pick only when requested."""
+    from moba_env.arena.controls import ground_command
+
+    view = Match(Settings()).view(1)
+    champion = replace(view.player.champion, team="red", identity=1, position=view.camera.center)
+    minion = replace(
+        champion, kind="minion", name="melee", identity=2, position=view.camera.ground((505, 270))
+    )
+    view = replace(
+        view, player=replace(view.player, entities=(champion, minion)), cursor=(505, 270)
+    )
+    assert hover_target(view) == minion
+    assert hover_target(replace(view, preview="r")) == champion
+    assert ground_command(view, "r", minion.position) == {"type": "cast", "ability": "R", "unit": 1}
+    held = replace(view, held=frozenset(("`",)))
+    assert hover_target(held) == champion
+    assert ground_command(held, "mouse3", minion.position) == {"type": "attack_unit", "target": 1}
+    assert ground_command(held, "f", minion.position) == {"type": "smite", "target": 2}
+    assert hover_target(replace(held, preview="f")) == minion
+    obscured = replace(held, player=replace(view.player, entities=(minion,)))
+    assert hover_target(obscured) is None
+    assert ground_command(obscured, "mouse3", minion.position) == {
+        "type": "move_to",
+        "point": minion.position,
+    }
+
+
+def test_champion_modifier_replays_and_clears_on_focus_loss() -> None:
+    """Replay physical modifier changes with a minion between the cursor and Thorn."""
+    from moba_env.arena.baseline import LaneBot
+
+    game = Match(Settings(), {i: LaneBot() for i in range(10) if i != 2})
+    bot = LaneBot()
+    stream = StringIO()
+    recorder = Recorder(stream, game.settings)
+    while game.tick < 1354:
+        events = bot.decide(game.view(2), game.terrain) if bot.due(2, game.tick) else ()
+        recorder.record(game.step({2: events}))
+    pixel = (612, 156)
+    view = replace(game.view(2), cursor=pixel)
+    minion = pick(view)
+    assert minion and minion.kind == "minion"
+    thorn = next(u for u in view.player.entities if u.seat == 6)
+    press = Input("down", "`")
+    step = game.step({2: aim(pixel, "mouse3") + (press,) + tap("mouse1") + tap("mouse3")})
+    recorder.record(step)
+    assert [a.target for a in step.actions] == [minion.identity, thorn.identity]
+    assert not any(a.rejected for a in step.actions)
+    assert game.view(2).selected == thorn.identity and game.view(2).champions_only
+    recorder.record(game.step({2: (Input("up", "`"),)}))
+    assert not game.view(2).champions_only
+    recorder.record(game.step({2: (press,) + tap("cancel")}))
+    assert not game.view(2).champions_only
+    recorder.finish(game)
+    stream.seek(0)
+    for replay in playback(stream):
+        if replay.tick == 1355:
+            assert replay.view(2).champions_only and replay.view(2).selected == thorn.identity
+    assert replay.view(2) == game.view(2)

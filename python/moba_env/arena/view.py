@@ -254,6 +254,11 @@ class View:
     shop: ShopState = ShopState()
 
     @property
+    def champions_only(self) -> bool:
+        """Limit discretionary targeting to champions while the modifier is held."""
+        return "`" in self.held
+
+    @property
     def inspected(self) -> Entity | None:
         """Resolve the pinned target only against this seat's current observation."""
         return next(

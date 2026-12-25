@@ -664,6 +664,9 @@ class Hud:
         """Use an attack blade, friendly pointer or a targeting reticle."""
         x, y = view.cursor
         s = self.scale
+        if view.champions_only:
+            pygame.draw.aacircle(self.image, INK, (x, y), 14 * s, max(2, round(4 * s)))
+            pygame.draw.aacircle(self.image, GOLD, (x, y), 14 * s, max(1, round(2 * s)))
         enemy = hover and hover.team != view.player.team
         if view.preview:
             pygame.draw.circle(self.image, IVORY, (x, y), 11 * s, 2)

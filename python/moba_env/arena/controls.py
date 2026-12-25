@@ -34,6 +34,7 @@ KEYS = frozenset(
         "6",
         "ctrl",
         "shift",
+        "`",
         "cancel",
         "leave",
         "tab",
@@ -77,19 +78,43 @@ def aim(pixel: Point, key: str) -> Inputs:
     return Input("cursor", pixel=pixel), *tap(key)
 
 
-def pick(view: View, friendly: bool = False) -> Entity | None:
+def body_hit(view: View, unit: Entity) -> tuple[float, float, float]:
+    """Return cursor distance to the body axis, solid radius and extra reach in pixels."""
+    camera = view.camera
+    scale = camera.display.height / 540
+    size = unit.size
+    if unit.kind == "champion":
+        # The rig is about three model units high. Project through the head and
+        # measure width at shoulder height, where perspective magnifies the body.
+        height = unit.lift + size * 2.7
+        radius = size * 1.1 * camera.scale(unit.position[1], unit.lift + size * 1.35)
+        padding = max(12 * scale, radius * 0.55)
+    else:
+        height = unit.lift + size * 1.65
+        radius = max(4.0, size * camera.scale(unit.position[1]))
+        padding = 6 * scale
+    return camera.pick_distance(unit.position, height, view.cursor), radius, padding
+
+
+def pick(
+    view: View, friendly: bool = False, *, kinds: tuple[str, ...] = (), exclude_self: bool = False
+) -> Entity | None:
     """Prefer a direct body hit, then a stacked bar, then the nearest forgiving rim."""
     if not view.scene_pixel(view.cursor):
         return None
-    camera = view.camera
-    scale = camera.display.height / 540
+    if view.champions_only and (not kinds or "champion" in kinds):
+        kinds = ("champion",)
+    scale = view.camera.display.height / 540
     bars = view.bar_positions()
     hits = []
     for unit in view.player.entities:
         if (unit.team == view.player.team) != friendly or unit.identity not in bars:
             continue
-        distance = camera.pick_distance(unit.position, unit.lift + unit.size * 1.65, view.cursor)
-        radius = max(4.0, unit.size * camera.scale(unit.position[1]))
+        if kinds and unit.kind not in kinds:
+            continue
+        if exclude_self and unit.identity == view.player.champion.identity:
+            continue
+        distance, radius, padding = body_hit(view, unit)
         x, y = bars[unit.identity]
         dx, dy = abs(view.cursor[0] - x), view.cursor[1] - y
         if distance <= radius:
@@ -99,20 +124,38 @@ def pick(view: View, friendly: bool = False) -> Entity | None:
             and -(18 if unit.kind == "champion" else 4) * scale <= dy <= 4 * scale
         ):
             hits.append((1, dx, unit.identity, unit))
-        elif distance <= radius + (10 if unit.kind == "champion" else 6) * scale:
+        elif distance <= radius + padding:
             hits.append((2, distance - radius, unit.identity, unit))
     return min(hits)[3] if hits else None
+
+
+def spell_target(view: View, targeting: str) -> Entity | None:
+    """Filter candidates before ranking so the preview and quick cast agree."""
+    if targeting == "smite":
+        return pick(view, kinds=("minion", "monster"))
+    if targeting == "enemy_unit":
+        return pick(view, kinds=("champion", "minion", "monster"))
+    if targeting == "enemy_champion":
+        return pick(view, kinds=("champion",))
+    if targeting not in ("ally_champion", "other_ally_champion"):
+        raise ValueError(f"Expected a unit-targeted spell, got {targeting}")
+    return pick(
+        view,
+        friendly=True,
+        kinds=("champion",),
+        exclude_self=targeting == "other_ally_champion",
+    )
 
 
 def hover_target(view: View) -> Entity | None:
     """Use the same side and body as the pending targeted cast or basic attack."""
     if view.preview in ("q", "w", "e", "r"):
         ability = next(a for a in view.player.abilities if a.slot.lower() == view.preview)
-        if "ally" in ability.targeting:
-            return pick(view, True)
-        if "enemy" in ability.targeting:
-            return pick(view)
-    return pick(view) or pick(view, True)
+        if ability.targeting not in ("point", "self_cast"):
+            return spell_target(view, ability.targeting)
+    if view.preview == "f" and view.player.spell == "smite":
+        return spell_target(view, "smite")
+    return pick(view) or pick(view, friendly=True)
 
 
 def cast(view: View, key: str, ground: Point) -> Wire | None:
@@ -125,7 +168,7 @@ def cast(view: View, key: str, ground: Point) -> Wire | None:
     if ability.targeting == "point":
         command["point"] = ground
     elif ability.targeting != "self_cast":
-        target = pick(view, "ally" in ability.targeting)
+        target = spell_target(view, ability.targeting)
         if target is None:
             return None
         command["unit"] = target.identity
@@ -146,7 +189,7 @@ def ground_command(view: View, key: str, ground: Point) -> Wire | None:
     if key == "f":
         if view.player.spell == "heal":
             return {"type": "heal"}
-        target = pick(view)
+        target = spell_target(view, "smite")
         return {"type": "smite", "target": target.identity} if target else None
     if key in ("a", "d"):
         return {"type": "attack_move" if key == "a" else "flash", "point": ground}
@@ -278,7 +321,7 @@ class Controls:
             return self.activate(player.items[int(key) - 1])
         elif key in ("b", "s", "h"):
             return {"type": {"b": "recall", "s": "hold", "h": "use_potion"}[key]}
-        elif key not in ("ctrl", "left", "right", "up", "down"):
+        elif key not in ("ctrl", "shift", "`", "left", "right", "up", "down"):
             return self.pointer(key, player, terrain)
         return None
 
