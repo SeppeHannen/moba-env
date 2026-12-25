@@ -8,7 +8,7 @@ from moba_env._core import Engine
 
 from .camera import Camera, Point
 from .layout import Box, Layout, contains
-from .nameplates import arrange
+from .nameplates import bar_center, paint_order
 
 Wire = dict[str, Any]
 
@@ -346,18 +346,18 @@ class View:
         return Layout(self.camera.display).panels(self.selected is not None)
 
     @cached_property
+    def bar_units(self) -> tuple[Entity, ...]:
+        """Share a stable back-to-front order across painting, picking and labels."""
+        return paint_order(self)
+
+    @cached_property
     def _bars(self) -> dict[int, Point]:
-        """Compute the layout once per immutable camera and player snapshot."""
-        return arrange(self)
+        """Project each unit independently of nearby units and interface panels."""
+        return {unit.identity: bar_center(self, unit) for unit in self.bar_units}
 
     def bar_positions(self) -> dict[int, Point]:
-        """Return independent positions for the HUD, pointer and reconstruction labels."""
+        """Return bar centers in pixels, including clipped and covered anchors."""
         return self._bars.copy()
-
-    def bar_anchor(self, unit: Entity) -> Point:
-        """Return the shared screen anchor for the health bar and training label."""
-        height = 4.1 if unit.kind in ("tower", "core_tower") else 3.35
-        return self.camera.project(unit.position, unit.lift + unit.size * height)
 
     def scene_pixel(self, point: Point) -> bool:
         """Exclude opaque interface panels when picking or labeling scene anchors."""

@@ -143,7 +143,7 @@ RESOLUTIONS = {
     ("expedition", 6276): (0, {"death"}),
     ("expedition", 24684): (0, {"death"}),
     ("match", 31633): (0, {"death"}),
-    ("recovery", 21962): (0, {"spawn"}),
+    ("recovery", 21984): (0, {"spawn"}),
     ("match", 1480): (2, {"last_hit", "gold"}),
 }
 
@@ -329,7 +329,7 @@ MOMENTS = {
     ("match", 1464): [(2, "Contested last hit", 32)],
     ("match", 2290): [(1, "Under tower fire", 25)],
     ("match", 31622): [(0, "Barracks falls", 24)],
-    ("recovery", 21952): [(0, "Barracks returns", 23)],
+    ("recovery", 21974): [(0, "Barracks returns", 23)],
     ("match", 27300): [(2, "Super wave", 20)],
     ("match", 32720): [(2, "Seven champions", 31)],
     ("jungle", 1567): [(1, "Leash reset", 33)],

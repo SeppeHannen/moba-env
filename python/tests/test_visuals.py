@@ -363,18 +363,13 @@ def test_upgrade_grid_and_mana_badges() -> None:
 
 @pytest.mark.parametrize("display", [Display(320, 180), Display(), Display(1280, 720)])
 def test_crowded_health_bars_keep_their_owners(display: Display) -> None:
-    """Recreate a brawl and check the health labels, rendered footprint and mouse target."""
+    """Neighbors, hover and panel state cannot move a unit’s health bar."""
     from dataclasses import replace
-    from itertools import combinations
-
-    import pygame
 
     from moba_env.arena.controls import pick
-    from moba_env.arena.nameplates import body_bounds, plate
     from moba_env.arena.view import Entity
 
     view = Match(Settings(display=display)).view(2)
-    scale = display.height / 540
     units = []
     for i, (x, y) in enumerate(
         (
@@ -398,19 +393,86 @@ def test_crowded_health_bars_keep_their_owners(display: Display) -> None:
         units.append(unit)
     crowd = replace(view, player=replace(view.player, entities=tuple(units)))
     bars = crowd.bar_positions()
-    bodies = [pygame.Rect(body_bounds(crowd.camera, u)) for u in units]
-    rectangles = [pygame.Rect(plate(u, scale).bounds(bars[u.identity])) for u in units]
-    assert all(not a.colliderect(b) for a, b in combinations(rectangles, 2))
-    assert all(rect.collidelist(bodies) == -1 for rect in rectangles)
-    assert all(rect.collidelist(list(crowd.panels)) == -1 for rect in rectangles)
     targets = {target.identity: target for target in labels(crowd).units}
     for unit in units:
         center = bars[unit.identity]
-        assert pick(replace(crowd, cursor=center)) == unit
+        alone = replace(view, player=replace(view.player, entities=(unit,)))
+        assert alone.bar_positions()[unit.identity] == center
+        assert center[0] == round(view.camera.project(unit.position)[0])
+        assert replace(crowd, cursor=center, selected=unit.identity).bar_positions() == bars
+        if targets[unit.identity].health_visible:
+            assert pick(replace(crowd, cursor=center)) == unit
         assert targets[unit.identity].bar == center
         assert targets[unit.identity].health == unit.fraction
     reversed_view = replace(view, player=replace(view.player, entities=tuple(reversed(units))))
     assert reversed_view.bar_positions() == bars
+
+
+def test_overlapping_bars_share_the_same_draw_pick_and_label_order() -> None:
+    """Only the unobscured bar is readable when two enemies coincide."""
+    from dataclasses import replace
+
+    from moba_env.arena.controls import pick
+
+    view = Match(Settings()).view(2)
+    first = replace(view.player.champion, identity=11, team="red", position=view.camera.center)
+    second = replace(first, identity=12, health=10)
+    for units in ((first, second), (second, first)):
+        scene = replace(view, player=replace(view.player, entities=units))
+        bars = scene.bar_positions()
+        assert bars[11] == bars[12]
+        assert scene.bar_units[-1] == second
+        assert pick(replace(scene, cursor=bars[11])) == second
+        assert {t.identity for t in labels(scene).units if t.health_visible} == {12}
+
+
+@pytest.mark.parametrize("zoom", [0.7, 1.0, 1.65])
+def test_health_bar_tracks_ground_hitbox_at_screen_edges(zoom: float) -> None:
+    """Clip an offscreen strip naturally while keeping the underlying body clickable."""
+    from dataclasses import replace
+
+    from moba_env.arena.controls import pick
+
+    view = Match(Settings()).view(2)
+    camera = Camera(Display(), (6000, 6000), zoom)
+    for pixel in ((6, 285), (951, 285), (420, 10)):
+        target = replace(
+            view.player.champion, identity=11, team="red", position=camera.ground(pixel)
+        )
+        scene = replace(
+            view, player=replace(view.player, entities=(target,)), camera=camera, cursor=pixel
+        )
+        (marker,) = labels(scene).units
+        assert marker.bar and marker.bar[0] == pixel[0] and marker.bar[1] < pixel[1]
+        assert not marker.health_visible
+        assert pick(scene) == target
+
+
+def test_hover_preserves_health_pixels() -> None:
+    """Compare the actual damaged strip before and during a body hover."""
+    from dataclasses import replace
+
+    import numpy as np
+
+    from moba_env.arena.controls import hover_target
+    from moba_env.arena.nameplates import health_strip
+    from moba_env.arena.render import Renderer
+
+    game = Match(Settings())
+    view, fog = game.scene(2)
+    target = replace(view.player.champion, identity=11, team="red", health=40)
+    idle = replace(view, player=replace(view.player, entities=(target,)), cursor=(10, 10))
+    hovered = replace(idle, cursor=view.camera.project(target.position, target.size))
+    assert hover_target(idle) is None and hover_target(hovered) == target
+    display = view.camera.display
+    renderer = Renderer(game.terrain, display, 1)
+    x, y, width, height = health_strip(target, idle.bar_positions()[11], Layout(display).scale)
+    pixels = np.s_[y : y + height, x : x + width]
+    shape = (display.height, display.width, 3)
+    before = np.frombuffer(renderer.draw(idle, fog), np.uint8).reshape(shape)
+    after = np.frombuffer(renderer.draw(hovered, fog), np.uint8).reshape(shape)
+    assert np.array_equal(before[pixels], after[pixels])
+    assert not np.array_equal(before, after)
 
 
 def test_rank_card_masks_covered_training_targets() -> None:

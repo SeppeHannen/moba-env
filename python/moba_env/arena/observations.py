@@ -9,6 +9,7 @@ import msgspec
 
 from .layout import contains
 from .match import PRESENTATION, Match, Settings
+from .nameplates import readable_bars
 from .tooltips import hovered_ability, spell_bounds
 from .view import View
 
@@ -96,15 +97,12 @@ def labels(view: View) -> Labels:
     bars = view.bar_positions()
     card = hovered_ability(view)
     overlay = spell_bounds(view, card) if card else None
+    readable = readable_bars(view, bars, overlay)
     for unit in view.player.entities:
         x, y = view.camera.project(unit.position)
         visible = view.on_screen(unit) and (overlay is None or not contains(overlay, (x, y)))
         bar = bars.get(unit.identity)
-        health_visible = (
-            bar is not None
-            and view.scene_pixel(bar)
-            and (overlay is None or not contains(overlay, bar))
-        )
+        health_visible = unit.identity in readable
         targets.append(Target(unit.identity, x, y, unit.fraction, visible, health_visible, bar))
     cooldowns = tuple(
         Cooldown(a.slot, a.cooldown, not view.shopping and "tab" not in view.held and a.rank > 0)

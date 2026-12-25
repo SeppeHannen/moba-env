@@ -200,11 +200,12 @@ class World:
         uniform(self.figure, "bones").write(matrix)
         if highlight:
             uniform(self.figure, "edge").value = (
-                (0.32, 1.0, 0.91) if unit.team == view.player.team else (1.0, 0.49, 0.18)
+                (0.32, 1.0, 0.91) if unit.team == view.player.team else (1.0, 0.22, 0.28)
             )
-            uniform(self.figure, "outline").value = 0.13
+            uniform(self.figure, "outline").value = 0.075
             self.device.enable(gl.CULL_FACE)
-            self.device.cull_face = "front"
+            # The top-down RGB readback projection reverses screen winding.
+            self.device.cull_face = "back"
             mesh.render()
             self.device.disable(gl.CULL_FACE)
         uniform(self.figure, "outline").value = 0.0

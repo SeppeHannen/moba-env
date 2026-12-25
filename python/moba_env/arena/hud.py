@@ -132,20 +132,7 @@ class Hud:
         box.width = round(box.width * max(0.0, min(1.0, fraction)))
         pygame.draw.rect(self.image, color, box)
 
-    def connector(self, view: View, unit: Entity, position: Point, highlighted: bool) -> None:
-        """Link displaced plates to the head before drawing any names or bars."""
-        anchor = view.bar_anchor(unit)
-        x, y = position
-        if abs(x - anchor[0]) < 4 * self.scale and abs(y - anchor[1]) <= 14 * self.scale:
-            return
-        color = GOLD if highlighted else TEAMS[unit.team]
-        if highlighted:
-            pygame.draw.line(self.image, INK, position, anchor, max(2, round(3 * self.scale)))
-        pygame.draw.aaline(self.image, INK, position, anchor)
-        pygame.draw.aaline(self.image, color, (x + 1, y), (anchor[0] + 1, anchor[1]))
-        pygame.draw.circle(self.image, color, anchor, max(1, round(1.7 * self.scale)))
-
-    def label(self, view: View, unit: Entity, position: Point, highlighted: bool) -> None:
+    def label(self, view: View, unit: Entity, position: Point) -> None:
         """Align fill, trailing damage and health divisions to a single inset."""
         hero = unit.kind == "champion"
         x, y = position
@@ -158,7 +145,7 @@ class Hud:
             if c.actor == unit.identity and c.action == "damage"
         )
         prior = min(1.0, unit.fraction + trail / unit.maximum)
-        pygame.draw.rect(self.image, GOLD if highlighted else INK, rect)
+        pygame.draw.rect(self.image, INK, rect)
         interior = rect.inflate(-2, -2)
         fill = interior.copy()
         fill.width = round(interior.width * prior)

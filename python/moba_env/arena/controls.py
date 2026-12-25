@@ -1,6 +1,7 @@
 """Screen controls. World coordinates and observed ids stay behind this boundary."""
 
 from dataclasses import dataclass, field
+from math import dist
 from typing import Literal
 
 from msgspec import Struct
@@ -100,7 +101,7 @@ def body_hit(view: View, unit: Entity) -> tuple[float, float, float]:
 def pick(
     view: View, friendly: bool = False, *, kinds: tuple[str, ...] = (), exclude_self: bool = False
 ) -> Entity | None:
-    """Honor a painted health strip before testing body, name and forgiving rim."""
+    """Choose the nearer body axis or top strip center before names and padded rims."""
     if not view.scene_pixel(view.cursor):
         return None
     if view.champions_only and (not kinds or "champion" in kinds):
@@ -108,8 +109,9 @@ def pick(
     scale = view.camera.display.height / 540
     bars = view.bar_positions()
     hits = []
-    for unit in view.player.entities:
-        if (unit.team == view.player.team) != friendly or unit.identity not in bars:
+    strip = None
+    for unit in reversed(view.bar_units):
+        if (unit.team == view.player.team) != friendly:
             continue
         if kinds and unit.kind not in kinds:
             continue
@@ -118,8 +120,8 @@ def pick(
         distance, radius, padding = body_hit(view, unit)
         x, y = bars[unit.identity]
         dx, dy = abs(view.cursor[0] - x), view.cursor[1] - y
-        if contains(health_strip(unit, (x, y), scale), view.cursor):
-            return unit
+        if strip is None and contains(health_strip(unit, (x, y), scale), view.cursor):
+            strip = unit
         if distance <= radius:
             hits.append((0, distance, unit.identity, unit))
         elif (
@@ -129,7 +131,12 @@ def pick(
             hits.append((1, dx, unit.identity, unit))
         elif distance <= radius + padding:
             hits.append((2, distance - radius, unit.identity, unit))
-    return min(hits)[3] if hits else None
+    if not hits:
+        return strip
+    priority, distance, _, target = min(hits)
+    if strip is not None and (priority > 0 or dist(view.cursor, bars[strip.identity]) <= distance):
+        return strip
+    return target
 
 
 def spell_target(view: View, targeting: str) -> Entity | None:
