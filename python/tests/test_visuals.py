@@ -570,13 +570,18 @@ def test_minion_health_over_champion_details(display: Display) -> None:
         hud.nameplates(scene, list(scene.bar_units), scene.bar_positions())
         return pygame.image.tobytes(image.subsurface(bounds), "RGB")
 
-    for hero, y, readable in (
-        (champion, 6180, True),
-        (casting, 6080, True),
-        (champion, 6120, False),
+    teammate = replace(champion, identity=12, seat=1)
+    opponent = replace(champion, identity=13, seat=7, team="red")
+    for hero, y, minion_team, readable in (
+        (champion, 6180, "red", True),
+        (casting, 6080, "red", True),
+        (champion, 6120, "red", False),
+        (opponent, 6120, "red", False),
+        (teammate, 6120, "red", True),
+        (teammate, 6120, "blue", True),
     ):
-        minion = Entity(11, "minion", "melee", "red", (6000, y), 42, 100)
-        player = replace(view.player, champion=hero, entities=(hero, minion))
+        minion = Entity(11, "minion", "melee", minion_team, (6000, y), 42, 100)
+        player = replace(view.player, champion=champion, entities=(hero, minion))
         crowd = replace(view, player=player)
         alone = replace(crowd, player=replace(player, entities=(minion,)))
         center = crowd.bar_positions()[minion.identity]
@@ -584,7 +589,30 @@ def test_minion_health_over_champion_details(display: Display) -> None:
         strip = pygame.Rect(health_strip(minion, center, Layout(display).scale))
         assert strip.height == round(4 * Layout(display).scale)
         assert (pixels(crowd, strip) == pixels(alone, strip)) == readable
-        marker = next(t for t in labels(crowd).units if t.identity == minion.identity)
-        assert marker.health_visible == readable
+        visible = {unit.identity for unit in labels(crowd).units if unit.health_visible}
+        assert (minion.identity in visible) == readable
+        if hero == teammate:
+            assert hero.identity not in visible
         if readable:
-            assert pick(replace(crowd, cursor=center)) == minion
+            friendly = minion.team == player.team
+            assert pick(replace(crowd, cursor=center), friendly=friendly) == minion
+
+
+@pytest.mark.parametrize("seat", [2, 7])
+def test_enemy_minion_health_over_friendly_wave(seat: int) -> None:
+    """Keep the enemy health visible at a three-way overlap from either side."""
+    from dataclasses import replace
+
+    from moba_env.arena.controls import pick
+    from moba_env.arena.view import Entity
+
+    view = Match(Settings()).view(seat)
+    camera = Camera(Display(), (6000, 6000), 1.0)
+    teammate = replace(view.player.champion, identity=10, seat=seat - 1, position=camera.center)
+    enemy_team = "red" if view.player.team == "blue" else "blue"
+    enemy = Entity(11, "minion", "melee", enemy_team, (6000, 6120), 42, 100)
+    friendly = replace(enemy, identity=12, team=view.player.team)
+    for units in ((enemy, friendly, teammate), (teammate, friendly, enemy)):
+        scene = replace(view, camera=camera, player=replace(view.player, entities=units))
+        assert {u.identity for u in labels(scene).units if u.health_visible} == {enemy.identity}
+        assert pick(replace(scene, cursor=scene.bar_positions()[enemy.identity])) == enemy

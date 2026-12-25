@@ -46,24 +46,26 @@ def health_strip(unit: Entity, center: Point, scale: float) -> Box:
 
 
 def paint_order(view: View) -> tuple[Entity, ...]:
-    """Draw distant units first, then champions, with the local champion on top."""
+    """Draw back to front, breaking ties within a layer by depth and identity."""
+
+    def layer(unit: Entity) -> int:
+        """Show enemy minions over allies, with enemy champions and the player on top."""
+        if unit.identity == view.player.champion.identity:
+            return 5
+        friendly = unit.team == view.player.team
+        if unit.kind == "champion":
+            return 1 if friendly else 4
+        if unit.kind == "minion":
+            return 2 if friendly else 3
+        return 0
+
     camera = view.camera
     units = (
         u
         for u in view.player.entities
         if u.health > 0 and camera.display.contains(camera.project(u.position))
     )
-    return tuple(
-        sorted(
-            units,
-            key=lambda u: (
-                u.identity == view.player.champion.identity,
-                u.kind == "champion",
-                -u.position[1],
-                u.identity,
-            ),
-        )
-    )
+    return tuple(sorted(units, key=lambda u: (layer(u), -u.position[1], u.identity)))
 
 
 def bar_center(view: View, unit: Entity) -> Point:
